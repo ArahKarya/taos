@@ -22,6 +22,10 @@ CREATE TABLE IF NOT EXISTS schema_version (
 """
 
 
+class SchemaTooNewError(RuntimeError):
+    """DB dibuat oleh versi TAOS yang lebih baru; skemanya tidak dikenal kode ini."""
+
+
 @dataclass(frozen=True)
 class Migration:
     version: int
@@ -82,20 +86,17 @@ def apply_migrations(conn: sqlite3.Connection, migrations: list[Migration]) -> l
     """Jalankan migrasi yang belum tercatat, masing-masing dalam satu transaksi."""
     conn.execute(_SCHEMA_VERSION_DDL)
     done = current_version(conn)
-    applied: list[int] = []
-    for migration in migrations:
-        if migration.version <= done:
-            continue
-        _apply_one(conn, migration)
-        applied.append(migration.version)
-    return applied
+    return [m.version for m in migrations if m.version > done and apply_one(conn, m)]
 
 
-def _apply_one(conn: sqlite3.Connection, migration: Migration) -> None:
+def apply_one(conn: sqlite3.Connection, migration: Migration) -> bool:
+    """Terapkan satu migrasi. False jika proses lain sudah menerapkannya lebih dulu."""
     applied_at = datetime.now(UTC).isoformat()
-    # executescript tidak menerima parameter; nilai berasal dari kode sendiri, bukan input.
+    # BEGIN IMMEDIATE mengunci penulis lain sampai COMMIT, sehingga dua proses yang start
+    # bersamaan berjalan bergiliran. executescript tidak menerima parameter; nilai di bawah
+    # berasal dari nama file migrasi yang sudah divalidasi regex, bukan input pengguna.
     script = (
-        "BEGIN;\n"
+        "BEGIN IMMEDIATE;\n"
         f"{migration.sql}\n;\n"
         "INSERT INTO schema_version (version, name, applied_at) VALUES "
         f"({migration.version}, '{migration.name}', '{applied_at}');\n"
@@ -106,7 +107,10 @@ def _apply_one(conn: sqlite3.Connection, migration: Migration) -> None:
     except sqlite3.Error:
         if conn.in_transaction:
             conn.execute("ROLLBACK")
+        if current_version(conn) >= migration.version:
+            return False  # kalah balapan: proses lain sudah menerapkannya
         raise
+    return True
 
 
 def migrate(conn: sqlite3.Connection, kind: DatabaseKind) -> list[int]:
@@ -120,10 +124,16 @@ def migration_status(conn: sqlite3.Connection, kind: DatabaseKind) -> MigrationS
 
 
 def open_database(path: Path, kind: DatabaseKind) -> sqlite3.Connection:
-    """Buka DB profil dan pastikan migrasinya mutakhir."""
+    """Buka DB profil dan pastikan migrasinya mutakhir. DB yang lebih baru dari kode ditolak."""
     checked = _check_kind(kind)
     conn = connect(path)
     try:
+        status = migration_status(conn, checked)
+        if status.current > status.latest:
+            raise SchemaTooNewError(
+                f"{path.name} has schema version {status.current}, but this TAOS only knows "
+                f"up to {status.latest}; upgrade TAOS"
+            )
         migrate(conn, checked)
     except BaseException:
         conn.close()

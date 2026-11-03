@@ -4,6 +4,8 @@
 -- Kolom TEXT biasa (bahkan di tabel STRICT) diam-diam mengubah float 0.001 menjadi '0.001',
 -- sehingga float yang lolos tanpa codec tidak akan pernah ketahuan. Karena itu kolom uang
 -- bertipe ANY (tidak dikonversi di tabel STRICT) dengan CHECK typeof = 'text'.
+-- CHECK GLOB memastikan teksnya desimal sah: digit, satu titik, minus hanya di depan
+-- (bukan '', 'NaN', '1e5', atau '1.2.3').
 
 CREATE TABLE strategies (
     id         TEXT PRIMARY KEY,
@@ -22,7 +24,7 @@ CREATE TABLE signals (
     symbol          TEXT NOT NULL,
     venue           TEXT NOT NULL,
     direction       TEXT NOT NULL CHECK (direction IN ('long', 'short', 'flat')),
-    strength        ANY CHECK (strength IS NULL OR typeof(strength) = 'text'),
+    strength        ANY CHECK (strength IS NULL OR (typeof(strength) = 'text' AND strength GLOB '*[0-9]*' AND strength NOT GLOB '*[^0-9.-]*' AND strength NOT GLOB '?*-*' AND strength NOT GLOB '*.*.*')),
     rationale       TEXT NOT NULL DEFAULT '',
     source          TEXT NOT NULL CHECK (source IN ('scan', 'monitor', 'webhook', 'operator')),
     session_id      TEXT NOT NULL,
@@ -42,19 +44,20 @@ CREATE TABLE order_intents (
     type               TEXT NOT NULL CHECK (
         type IN ('market', 'limit', 'stop_market', 'stop_limit', 'take_profit_market')
     ),
-    qty                ANY NOT NULL CHECK (typeof(qty) = 'text'),
-    limit_price        ANY CHECK (limit_price IS NULL OR typeof(limit_price) = 'text'),
-    trigger_price      ANY CHECK (trigger_price IS NULL OR typeof(trigger_price) = 'text'),
+    qty                ANY NOT NULL CHECK ((typeof(qty) = 'text' AND qty GLOB '*[0-9]*' AND qty NOT GLOB '*[^0-9.-]*' AND qty NOT GLOB '?*-*' AND qty NOT GLOB '*.*.*')),
+    limit_price        ANY CHECK (limit_price IS NULL OR (typeof(limit_price) = 'text' AND limit_price GLOB '*[0-9]*' AND limit_price NOT GLOB '*[^0-9.-]*' AND limit_price NOT GLOB '?*-*' AND limit_price NOT GLOB '*.*.*')),
+    trigger_price      ANY CHECK (trigger_price IS NULL OR (typeof(trigger_price) = 'text' AND trigger_price GLOB '*[0-9]*' AND trigger_price NOT GLOB '*[^0-9.-]*' AND trigger_price NOT GLOB '?*-*' AND trigger_price NOT GLOB '*.*.*')),
     attached_stop_loss ANY CHECK (
-        attached_stop_loss IS NULL OR typeof(attached_stop_loss) = 'text'
+        attached_stop_loss IS NULL OR (typeof(attached_stop_loss) = 'text' AND attached_stop_loss GLOB '*[0-9]*' AND attached_stop_loss NOT GLOB '*[^0-9.-]*' AND attached_stop_loss NOT GLOB '?*-*' AND attached_stop_loss NOT GLOB '*.*.*')
     ),
     reduce_only        INTEGER NOT NULL DEFAULT 0 CHECK (reduce_only IN (0, 1)),
-    leverage           ANY CHECK (leverage IS NULL OR typeof(leverage) = 'text'),
+    leverage           ANY CHECK (leverage IS NULL OR (typeof(leverage) = 'text' AND leverage GLOB '*[0-9]*' AND leverage NOT GLOB '*[^0-9.-]*' AND leverage NOT GLOB '?*-*' AND leverage NOT GLOB '*.*.*')),
     origin             TEXT NOT NULL CHECK (origin IN ('agent', 'operator', 'guardian')),
     rationale          TEXT NOT NULL DEFAULT '',
     session_id         TEXT NOT NULL,
     message_id         TEXT NOT NULL,
-    created_at         TEXT NOT NULL
+    created_at         TEXT NOT NULL,
+    CHECK (CAST(qty AS REAL) > 0)
 ) STRICT;
 
 CREATE TABLE risk_decisions (
@@ -84,19 +87,26 @@ CREATE TABLE orders (
         'PROPOSED', 'APPROVED', 'REJECTED', 'SUBMITTING', 'SUBMITTED', 'PARTIALLY_FILLED',
         'FILLED', 'CANCELLED', 'EXPIRED', 'VENUE_REJECTED'
     )),
-    qty             ANY NOT NULL CHECK (typeof(qty) = 'text'),
-    filled_qty      ANY NOT NULL CHECK (typeof(filled_qty) = 'text'),
-    net_qty         ANY NOT NULL CHECK (typeof(net_qty) = 'text'),
-    avg_price       ANY CHECK (avg_price IS NULL OR typeof(avg_price) = 'text'),
+    qty             ANY NOT NULL CHECK ((typeof(qty) = 'text' AND qty GLOB '*[0-9]*' AND qty NOT GLOB '*[^0-9.-]*' AND qty NOT GLOB '?*-*' AND qty NOT GLOB '*.*.*')),
+    filled_qty      ANY NOT NULL CHECK ((typeof(filled_qty) = 'text' AND filled_qty GLOB '*[0-9]*' AND filled_qty NOT GLOB '*[^0-9.-]*' AND filled_qty NOT GLOB '?*-*' AND filled_qty NOT GLOB '*.*.*')),
+    net_qty         ANY NOT NULL CHECK ((typeof(net_qty) = 'text' AND net_qty GLOB '*[0-9]*' AND net_qty NOT GLOB '*[^0-9.-]*' AND net_qty NOT GLOB '?*-*' AND net_qty NOT GLOB '*.*.*')),
+    avg_price       ANY CHECK (avg_price IS NULL OR (typeof(avg_price) = 'text' AND avg_price GLOB '*[0-9]*' AND avg_price NOT GLOB '*[^0-9.-]*' AND avg_price NOT GLOB '?*-*' AND avg_price NOT GLOB '*.*.*')),
     created_at      TEXT NOT NULL,
-    updated_at      TEXT NOT NULL
+    updated_at      TEXT NOT NULL,
+    CHECK (CAST(qty AS REAL) > 0)
 ) STRICT;
 
 CREATE TABLE order_events (
     id           TEXT PRIMARY KEY,
     order_id     TEXT NOT NULL REFERENCES orders (id),
-    from_status  TEXT,
-    to_status    TEXT NOT NULL,
+    from_status  TEXT CHECK (from_status IS NULL OR from_status IN (
+        'PROPOSED', 'APPROVED', 'REJECTED', 'SUBMITTING', 'SUBMITTED', 'PARTIALLY_FILLED',
+        'FILLED', 'CANCELLED', 'EXPIRED', 'VENUE_REJECTED'
+    )),
+    to_status    TEXT NOT NULL CHECK (to_status IN (
+        'PROPOSED', 'APPROVED', 'REJECTED', 'SUBMITTING', 'SUBMITTED', 'PARTIALLY_FILLED',
+        'FILLED', 'CANCELLED', 'EXPIRED', 'VENUE_REJECTED'
+    )),
     payload_json TEXT NOT NULL DEFAULT '{}',
     at           TEXT NOT NULL
 ) STRICT;
@@ -106,12 +116,13 @@ CREATE TABLE fills (
     order_id      TEXT NOT NULL REFERENCES orders (id),
     venue         TEXT NOT NULL,
     venue_fill_id TEXT NOT NULL,
-    qty           ANY NOT NULL CHECK (typeof(qty) = 'text'),
-    price         ANY NOT NULL CHECK (typeof(price) = 'text'),
-    fee           ANY NOT NULL CHECK (typeof(fee) = 'text'),
+    qty           ANY NOT NULL CHECK ((typeof(qty) = 'text' AND qty GLOB '*[0-9]*' AND qty NOT GLOB '*[^0-9.-]*' AND qty NOT GLOB '?*-*' AND qty NOT GLOB '*.*.*')),
+    price         ANY NOT NULL CHECK ((typeof(price) = 'text' AND price GLOB '*[0-9]*' AND price NOT GLOB '*[^0-9.-]*' AND price NOT GLOB '?*-*' AND price NOT GLOB '*.*.*')),
+    fee           ANY NOT NULL CHECK ((typeof(fee) = 'text' AND fee GLOB '*[0-9]*' AND fee NOT GLOB '*[^0-9.-]*' AND fee NOT GLOB '?*-*' AND fee NOT GLOB '*.*.*')),
     fee_asset     TEXT NOT NULL,
     at            TEXT NOT NULL,
-    UNIQUE (venue, venue_fill_id)
+    UNIQUE (venue, venue_fill_id),
+    CHECK (CAST(qty AS REAL) > 0 AND CAST(price AS REAL) > 0)
 ) STRICT;
 
 CREATE TABLE positions (
@@ -119,26 +130,26 @@ CREATE TABLE positions (
     venue             TEXT NOT NULL,
     symbol            TEXT NOT NULL,
     strategy_id       TEXT REFERENCES strategies (id),
-    qty               ANY NOT NULL CHECK (typeof(qty) = 'text'),
-    dust_qty          ANY NOT NULL CHECK (typeof(dust_qty) = 'text'),
-    avg_entry         ANY CHECK (avg_entry IS NULL OR typeof(avg_entry) = 'text'),
-    stop_price        ANY CHECK (stop_price IS NULL OR typeof(stop_price) = 'text'),
+    qty               ANY NOT NULL CHECK ((typeof(qty) = 'text' AND qty GLOB '*[0-9]*' AND qty NOT GLOB '*[^0-9.-]*' AND qty NOT GLOB '?*-*' AND qty NOT GLOB '*.*.*')),
+    dust_qty          ANY NOT NULL CHECK ((typeof(dust_qty) = 'text' AND dust_qty GLOB '*[0-9]*' AND dust_qty NOT GLOB '*[^0-9.-]*' AND dust_qty NOT GLOB '?*-*' AND dust_qty NOT GLOB '*.*.*')),
+    avg_entry         ANY CHECK (avg_entry IS NULL OR (typeof(avg_entry) = 'text' AND avg_entry GLOB '*[0-9]*' AND avg_entry NOT GLOB '*[^0-9.-]*' AND avg_entry NOT GLOB '?*-*' AND avg_entry NOT GLOB '*.*.*')),
+    stop_price        ANY CHECK (stop_price IS NULL OR (typeof(stop_price) = 'text' AND stop_price GLOB '*[0-9]*' AND stop_price NOT GLOB '*[^0-9.-]*' AND stop_price NOT GLOB '?*-*' AND stop_price NOT GLOB '*.*.*')),
     stop_mode         TEXT CHECK (stop_mode IS NULL OR stop_mode IN ('native', 'guardian')),
     stop_order_id     TEXT REFERENCES orders (id),
-    realized_pnl      ANY NOT NULL CHECK (typeof(realized_pnl) = 'text'),
-    unrealized_pnl    ANY NOT NULL CHECK (typeof(unrealized_pnl) = 'text'),
-    leverage          ANY CHECK (leverage IS NULL OR typeof(leverage) = 'text'),
-    liquidation_price ANY CHECK (liquidation_price IS NULL OR typeof(liquidation_price) = 'text'),
+    realized_pnl      ANY NOT NULL CHECK ((typeof(realized_pnl) = 'text' AND realized_pnl GLOB '*[0-9]*' AND realized_pnl NOT GLOB '*[^0-9.-]*' AND realized_pnl NOT GLOB '?*-*' AND realized_pnl NOT GLOB '*.*.*')),
+    unrealized_pnl    ANY NOT NULL CHECK ((typeof(unrealized_pnl) = 'text' AND unrealized_pnl GLOB '*[0-9]*' AND unrealized_pnl NOT GLOB '*[^0-9.-]*' AND unrealized_pnl NOT GLOB '?*-*' AND unrealized_pnl NOT GLOB '*.*.*')),
+    leverage          ANY CHECK (leverage IS NULL OR (typeof(leverage) = 'text' AND leverage GLOB '*[0-9]*' AND leverage NOT GLOB '*[^0-9.-]*' AND leverage NOT GLOB '?*-*' AND leverage NOT GLOB '*.*.*')),
+    liquidation_price ANY CHECK (liquidation_price IS NULL OR (typeof(liquidation_price) = 'text' AND liquidation_price GLOB '*[0-9]*' AND liquidation_price NOT GLOB '*[^0-9.-]*' AND liquidation_price NOT GLOB '?*-*' AND liquidation_price NOT GLOB '*.*.*')),
     updated_at        TEXT NOT NULL
 ) STRICT;
 
 CREATE TABLE pnl_snapshots (
     id         TEXT PRIMARY KEY,
     profile    TEXT NOT NULL,
-    equity     ANY NOT NULL CHECK (typeof(equity) = 'text'),
-    realized   ANY NOT NULL CHECK (typeof(realized) = 'text'),
-    unrealized ANY NOT NULL CHECK (typeof(unrealized) = 'text'),
-    llm_cost   ANY NOT NULL CHECK (typeof(llm_cost) = 'text'),
+    equity     ANY NOT NULL CHECK ((typeof(equity) = 'text' AND equity GLOB '*[0-9]*' AND equity NOT GLOB '*[^0-9.-]*' AND equity NOT GLOB '?*-*' AND equity NOT GLOB '*.*.*')),
+    realized   ANY NOT NULL CHECK ((typeof(realized) = 'text' AND realized GLOB '*[0-9]*' AND realized NOT GLOB '*[^0-9.-]*' AND realized NOT GLOB '?*-*' AND realized NOT GLOB '*.*.*')),
+    unrealized ANY NOT NULL CHECK ((typeof(unrealized) = 'text' AND unrealized GLOB '*[0-9]*' AND unrealized NOT GLOB '*[^0-9.-]*' AND unrealized NOT GLOB '?*-*' AND unrealized NOT GLOB '*.*.*')),
+    llm_cost   ANY NOT NULL CHECK ((typeof(llm_cost) = 'text' AND llm_cost GLOB '*[0-9]*' AND llm_cost NOT GLOB '*[^0-9.-]*' AND llm_cost NOT GLOB '?*-*' AND llm_cost NOT GLOB '*.*.*')),
     at         TEXT NOT NULL
 ) STRICT;
 
@@ -159,7 +170,7 @@ CREATE TABLE guardian_events (
     id          TEXT PRIMARY KEY,
     position_id TEXT NOT NULL REFERENCES positions (id),
     event       TEXT NOT NULL CHECK (event IN ('registered', 'triggered', 'executed', 'failed')),
-    price       ANY CHECK (price IS NULL OR typeof(price) = 'text'),
+    price       ANY CHECK (price IS NULL OR (typeof(price) = 'text' AND price GLOB '*[0-9]*' AND price NOT GLOB '*[^0-9.-]*' AND price NOT GLOB '?*-*' AND price NOT GLOB '*.*.*')),
     at          TEXT NOT NULL
 ) STRICT;
 
@@ -182,7 +193,7 @@ CREATE TABLE llm_costs (
     task          TEXT NOT NULL,
     input_tokens  INTEGER NOT NULL CHECK (input_tokens >= 0),
     output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0),
-    cost_usd      ANY NOT NULL CHECK (typeof(cost_usd) = 'text'),
+    cost_usd      ANY NOT NULL CHECK ((typeof(cost_usd) = 'text' AND cost_usd GLOB '*[0-9]*' AND cost_usd NOT GLOB '*[^0-9.-]*' AND cost_usd NOT GLOB '?*-*' AND cost_usd NOT GLOB '*.*.*')),
     at            TEXT NOT NULL
 ) STRICT;
 

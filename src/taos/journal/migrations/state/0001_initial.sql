@@ -12,7 +12,7 @@ CREATE TABLE sessions (
     parent_id     TEXT REFERENCES sessions (id),
     input_tokens  INTEGER NOT NULL DEFAULT 0 CHECK (input_tokens >= 0),
     output_tokens INTEGER NOT NULL DEFAULT 0 CHECK (output_tokens >= 0),
-    cost_usd      ANY NOT NULL DEFAULT '0' CHECK (typeof(cost_usd) = 'text'),
+    cost_usd      ANY NOT NULL DEFAULT '0' CHECK ((typeof(cost_usd) = 'text' AND cost_usd GLOB '*[0-9]*' AND cost_usd NOT GLOB '*[^0-9.-]*' AND cost_usd NOT GLOB '?*-*' AND cost_usd NOT GLOB '*.*.*')),
     started_at    TEXT NOT NULL,
     ended_at      TEXT
 ) STRICT;
@@ -34,7 +34,7 @@ CREATE TABLE model_usage (
     task          TEXT NOT NULL,
     input_tokens  INTEGER NOT NULL CHECK (input_tokens >= 0),
     output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0),
-    cost_usd      ANY NOT NULL CHECK (typeof(cost_usd) = 'text'),
+    cost_usd      ANY NOT NULL CHECK ((typeof(cost_usd) = 'text' AND cost_usd GLOB '*[0-9]*' AND cost_usd NOT GLOB '*[^0-9.-]*' AND cost_usd NOT GLOB '?*-*' AND cost_usd NOT GLOB '*.*.*')),
     at            TEXT NOT NULL
 ) STRICT;
 
