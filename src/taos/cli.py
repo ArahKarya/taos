@@ -1,11 +1,13 @@
 """Entry point CLI `taos`."""
 
+import json
 from typing import Annotated
 
 import typer
 
 import taos
 from taos.config.profile import ProfileError, init_profile
+from taos.doctor import render_table, report_to_dict, run_doctor
 
 app = typer.Typer(
     name="taos",
@@ -60,6 +62,20 @@ def init_command(
     typer.echo(f"  1. Isi rahasia di {paths.env} (izin tetap 600)")
     typer.echo(f"  2. Sesuaikan {paths.config}")
     typer.echo(f"  3. Jalankan: taos doctor --profile {paths.name}")
+
+
+@app.command("doctor")
+def doctor_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil yang diperiksa.")],
+    as_json: Annotated[bool, typer.Option("--json", help="Output JSON untuk mesin.")] = False,
+) -> None:
+    """Periksa profil secara offline. Exit 0 jika semua lulus, 1 jika ada yang gagal."""
+    report = run_doctor(profile)
+    if as_json:
+        typer.echo(json.dumps(report_to_dict(report), ensure_ascii=False, indent=2))
+    else:
+        typer.echo(render_table(report))
+    raise typer.Exit(0 if report.ok else 1)
 
 
 def main() -> None:
