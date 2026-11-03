@@ -1,0 +1,54 @@
+"""Aturan lapisan impor.
+
+- `risk/` tidak boleh mengimpor `llm/` (CLAUDE.md aturan 6).
+- `core/` dan `tools/` hanya memakai `taos.llm.types`, tidak pernah transport konkret
+  (docs/specs/F1-agent-core.md).
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+# (paket yang diperiksa, prefiks impor terlarang)
+RULES = (
+    ("taos.risk", "taos.llm"),
+    ("taos.core", "taos.llm.transports"),
+    ("taos.tools", "taos.llm.transports"),
+)
+
+
+def imported_modules(source: str) -> set[str]:
+    modules: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            modules.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            modules.add(node.module)
+            modules.update(f"{node.module}.{alias.name}" for alias in node.names)
+    return modules
+
+
+def violations(package_dir: Path, forbidden: str) -> list[str]:
+    found: list[str] = []
+    for path in sorted(package_dir.rglob("*.py")):
+        for module in imported_modules(path.read_text(encoding="utf-8")):
+            if module == forbidden or module.startswith(f"{forbidden}."):
+                found.append(f"{path.name}: {module}")
+    return found
+
+
+def test_detector_finds_forbidden_imports() -> None:
+    source = "from taos.llm.transports.anthropic_messages import X\nimport taos.llm\n"
+
+    assert "taos.llm.transports.anthropic_messages" in imported_modules(source)
+    assert "taos.llm" in imported_modules(source)
+
+
+@pytest.mark.parametrize(("package", "forbidden"), RULES)
+def test_layering(package: str, forbidden: str, repo_root: Path) -> None:
+    package_dir = repo_root / "src" / Path(*package.split("."))
+    if not package_dir.exists():
+        pytest.skip(f"{package} belum dibuat")
+
+    assert violations(package_dir, forbidden) == []
