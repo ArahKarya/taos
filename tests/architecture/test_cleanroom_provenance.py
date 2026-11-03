@@ -1,7 +1,7 @@
 """Kode TAOS tidak boleh memuat nama atau path proyek rujukan yang dikarantina.
 
-Sumber daftar: `docs/03-catatan-provenance.md`. Pola dirakit dari potongan string agar file ini
-sendiri tidak cocok dengan pola yang dicarinya.
+Sumber daftar: `docs/03-catatan-provenance.md` (dua proyek rujukan). Pola dirakit dari potongan
+string agar file ini sendiri tidak cocok dengan pola yang dicarinya.
 """
 
 import re
@@ -15,6 +15,10 @@ _FRAGMENTS: tuple[tuple[str, ...], ...] = (
     ("nous", r"[\s_-]+", "research"),
     ("up", "stream", r"[/\\]"),  # folder salinan lokal di luar repo
     ("0aab", "6dcf"),  # commit rujukan
+    # Sumber kedua (toolset research), lihat bagian "Sumber kedua" di provenance.
+    ("agent", "[-_]?", "reach"),
+    ("pannian", "tong"),
+    ("7a38", "047a"),
 )
 FORBIDDEN = re.compile("|".join("".join(parts) for parts in _FRAGMENTS), re.IGNORECASE)
 SCANNED_DIRS = ("src", "tests")
@@ -66,3 +70,8 @@ def test_scan_covers_source_and_tests(repo_root: Path) -> None:
     scanned = {path.relative_to(repo_root).parts[0] for path in _scanned_files(repo_root)}
 
     assert scanned == set(SCANNED_DIRS)
+
+
+@pytest.mark.parametrize("parts", [("agent", "-reach"), ("agent", "_reach"), ("Agent", "Reach")])
+def test_detector_catches_second_source(parts: tuple[str, str]) -> None:
+    assert find_forbidden("import " + "".join(parts)) != []

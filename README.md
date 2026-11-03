@@ -17,6 +17,7 @@ deterministik yang tidak bisa dilewati agent. Arsitektur agent-nya dibangun ulan
 | [`docs/01-spesifikasi-cleanroom.md`](docs/01-spesifikasi-cleanroom.md) | Spesifikasi clean-room: 18 pola arsitektur (P1–P18) dalam bahasa sendiri |
 | [`docs/02-rancangan-taos.md`](docs/02-rancangan-taos.md) | Rancangan awal (arsip; digantikan PRD v0.3) |
 | [`docs/03-catatan-provenance.md`](docs/03-catatan-provenance.md) | Asal-usul dan aturan clean-room |
+| [`docs/06-spesifikasi-cleanroom-research.md`](docs/06-spesifikasi-cleanroom-research.md) | Spesifikasi clean-room toolset `research` (pola R1–R21, dari Agent-Reach) |
 | [`docs/Review-dan-Jawaban-PRD-TAOS.md`](docs/Review-dan-Jawaban-PRD-TAOS.md) | Ringkasan review PRD v0.1 oleh Gemini |
 
 Urutan prioritas jika ada konflik: `04-keputusan-brainstorm.md` (terbaru) → `PRD-TAOS.md` → dokumen lain.
