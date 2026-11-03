@@ -1,11 +1,13 @@
 """Entry point CLI `taos`."""
 
 import json
+from pathlib import Path
 from typing import Annotated
 
 import typer
 
 import taos
+from taos.chat import ChatOptions, run_chat
 from taos.config.profile import ProfileError, init_profile
 from taos.doctor import render_table, report_to_dict, run_doctor
 
@@ -76,6 +78,29 @@ def doctor_command(
     else:
         typer.echo(render_table(report))
     raise typer.Exit(0 if report.ok else 1)
+
+
+@app.command("chat")
+def chat_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+    resume: Annotated[
+        str | None, typer.Option("--resume", help="Lanjutkan sesi dengan ID ini.")
+    ] = None,
+    toolsets: Annotated[
+        str | None,
+        typer.Option("--toolsets", help="Toolset aktif, dipisah koma (default: agent.toolsets)."),
+    ] = None,
+    provider_script: Annotated[
+        Path | None,
+        typer.Option("--provider-script", hidden=True, help="Respons model berskrip (test)."),
+    ] = None,
+) -> None:
+    """Sesi chat interaktif dengan agent (in-process)."""
+    selected = tuple(t.strip() for t in toolsets.split(",") if t.strip()) if toolsets else None
+    options = ChatOptions(
+        profile=profile, resume=resume, toolsets=selected, provider_script=provider_script
+    )
+    raise typer.Exit(run_chat(options, write=typer.echo))
 
 
 def main() -> None:
