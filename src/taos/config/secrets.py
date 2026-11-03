@@ -5,6 +5,7 @@ hanya keluar lewat `Secrets.get`, tidak pernah lewat `repr`/`str`/pesan error, d
 didaftarkan ke filter redaksi log.
 """
 
+import re
 import stat
 from pathlib import Path
 from types import MappingProxyType
@@ -82,19 +83,42 @@ def check_env_permissions(path: Path) -> None:
         )
 
 
+# Nama yang aman dicetak di pesan error: tampak seperti nama variabel, bukan token panjang.
+_PRINTABLE_NAME = re.compile(r"[A-Z][A-Z0-9_]{0,31}")
+
+
 def load_secrets(path: Path) -> Secrets:
     check_env_permissions(path)
     # dotenv_values tidak menyentuh os.environ, jadi rahasia tidak bocor ke subprocess.
     raw = dotenv_values(path, interpolate=False)
-    unknown = sorted(key for key in raw if key not in KNOWN_SECRETS)
-    if unknown:
-        raise SecretsError(
-            f".env may only contain secrets {list(KNOWN_SECRETS)}; move {unknown} to config.yaml"
-        )
+    rejected = {key: value for key, value in raw.items() if key not in KNOWN_SECRETS}
+    if rejected:
+        _register_rejected(rejected)
+        raise SecretsError(_rejected_message(rejected))
     values = {key: value for key, value in raw.items() if value}
     for value in values.values():
         register_secret(value)
     return Secrets(values)
+
+
+def _register_rejected(rejected: dict[str, str | None]) -> None:
+    # Baris tanpa '=' (mis. key yang ditempel begitu saja) muncul sebagai nama kunci; nilai
+    # dan nama yang tak dikenal sama-sama diperlakukan sebagai rahasia.
+    for key, value in rejected.items():
+        register_secret(key)
+        if value:
+            register_secret(value)
+
+
+def _rejected_message(rejected: dict[str, str | None]) -> str:
+    named = sorted(key for key in rejected if _PRINTABLE_NAME.fullmatch(key))
+    hidden = len(rejected) - len(named)
+    parts = [f".env may only contain the secrets {list(KNOWN_SECRETS)}"]
+    if named:
+        parts.append(f"move {named} to config.yaml")
+    if hidden:
+        parts.append(f"{hidden} line(s) are not KEY=value with a known key (not shown)")
+    return "; ".join(parts)
 
 
 def required_secrets(config: TaosConfig) -> frozenset[str]:

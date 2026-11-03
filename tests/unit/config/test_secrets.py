@@ -134,3 +134,38 @@ def test_required_secrets_follow_config() -> None:
     assert required_secrets(config) == frozenset(
         {"ANTHROPIC_API_KEY", "BINANCE_API_KEY", "BINANCE_API_SECRET", "TELEGRAM_BOT_TOKEN"}
     )
+
+
+# --- perbaikan review: nama kunci asing bisa berupa rahasia yang ditempel ------------------
+
+
+def test_bare_secret_line_is_never_echoed(tmp_path: Path) -> None:
+    pasted = "sk-ant-api03-PASTEDSECRETPASTEDSECRET"
+    path = _env(tmp_path, f"{pasted}\n")
+
+    with pytest.raises(SecretsError) as exc_info:
+        load_secrets(path)
+
+    assert pasted not in str(exc_info.value)
+    assert "1 line" in str(exc_info.value)
+
+
+def test_long_uppercase_unknown_name_is_not_echoed(tmp_path: Path) -> None:
+    token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCD"
+    path = _env(tmp_path, f"{token}=x\n")
+
+    with pytest.raises(SecretsError) as exc_info:
+        load_secrets(path)
+
+    assert token not in str(exc_info.value)
+
+
+def test_values_of_rejected_lines_are_registered_for_redaction(tmp_path: Path) -> None:
+    pasted = "sk-ant-api03-PASTEDSECRETPASTEDSECRET"
+    path = _env(tmp_path, f"{pasted}\nMODE=hidden-value-123\n")
+
+    with pytest.raises(SecretsError):
+        load_secrets(path)
+
+    assert obs_logging.redact(pasted) == obs_logging.REDACTED
+    assert obs_logging.redact("hidden-value-123") == obs_logging.REDACTED

@@ -48,7 +48,9 @@ def test_profile_paths_layout(taos_home: Path) -> None:
     assert paths.logs == paths.root / "logs"
 
 
-@pytest.mark.parametrize("name", ["", "../etc", "a/b", "Demo", ".hidden", "x" * 65, "a b"])
+@pytest.mark.parametrize(
+    "name", ["", "../etc", "a/b", "Demo", ".hidden", "x" * 65, "a b", "demo\n"]
+)
 def test_invalid_profile_names_are_rejected(name: str) -> None:
     with pytest.raises(ProfileError, match="profile name"):
         profile_paths(name)
@@ -194,3 +196,24 @@ def test_new_taos_home_is_private(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
 
     assert _mode(home) == 0o700
     assert _mode(home / "profiles") == 0o700
+
+
+def test_failed_swap_restores_previous_profile(
+    taos_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = init_profile("demo").paths
+    paths.config.write_text("equity_allocation: 999\n", encoding="utf-8")
+    original_rename = Path.rename
+
+    def flaky_rename(self: Path, target: Path) -> Path:
+        if self.name.startswith(".demo.init-"):
+            raise OSError("rename failed")
+        return original_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", flaky_rename)
+
+    with pytest.raises(OSError, match="rename failed"):
+        init_profile("demo", force=True)
+
+    assert "999" in paths.config.read_text(encoding="utf-8")
+    assert list((taos_home / "profiles").iterdir()) == [paths.root]
