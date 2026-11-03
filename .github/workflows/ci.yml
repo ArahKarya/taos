@@ -43,9 +43,6 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.12", "3.14"]
-    env:
-      # Pengaman: test tidak boleh menyentuh ~/.taos; test yang butuh TAOS_HOME membuatnya sendiri.
-      TAOS_HOME: ${{ runner.temp }}/taos-home-guard
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -54,6 +51,9 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: uv sync --locked
       - name: Unit + integration + arsitektur, dengan coverage
+        env:
+          # Pengaman: test tidak boleh menyentuh ~/.taos; test yang butuh TAOS_HOME membuatnya sendiri.
+          TAOS_HOME: ${{ runner.temp }}/taos-home-guard
         run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
       - name: Smoke test entry point
         run: uv run taos --version
