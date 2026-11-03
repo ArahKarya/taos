@@ -2,12 +2,15 @@
 
 | | |
 |---|---|
-| **Versi** | 0.2 — revisi hasil review |
-| **Tanggal** | 2026-11-02 |
+| **Versi** | 0.3 — keputusan brainstorming F0-A terintegrasi |
+| **Tanggal** | 2026-11-03 |
 | **Pemilik produk** | Yayang (operator tunggal) |
-| **Penyusun** | Claude Code (Opus 5.5); review dan draf integrasi oleh Gemini (agent reviewer) |
-| **Status** | Siap masuk F0 setelah operator mengonfirmasi bagian 16 (terutama Q2 dan Q9) |
-| **Dokumen pendukung** | `01-spesifikasi-cleanroom.md`, `02-rancangan-taos.md`, `03-catatan-provenance.md`, `Review-dan-Jawaban-PRD-TAOS.md` |
+| **Penyusun** | Claude Code (Opus 5.5); review dan draf integrasi v0.2 oleh Gemini (agent reviewer) |
+| **Status** | F0-A Perancangan selesai. Berikutnya F0-B Fondasi (kode pertama) |
+| **Dokumen pendukung** | `04-keputusan-brainstorm.md` (log keputusan B1–B14), `specs/` (spesifikasi per fase), `01-spesifikasi-cleanroom.md`, `03-catatan-provenance.md`, `Review-dan-Jawaban-PRD-TAOS.md` |
+
+> **Untuk sesi coding:** jangan membaca PRD ini utuh. Baca `CLAUDE.md` dan file `docs/specs/<fase>.md`
+> untuk fase yang sedang dikerjakan. PRD adalah referensi lengkap jika spesifikasi fase kurang jelas.
 
 ---
 
@@ -50,6 +53,22 @@ Dokumen ini bisa dipahami **tanpa konteks percakapan sebelumnya**.
 | K-06 | SEDANG | Q1–Q9 ditandai "dikunci" oleh reviewer, padahal itu keputusan operator (terutama modal dan toleransi risiko) | Bagian 16 berstatus **usulan, menunggu konfirmasi operator** |
 | K-07 | RENDAH | Nama model usang (`claude-sonnet-4-5`, `claude-haiku-4-5`) | Contoh config memakai `claude-sonnet-5-5` / `claude-haiku-5-5`; tetap bisa dikonfigurasi |
 | K-08 | RENDAH | Klaim "risk of ruin ~0%" di review | Tidak dimasukkan. Batas konservatif menurunkan risiko, tetapi tidak menghilangkannya (gap harga, kegagalan exchange) |
+
+### 0.4 Perubahan v0.3 dari brainstorming F0-A (detail di `04-keputusan-brainstorm.md`)
+
+| Keputusan | Perubahan di PRD |
+|---|---|
+| B1, B6, B9 Strategi hybrid dan komposabel | FR-SKL-05 (model strategi komposabel), field `decision_mode` di 11.4, R18 jarak stop minimum, `move_stop` hanya mengetatkan |
+| B2 Cakupan | F0–F5 penuh; paper trading dimulai sejak F2 dan berjalan selama F3–F5 (bagian 13) |
+| B3 Reuse | CCXT (MIT) untuk koneksi exchange; inti ditulis sendiri; tanpa dependensi GPL/LGPL di inti (NFR-09) |
+| B4 Evaluasi | Bagian 6.16 FR-EVAL (A/B terhadap buy & hold dan versi `script`) |
+| B7, B10 Budget LLM | NFR-11 dan R17: budget riset ≤ USD 20/hari untuk paper/shadow/live_micro; budget live = `modal × 10% ÷ 30` |
+| B8 Venue pertama | Binance spot (F3) |
+| B11 Batas risiko | Tabel 8.2 dikunci sebagai default |
+| B12 Konfigurasi | FR-CFG-05 (semua angka dapat dikonfigurasi operator, validasi kombinasi) |
+| B13 Modal live_micro | Default USD 300 (bagian 9) |
+| B14 Sisa Q1, Q3–Q8 | Bagian 16 dikunci sebagai default |
+| Penomoran fase | F0 dipecah: **F0-A Perancangan** (selesai) dan **F0-B Fondasi** (kode pertama) |
 
 ---
 
@@ -358,6 +377,8 @@ Spesifikasi lengkap ada di bagian 8. Ringkasannya:
 | FR-SKL-02 | Hanya indeks ringkas strategi aktif yang masuk prompt. Isi penuh dimuat sesuai kebutuhan lewat tool `skill_view`. |
 | FR-SKL-03 | Agent boleh membuat atau menambal skill (status awal `draft`). Strategi buatan agent **hanya boleh berjalan di paper** sampai operator mempromosikannya. |
 | FR-SKL-04 | Kurator berkala (default mingguan) menilai strategi berdasarkan performa (expectancy, win rate, drawdown, jumlah trade minimum) dan menggeser status `active → watch → archived`. Kurator tidak pernah menghapus, strategi yang di-pin dikecualikan, dan ada backup sebelum kurator berjalan. |
+| FR-SKL-05 | **Model strategi komposabel** (B9). Strategi = universe (simbol, venue, timeframe) + satu atau lebih sumber sinyal (`script`: indikator deterministik; `event`: berita/makro yang diklasifikasi model aux; `regime`: tren/sideways/panik dari skrip atau LLM) + `decision_mode`: `script` (aturan, tanpa LLM), `llm_filter` (LLM menyetujui/menolak/memperkecil kandidat dari skrip), atau `llm_full` (LLM memutuskan dari konteks). Stop dan sizing dihitung kode di mode `script` dan `llm_filter` (LLM hanya boleh memperketat stop atau memperkecil ukuran dengan faktor 0–1). Di mode `llm_full`, LLM boleh menentukan stop dan ukuran sendiri, tetap dibatasi R8, R18, dan R19. |
+| FR-SKL-06 | Bagian `script` sebuah strategi harus bisa di-backtest (`taos backtest`). Bagian LLM **tidak** dinilai lewat backtest (bias lookahead dari data latihan model, dan biaya), melainkan lewat forward test di paper/shadow dengan A/B (FR-EVAL). |
 
 ### 6.11 Sub-agent (`taos.agents`)
 
@@ -398,6 +419,17 @@ Spesifikasi lengkap ada di bagian 8. Ringkasannya:
 | FR-CFG-02 | Profil adalah home terisolasi (`~/.taos/profiles/<nama>/`) dengan config, `.env`, DB, jadwal, dan log masing-masing. Satu profil memakai satu mata uang dasar (`USDT` atau `IDR`). Contoh: `binance-paper`, `binance-live`, `indodax-idr`, `hl-perps`. |
 | FR-CFG-03 | Setiap profil punya `mode: paper | shadow | live_micro | live` (bagian 9). |
 | FR-CFG-04 | Config divalidasi dengan skema (Pydantic) saat startup. Config tidak valid berarti daemon menolak start dengan pesan yang jelas. |
+| FR-CFG-05 | **Semua angka adalah default yang bisa dikonfigurasi operator** (B12): modal, batas risiko, budget LLM, timeout, jadwal. Agent tidak punya akses. Strategi hanya boleh memperketat batas profil. Validasi menolak kombinasi yang tidak masuk akal, minimal: modal × `max_order_pct` di bawah notional minimum venue tanpa lantai R8; `daily_loss_pct` < `max_risk_per_trade_pct`; `max_asset_exposure_pct` > `max_gross_exposure_pct`; budget LLM live melebihi `modal × llm_cost_ratio ÷ 30`. |
+
+### 6.16 Evaluasi (`taos.eval`)
+
+| ID | Requirement |
+|---|---|
+| FR-EVAL-01 | Setiap strategi dievaluasi terhadap dua baseline (B4): **buy & hold** aset yang sama pada periode yang sama, dan **versi `script`-nya sendiri** (strategi yang sama dengan `decision_mode: script`), yang dijalankan berdampingan di paper. |
+| FR-EVAL-02 | Metrik wajib per strategi, per mode, per periode: return bersih **setelah fee dan biaya LLM**, max drawdown, Sharpe, expectancy, win rate, jumlah trade, biaya LLM total dan per trade. |
+| FR-EVAL-03 | Journal mengalokasikan biaya LLM ke strategi dan keputusan yang menghasilkannya (sesi → sinyal → intent). |
+| FR-EVAL-04 | `taos profile promote` menampilkan perbandingan FR-EVAL-02 dan memperingatkan jika strategi berbasis LLM tidak mengalahkan versi `script`-nya setelah biaya. |
+| FR-EVAL-05 | Laporan evaluasi berkala (mingguan) dikirim lewat gateway. |
 
 ### 6.15 CLI dan daemon
 
@@ -422,9 +454,9 @@ Spesifikasi lengkap ada di bagian 8. Ringkasannya:
 | NFR-06 | **Observabilitas**: log berotasi per profil, ditag `session_id`. Log `trades` terpisah. Metrik biaya LLM vs PnL per strategi. |
 | NFR-07 | **Portabilitas**: berjalan di Linux (x86-64 dan ARM64, termasuk Raspberry Pi 5 untuk dev/paper dan VPS Linux untuk live) dan macOS. Docker image tersedia. |
 | NFR-08 | **Kualitas kode**: ruff + pyright/mypy strict pada modul inti, fungsi < 50 baris, file < 800 baris, objek domain immutable (dataclass frozen / Pydantic) dengan `Decimal` untuk semua nilai finansial. |
-| NFR-09 | **Dependensi**: dikunci (`uv.lock`) dengan batas atas versi mayor. Dependensi baru untuk modul risk/oms harus dijustifikasi. |
+| NFR-09 | **Dependensi**: dikunci (`uv.lock`) dengan batas atas versi mayor. Dependensi baru untuk modul risk/oms harus dijustifikasi. Tidak ada dependensi berlisensi GPL/LGPL/AGPL di paket TAOS (B3); dicek otomatis di CI. |
 | NFR-10 | **Ketahanan prompt injection**: semua konten eksternal (berita, web, webhook, data on-chain) ditandai sebagai data tidak tepercaya di hasil tool. Keamanan tidak bergantung pada LLM mematuhi tanda itu, karena dijamin oleh FR-RISK-01. |
-| NFR-11 | **Biaya**: biaya LLM per hari bisa dibatasi per profil (`llm.daily_budget_usd`). Jika terlampaui, agent berhenti dibangunkan (kecuali untuk mengurangi risiko) dan operator diberi notifikasi. Stop guardian dan Risk Engine tetap berjalan karena tidak memakai LLM. |
+| NFR-11 | **Biaya**: biaya LLM per hari dibatasi per profil (B7, B10). Mode `paper`, `shadow`, dan `live_micro` memakai budget riset `llm.research_budget_usd` (default USD 20/hari). Mode `live` memakai budget `modal × llm.cost_ratio_monthly ÷ 30` (default rasio 10%/bulan). Jika terlampaui, agent berhenti dibangunkan (kecuali untuk mengurangi risiko) dan operator diberi notifikasi. Stop guardian dan Risk Engine tetap berjalan karena tidak memakai LLM. |
 
 ---
 
@@ -472,7 +504,7 @@ pengurang risiko saat kill switch aktif.
 | R15 | Rugi harian | ≤ 3% ekuitas awal hari (WIB 00:00) | pemicu kill switch | — |
 | R16 | Drawdown dari puncak | ≤ 10% | pemicu kill switch | — |
 | R17 | Batas biaya LLM | NFR-11 | policy | Tidak berlaku |
-| R18 | Stop-loss wajib | Order pembuka posisi wajib punya `attached_stop_loss` di sisi yang benar (di bawah entry untuk long, di atas untuk short) dan di luar spread saat ini. Stop akan dijalankan oleh venue (jika `native_stop`) atau stop guardian | policy | Tidak berlaku |
+| R18 | Stop-loss wajib | Order pembuka posisi wajib punya `attached_stop_loss` di sisi yang benar (di bawah entry untuk long, di atas untuk short), di luar spread saat ini, dan berjarak ≥ `min_stop_atr_mult` × ATR (default 0.5) agar tidak di dalam noise. Stop akan dijalankan oleh venue (jika `native_stop`) atau stop guardian. Setelah entry, stop hanya boleh diketatkan | policy | Tidak berlaku |
 | R19 | Rugi maksimum per trade | `qty × |entry − stop| + estimasi fee ≤ 1% ekuitas` (`max_risk_per_trade_pct`) | policy | Tidak berlaku |
 
 ### 8.3 Pemicu kill switch otomatis dan cooldown
@@ -527,7 +559,7 @@ Kill switch otomatis **hanya bisa dimatikan oleh operator**. Agent tidak punya a
 |---|---|---|
 | `paper` | Order ke paper venue dengan data live | ≥ 14 hari berjalan, ≥ 30 trade, strategi lulus `taos backtest`, tidak ada bug KRITIS terbuka |
 | `shadow` | Intent dihitung dari akun live dan melewati Risk Engine, tetapi **tidak dikirim**. Hasilnya dibandingkan dengan paper | ≥ 7 hari, rekonsiliasi bersih, perilaku sesuai paper |
-| `live_micro` | Live dengan modal kecil (usulan USD 250–300 atau Rp 3–4 juta; minimum USD 100 dengan lantai R8) dan semua batas risiko | ≥ 14 hari, tidak ada insiden risiko, operator puas |
+| `live_micro` | Live dengan modal kecil (default USD 300, B13; jika lebih kecil, lantai notional R8 aktif) dan semua batas risiko | ≥ 14 hari, tidak ada insiden risiko, operator puas |
 | `live` | Live dengan alokasi normal | — |
 
 Kenaikan mode hanya lewat perintah operator (`taos profile promote <nama>`), yang menampilkan
@@ -641,6 +673,12 @@ description: Ikuti tren BTC/ETH di timeframe 4 jam dengan EMA dan ATR stop.
 version: 1.0.0
 status: active          # draft | active | watch | archived
 created_by: operator    # operator | agent
+decision_mode: llm_filter   # script | llm_filter | llm_full (FR-SKL-05)
+signals:
+  - { type: script, entry: scripts/ema_cross.py }
+  - { type: regime, source: llm }      # opsional
+stop: { type: script, entry: scripts/atr_stop.py }
+sizing: { type: risk_per_trade }       # berbasis R19
 symbols: [BTC/USDT, ETH/USDT]
 venues: [binance]
 timeframe: 4h
@@ -662,7 +700,8 @@ llm:
   provider: anthropic
   model: claude-sonnet-5-5
   aux: { summarize: claude-haiku-5-5, compress: claude-haiku-5-5 }
-  daily_budget_usd: 5
+  research_budget_usd: 20     # paper / shadow / live_micro (B7)
+  cost_ratio_monthly: 10      # live: budget = modal × 10% ÷ 30 (B10)
 venues:
   binance: { type: ccxt, exchange: binance, market: spot }
 risk:
@@ -678,6 +717,7 @@ risk:
   max_price_age_s: 10
   emergency_slippage_pct: 3
   require_stop_loss: true
+  min_stop_atr_mult: 0.5
   stop_attach_timeout_s: 10
 gateway:
   telegram: { allowed_user_ids: [123456789], notify_level: trades }
@@ -713,10 +753,11 @@ taos/
 
 | Fase | Cakupan | Kriteria penerimaan |
 |---|---|---|
-| **F0 Fondasi** | Kerangka (uv, ruff, pyright, pytest), config + profil + validasi, logging ber-redaksi, skema `trades.db` / `state.db` + migrasi, `taos init/doctor`, test provenance clean-room | `taos doctor` lulus di profil baru; test redaksi rahasia lulus; migrasi idempoten; test provenance lulus |
+| **F0-A Perancangan** | Brainstorming, PRD, keputusan B1–B14, spesifikasi per fase, `CLAUDE.md`, issue GitHub | ✅ Selesai 2026-11-03 |
+| **F0-B Fondasi** | Kerangka (uv, ruff, pyright, pytest, CI), config + profil + validasi (FR-CFG-05), logging ber-redaksi, skema `trades.db` / `state.db` + migrasi, `taos init/doctor`, test arsitektur (provenance, lisensi dependensi) | `taos doctor` lulus di profil baru; test redaksi rahasia lulus; migrasi idempoten; test provenance dan lisensi lulus. Spesifikasi: `docs/specs/F0B-fondasi.md` |
 | **F1 Agent core** | LLM layer (2 transport), turn loop, registry tool + dispatch, persistensi sesi, `taos chat` | Agent menjawab dan memanggil tool dummy; persist-before-execute terbukti oleh test crash-injection; prompt sistem byte-identik selama satu sesi |
-| **F2 Trading paper** | Market data + cache, `taos backtest`, paper venue (termasuk stop dan fee base-asset), **Risk Engine R1–R19**, OMS + stop proteksi + **stop guardian**, toolset `market/account/trade/journal`, `taos kill` / `taos panic` | Strategi contoh berjalan end-to-end di paper; invarian 8.4 (1–8) lulus property test; coverage risk/oms ≥ 95%; `taos kill` ≤ 5 detik dan stop tetap aktif; `taos panic` berhasil saat feed harga disimulasikan macet; S8 lulus di paper venue tanpa stop native |
-| **F3 CEX live** | Adapter CCXT (Binance/Bybit/OKX/Indodax/Tokocrypto spot), rekonsiliasi (fee base-asset dan dust), cek izin withdraw, mode shadow dan live_micro, dead-man notification | Shadow 7 hari bersih di satu CEX; rekonsiliasi 60 detik lulus dengan fee base-asset dan dust; stop proteksi terpasang ≤ 10 detik setelah fill di testnet; live_micro tanpa insiden; S6 lulus di testnet |
+| **F2 Trading paper** | Market data + cache, `taos backtest`, paper venue (termasuk stop dan fee base-asset), **Risk Engine R1–R19**, OMS + stop proteksi + **stop guardian**, toolset `market/account/trade/journal`, `taos kill` / `taos panic`, model strategi komposabel (FR-SKL-05), metrik evaluasi FR-EVAL-01..03. **Setelah F2 lulus, paper trading terus berjalan selama F3–F5 dibangun** (B2) | Strategi contoh berjalan end-to-end di paper; invarian 8.4 (1–8) lulus property test; coverage risk/oms ≥ 95%; `taos kill` ≤ 5 detik dan stop tetap aktif; `taos panic` berhasil saat feed harga disimulasikan macet; S8 lulus di paper venue tanpa stop native |
+| **F3 CEX live** | Adapter CCXT, **Binance spot lebih dulu** (B8), lalu Bybit/OKX/Indodax/Tokocrypto; rekonsiliasi (fee base-asset dan dust), cek izin withdraw, mode shadow dan live_micro, dead-man notification | Shadow 7 hari bersih di satu CEX; rekonsiliasi 60 detik lulus dengan fee base-asset dan dust; stop proteksi terpasang ≤ 10 detik setelah fill di testnet; live_micro tanpa insiden; S6 lulus di testnet |
 | **F4 Otomasi** | Scheduler + mode monitor + ledger, gateway Telegram (perintah, notifikasi, `/kill`, `/panic`), daemon + RPC, batas biaya LLM | Scan terjadwal berjalan 72 jam tanpa job ganda; `/kill` dari Telegram ≤ 5 detik; S2 dan S3 lulus |
 | **F5 Kecerdasan** | Memori trade + review latar belakang, skill strategi + kurator performa, sub-agent analis dengan `AnalystBrief`, kompresi konteks dengan blok posisi dari OMS | S4 dan S5 lulus; child tidak bisa memanggil `trade` (test); blok posisi/order hasil kompresi identik dengan state OMS (test) |
 | **F6 Perps** | Hyperliquid (leverage, funding, likuidasi, TP/SL native), R11/R12 | Paper → shadow → live_micro sesuai bagian 9 |
@@ -765,21 +806,20 @@ Setiap fase diawali persetujuan operator dan diakhiri review kode serta review k
 
 ## 16. Keputusan konfigurasi awal
 
-**Status: usulan reviewer + Claude, menunggu konfirmasi operator.** Q2 dan Q9 menyangkut uang dan
-toleransi risiko operator, jadi wajib dikonfirmasi sebelum F2. Yang lain bisa dikonfirmasi kapan
-saja sebelum fase terkait.
+**Status: dikunci oleh operator pada 2026-11-03** (B11, B13, B14). Semua nilai adalah default yang
+bisa dikonfigurasi (FR-CFG-05).
 
-| # | Pertanyaan | Usulan | Status |
-|---|---|---|---|
-| Q1 | Mata uang dasar | Satu per profil: `USDT` untuk CEX global/perps/DEX, `IDR` untuk Indodax/Tokocrypto | Menunggu konfirmasi |
-| Q2 | Modal `live_micro` per venue | USD 250–300 atau Rp 3–4 juta. Di bawah itu (min. USD 100) lantai notional R8 aktif | **Wajib dikonfirmasi operator** |
-| Q3 | Provider LLM | Utama: Claude Sonnet (`claude-sonnet-5-5`). Aux: Claude Haiku (`claude-haiku-5-5`) atau model murah lain per tugas | Menunggu konfirmasi |
-| Q4 | Gaya trading | Swing 1h–4h; scan tiap 15 menit + mode monitor | Menunggu konfirmasi |
-| Q5 | Deployment | Pi 5/lokal untuk dev dan paper (F0–F2); VPS Linux Singapura/Tokyo untuk shadow/live (F3–F7) | Menunggu konfirmasi |
-| Q6 | Sumber riset | RSS terkurasi + kalender makro + API on-chain terstruktur; web search bebas nonaktif secara default | Menunggu konfirmasi |
-| Q7 | Perilaku `/kill` | `/kill`: blokir order baru + batalkan order non-`reduce_only`, stop tetap aktif. `/panic`: batalkan semua + tutup semua posisi | Menunggu konfirmasi |
-| Q8 | Backtest | Ya, `taos backtest` di F2 untuk skrip deterministik tanpa LLM | Menunggu konfirmasi |
-| Q9 | Batas risiko | Tabel 8.2 v0.2 (R8 2%, R9 10%, R10 30%, R15 −3%/hari, R16 −10%, R19 1% per trade, leverage 3x) | **Wajib dikonfirmasi operator** |
+| # | Pertanyaan | Keputusan |
+|---|---|---|
+| Q1 | Mata uang dasar | Satu per profil: `USDT` untuk Binance dan CEX global/perps/DEX, `IDR` untuk Indodax/Tokocrypto |
+| Q2 | Modal `live_micro` per venue | Default USD 300 (B13) |
+| Q3 | Provider LLM | Utama: Claude Sonnet (`claude-sonnet-5-5`). Aux: Claude Haiku (`claude-haiku-5-5`) |
+| Q4 | Gaya trading | Per strategi (FR-SKL-05). Default scan tiap 15 menit, timeframe 1h–4h, plus mode monitor |
+| Q5 | Deployment | Mac/Pi 5 untuk dev dan paper; VPS Linux Singapura/Tokyo untuk shadow/live (diputuskan di F3) |
+| Q6 | Sumber riset | RSS terkurasi + kalender makro + API on-chain terstruktur; web search bebas nonaktif secara default |
+| Q7 | Perilaku `/kill` | `/kill`: blokir order baru + batalkan order non-`reduce_only`, stop tetap aktif. `/panic`: batalkan semua + tutup semua posisi |
+| Q8 | Backtest | Ya, `taos backtest` di F2 untuk bagian `script` saja (FR-SKL-06) |
+| Q9 | Batas risiko | Tabel 8.2 (R8 2%, R9 10%, R10 30%, R15 −3%/hari, R16 −10%, R19 1% per trade, leverage 3x) (B11) |
 
 ---
 
@@ -840,4 +880,5 @@ Versi lengkapnya ada di `01-spesifikasi-cleanroom.md`.
 | Versi | Tanggal | Perubahan |
 |---|---|---|
 | 0.1 | 2026-11-02 | Draft pertama untuk review agent lain |
+| 0.3 | 2026-11-03 | Integrasi keputusan brainstorming B1–B14: strategi komposabel dan `decision_mode` (FR-SKL-05/06), evaluasi A/B (6.16 FR-EVAL), budget LLM per mode (NFR-11), validasi konfigurasi (FR-CFG-05), jarak stop minimum (R18), larangan dependensi GPL (NFR-09), Binance sebagai venue pertama, live_micro USD 300, bagian 16 dikunci, F0 dipecah menjadi F0-A/F0-B |
 | 0.2 | 2026-11-02 | Integrasi review Gemini (KRITIS-01..03, TINGGI-01..03, SEDANG-01..02, RENDAH-01) dan koreksi Claude atas draf integrasi (K-01..K-08): `/panic` dan stop guardian melewati pemeriksaan data, stop guardian untuk venue tanpa stop native, stop proteksi setelah fill, R19 rugi per trade, `reduce_only` di spot, dead-man notification, field `origin`, nama model terbaru, status bagian 16 menjadi usulan |

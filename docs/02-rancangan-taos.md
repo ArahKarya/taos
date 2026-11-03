@@ -1,6 +1,6 @@
 # TAOS — Trading Agent Operating System: Rancangan
 
-Status: **DRAFT, menunggu persetujuan**. Belum ada kode yang ditulis.
+Status: **DIGANTIKAN** oleh `PRD-TAOS.md` v0.3 dan `04-keputusan-brainstorm.md`. Disimpan sebagai arsip rancangan awal.
 Basis: pola di `01-spesifikasi-cleanroom.md` (P1–P18), diterapkan ke trading aset crypto.
 
 ## Keputusan yang sudah diambil
