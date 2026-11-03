@@ -1,0 +1,121 @@
+"""Validasi kombinasi config (FR-CFG-05). Semua pelanggaran dikumpulkan sekaligus."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from taos.config.schema import TaosConfig
+
+_HUNDRED = Decimal(100)
+_RISK_PERCENT_FIELDS = (
+    "max_order_pct",
+    "max_asset_exposure_pct",
+    "max_gross_exposure_pct",
+    "max_risk_per_trade_pct",
+    "daily_loss_pct",
+    "max_drawdown_pct",
+    "emergency_slippage_pct",
+)
+
+
+@dataclass(frozen=True)
+class ConfigIssue:
+    field: str
+    reason: str
+
+    def __str__(self) -> str:
+        return f"{self.field}: {self.reason}"
+
+
+def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
+    return [
+        *_check_percentages(config),
+        *_check_leverage(config),
+        *_check_daily_loss(config),
+        *_check_exposure(config),
+        *_check_min_notional(config),
+        *_check_mode_venues(config),
+    ]
+
+
+def _check_percentages(config: TaosConfig) -> list[ConfigIssue]:
+    values = {f"risk.{name}": getattr(config.risk, name) for name in _RISK_PERCENT_FIELDS}
+    values["llm.cost_ratio_monthly"] = config.llm.cost_ratio_monthly
+    return [
+        ConfigIssue(field, f"percentage must be > 0 and <= 100 (got {value})")
+        for field, value in values.items()
+        if not (0 < value <= _HUNDRED)
+    ]
+
+
+def _check_leverage(config: TaosConfig) -> list[ConfigIssue]:
+    leverage = config.risk.max_leverage
+    if leverage >= 1:
+        return []
+    return [ConfigIssue("risk.max_leverage", f"must be >= 1 (got {leverage})")]
+
+
+def _check_daily_loss(config: TaosConfig) -> list[ConfigIssue]:
+    risk = config.risk
+    if risk.daily_loss_pct >= risk.max_risk_per_trade_pct:
+        return []
+    return [
+        ConfigIssue(
+            "risk.daily_loss_pct",
+            f"must be >= risk.max_risk_per_trade_pct ({risk.daily_loss_pct} < "
+            f"{risk.max_risk_per_trade_pct}); one losing trade would exceed the daily limit",
+        )
+    ]
+
+
+def _check_exposure(config: TaosConfig) -> list[ConfigIssue]:
+    risk = config.risk
+    if risk.max_asset_exposure_pct <= risk.max_gross_exposure_pct:
+        return []
+    return [
+        ConfigIssue(
+            "risk.max_asset_exposure_pct",
+            f"must be <= risk.max_gross_exposure_pct ({risk.max_asset_exposure_pct} > "
+            f"{risk.max_gross_exposure_pct})",
+        )
+    ]
+
+
+def _check_min_notional(config: TaosConfig) -> list[ConfigIssue]:
+    # live_micro memakai lantai R8 (1.25 x min_notional), jadi aturan ini tidak berlaku.
+    if config.mode == "live_micro":
+        return []
+    order_pct = config.risk.max_order_pct
+    if order_pct <= 0:
+        return []  # sudah dilaporkan oleh pemeriksaan persentase
+    max_order = config.equity_allocation * order_pct / _HUNDRED
+    issues: list[ConfigIssue] = []
+    for name, venue in config.venues.items():
+        if venue.min_notional is None or max_order >= venue.min_notional:
+            continue
+        needed = venue.min_notional * _HUNDRED / order_pct
+        issues.append(
+            ConfigIssue(
+                f"venues.{name}.min_notional",
+                f"largest order equity_allocation x max_order_pct = {_plain(max_order)} "
+                f"{config.base_currency} is below min_notional {_plain(venue.min_notional)}; "
+                f"minimum equity_allocation needed: {_plain(needed)} {config.base_currency}",
+            )
+        )
+    return issues
+
+
+def _check_mode_venues(config: TaosConfig) -> list[ConfigIssue]:
+    if config.mode == "paper":
+        return []
+    if any(venue.type != "paper" for venue in config.venues.values()):
+        return []
+    return [
+        ConfigIssue(
+            "mode",
+            f"mode '{config.mode}' requires at least one non-paper venue in 'venues'",
+        )
+    ]
+
+
+def _plain(value: Decimal) -> str:
+    return format(value.normalize(), "f")

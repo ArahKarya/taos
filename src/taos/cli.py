@@ -1,10 +1,11 @@
-"""Entry point CLI `taos`. Subcommand (`init`, `doctor`) ditambahkan di issue berikutnya."""
+"""Entry point CLI `taos`."""
 
 from typing import Annotated
 
 import typer
 
 import taos
+from taos.config.profile import ProfileError, init_profile
 
 app = typer.Typer(
     name="taos",
@@ -37,6 +38,28 @@ def root(
     # Tanpa subcommand, tampilkan bantuan dengan exit 0 (Click >= 8.2 memakai exit 2).
     if ctx.invoked_subcommand is None:
         typer.echo(ctx.get_help())
+
+
+@app.command("init")
+def init_command(
+    profile: Annotated[str, typer.Argument(help="Nama profil, mis. binance-paper.")],
+    force: Annotated[
+        bool, typer.Option("--force", help="Backup profil yang ada lalu buat ulang.")
+    ] = False,
+) -> None:
+    """Buat profil baru: config.yaml, .env (600), DB termigrasi, folder log."""
+    try:
+        result = init_profile(profile, force=force)
+    except ProfileError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    paths = result.paths
+    if result.backup is not None:
+        typer.echo(f"Backup profil lama: {result.backup}")
+    typer.echo(f"Profil '{paths.name}' dibuat di {paths.root}")
+    typer.echo(f"  1. Isi rahasia di {paths.env} (izin tetap 600)")
+    typer.echo(f"  2. Sesuaikan {paths.config}")
+    typer.echo(f"  3. Jalankan: taos doctor --profile {paths.name}")
 
 
 def main() -> None:

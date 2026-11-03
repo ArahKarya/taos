@@ -1,0 +1,159 @@
+"""Skema `config.yaml` profil. Semua model frozen; angka finansial bertipe `Decimal`.
+
+`description` tiap field ikut ditulis sebagai komentar di `config.yaml` oleh `taos init`.
+"""
+
+from decimal import Decimal
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+
+Mode = Literal["paper", "shadow", "live_micro", "live"]
+BaseCurrency = Literal["USDT", "IDR"]
+VenueType = Literal["paper", "ccxt"]
+Market = Literal["spot", "perp"]
+NotifyLevel = Literal["all", "trades", "errors", "none"]
+
+
+def _reject_float(value: object) -> object:
+    # float sudah kehilangan presisi sebelum sampai ke sini; loader YAML mengirim teks.
+    if isinstance(value, float):
+        raise ValueError("float is not allowed for financial values; write it as a number in YAML")
+    return value
+
+
+Money = Annotated[Decimal, BeforeValidator(_reject_float)]
+_FROZEN = ConfigDict(frozen=True, extra="forbid")
+
+
+class LlmConfig(BaseModel):
+    model_config = _FROZEN
+
+    provider: Literal["anthropic"] = Field(default="anthropic", description="penyedia LLM")
+    model: str = Field(default="claude-sonnet-5-5", min_length=1, description="model utama agent")
+    aux: dict[str, str] = Field(
+        default_factory=lambda: {"summarize": "claude-haiku-5-5", "compress": "claude-haiku-5-5"},
+        description="model pembantu per tugas",
+    )
+    research_budget_usd: Money = Field(
+        default=Decimal("20"),
+        ge=0,
+        description="budget LLM bulanan (USD) untuk paper/shadow/live_micro",
+    )
+    cost_ratio_monthly: Money = Field(
+        default=Decimal("10"), description="live: budget LLM = modal x persen ini / 30 per hari"
+    )
+
+
+class VenueConfig(BaseModel):
+    model_config = _FROZEN
+
+    type: VenueType = Field(description="paper atau ccxt")
+    exchange: str | None = Field(
+        default=None, min_length=1, description="nama exchange (wajib untuk ccxt)"
+    )
+    market: Market = Field(default="spot", description="spot atau perp")
+    min_notional: Money | None = Field(
+        default=None, gt=0, description="notional minimum order di venue, dalam mata uang dasar"
+    )
+
+    @model_validator(mode="after")
+    def _ccxt_needs_exchange(self) -> Self:
+        if self.type == "ccxt" and self.exchange is None:
+            raise ValueError("exchange is required when type is 'ccxt'")
+        return self
+
+
+def _default_venues() -> dict[str, VenueConfig]:
+    return {"paper": VenueConfig(type="paper", market="spot")}
+
+
+class RiskConfig(BaseModel):
+    model_config = _FROZEN
+
+    allowlist: dict[str, tuple[str, ...]] = Field(
+        default_factory=dict, description="simbol yang boleh ditradingkan per venue"
+    )
+    max_order_pct: Money = Field(
+        default=Decimal("2"), description="ukuran order maks, % ekuitas (R8)"
+    )
+    max_micro_order_usd: Money = Field(
+        default=Decimal("15"), gt=0, description="plafon order live_micro (USD)"
+    )
+    max_asset_exposure_pct: Money = Field(
+        default=Decimal("10"), description="eksposur maks per aset, % ekuitas"
+    )
+    max_gross_exposure_pct: Money = Field(
+        default=Decimal("30"), description="eksposur bruto maks, % ekuitas"
+    )
+    max_leverage: Money = Field(default=Decimal("3"), description="leverage maks (>= 1)")
+    max_risk_per_trade_pct: Money = Field(
+        default=Decimal("1"), description="rugi maks per trade sampai stop, % ekuitas"
+    )
+    daily_loss_pct: Money = Field(default=Decimal("3"), description="rugi harian maks, % ekuitas")
+    max_drawdown_pct: Money = Field(
+        default=Decimal("10"), description="drawdown maks, % ekuitas puncak"
+    )
+    max_price_age_s: int = Field(
+        default=10, gt=0, description="umur harga maks sebelum dianggap basi (detik)"
+    )
+    emergency_slippage_pct: Money = Field(
+        default=Decimal("3"), description="slippage maks order darurat/panic, %"
+    )
+    require_stop_loss: bool = Field(
+        default=True, description="setiap order pembuka wajib punya stop loss"
+    )
+    min_stop_atr_mult: Money = Field(
+        default=Decimal("0.5"), gt=0, description="jarak stop minimum, kelipatan ATR"
+    )
+    stop_attach_timeout_s: int = Field(
+        default=10, gt=0, description="batas waktu stop proteksi aktif setelah fill (detik)"
+    )
+
+
+class TelegramConfig(BaseModel):
+    model_config = _FROZEN
+
+    allowed_user_ids: tuple[int, ...] = Field(
+        default=(), description="user ID Telegram yang diizinkan"
+    )
+    notify_level: NotifyLevel = Field(
+        default="trades", description="all, trades, errors, atau none"
+    )
+
+
+class GatewayConfig(BaseModel):
+    model_config = _FROZEN
+
+    telegram: TelegramConfig = Field(default_factory=TelegramConfig, description="gateway Telegram")
+
+
+class HeartbeatConfig(BaseModel):
+    model_config = _FROZEN
+
+    url: str | None = Field(
+        default=None,
+        pattern=r"^https://\S+$",
+        description="URL dead-man heartbeat (https), opsional",
+    )
+
+
+class TaosConfig(BaseModel):
+    model_config = _FROZEN
+
+    mode: Mode = Field(default="paper", description="paper, shadow, live_micro, atau live")
+    base_currency: BaseCurrency = Field(
+        default="USDT", description="mata uang dasar profil: USDT atau IDR"
+    )
+    equity_allocation: Money = Field(
+        default=Decimal("300"), gt=0, description="modal yang dialokasikan, dalam mata uang dasar"
+    )
+    llm: LlmConfig = Field(default_factory=LlmConfig, description="model dan budget LLM")
+    venues: dict[str, VenueConfig] = Field(
+        default_factory=_default_venues, description="venue per nama"
+    )
+    risk: RiskConfig = Field(default_factory=RiskConfig, description="batas Risk Engine")
+    gateway: GatewayConfig = Field(default_factory=GatewayConfig, description="gateway operator")
+    heartbeat: HeartbeatConfig = Field(
+        default_factory=HeartbeatConfig, description="dead-man notification"
+    )
