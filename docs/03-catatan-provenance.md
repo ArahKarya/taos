@@ -15,3 +15,16 @@
   ada kode yang sengaja diambil, cantumkan copyright notice MIT Nous Research di file tersebut dan
   di `THIRD_PARTY_NOTICES.md`.
 - Ini catatan teknis, bukan nasihat hukum.
+
+## Sumber kedua: Agent-Reach (toolset `research`)
+
+- **Sumber yang dipelajari**: Agent-Reach, lisensi MIT. Repo:
+  https://github.com/Panniantong/Agent-Reach, tag `v1.6.1`, commit `7a38047a` (2026-11-03).
+  Salinan lokal hanya untuk referensi: `/Users/yay/rea-work/upstream/agent-reach` (bukan bagian dari
+  repo TAOS). Tidak dipasang dan tidak dijalankan.
+- **Metode**: clean-room dua fase yang sama. Fase A dikerjakan agent terpisah yang hanya menulis
+  `06-spesifikasi-cleanroom-research.md` (pola R1–R21, tanpa kode). Fase B (implementasi toolset
+  `research` di F2) ditulis hanya dari dokumen itu.
+- **Kebijakan**: sama seperti di atas. Nama dan path proyek ini juga dicek oleh
+  `tests/architecture/test_cleanroom_provenance.py`.
+
