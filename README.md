@@ -4,7 +4,25 @@ Framework Python untuk agent AI (LLM) yang men-trading aset crypto secara otonom
 deterministik yang tidak bisa dilewati agent. Arsitektur agent-nya dibangun ulang secara
 **clean-room** dari pola desain Hermes Agent (Nous Research). Repo ini tidak memuat kode Hermes.
 
-**Status: F0-B Fondasi selesai. Berikutnya F1 Agent core** ([issues](../../issues), [milestones](../../milestones)).
+**Status: F1 Agent core selesai. Berikutnya F2 Trading paper** ([issues](../../issues), [milestones](../../milestones)).
+
+## Menjalankan
+
+Butuh Python ≥ 3.12 dan [uv](https://docs.astral.sh/uv/).
+
+```bash
+uv sync                          # pasang dependensi
+uv run taos init demo            # buat profil di ~/.taos/profiles/demo (atau $TAOS_HOME)
+# isi ANTHROPIC_API_KEY di ~/.taos/profiles/demo/.env (izin file tetap 600),
+# dan (opsional) harga model di llm.pricing pada config.yaml
+uv run taos doctor --profile demo
+uv run taos chat --profile demo  # sesi agent interaktif; /exit untuk keluar
+uv run taos chat --profile demo --resume <session_id>
+```
+
+Saat ini agent hanya punya toolset `debug` (`echo`, `utc_now`); tool pasar dan trading datang di F2.
+Provider OpenAI-compatible: set `llm.provider: openai_compat` (+ `llm.base_url` bila perlu) dan
+`OPENAI_API_KEY` di `.env`.
 
 ## Dokumen
 

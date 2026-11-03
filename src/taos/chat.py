@@ -1,0 +1,229 @@
+"""`taos chat`: REPL in-process untuk satu sesi agent (F1; daemon + RPC menyusul di F4)."""
+
+import logging
+import signal
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from types import FrameType
+
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfileError, ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.config.secrets import Secrets, SecretsError, load_secrets
+from taos.core.loop import Agent, AgentSettings
+from taos.core.phases import TurnResult
+from taos.core.session_store import SessionNotFoundError, SessionRecord, SessionStore
+from taos.llm.client import LlmClient
+from taos.llm.scripted import ScriptedModelClient
+from taos.llm.types import ModelClient
+from taos.obs.logging import configure_logging, session_context, shutdown_logging
+from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
+from taos.tools.builtin.debug import register_debug_tools
+from taos.tools.dispatch import Dispatcher
+from taos.tools.registry import RegistryError, ToolRegistry, ToolView
+
+_log = logging.getLogger("taos.chat")
+EXIT_COMMANDS = frozenset({"/exit", "/quit"})
+PROMPT_MARK = "> "
+
+
+class ChatError(Exception):
+    """Kegagalan startup yang dilaporkan ke operator dengan exit code 1."""
+
+
+@dataclass(frozen=True)
+class ChatOptions:
+    profile: str
+    resume: str | None = None
+    toolsets: tuple[str, ...] | None = None
+    provider_script: Path | None = None
+
+
+@dataclass(frozen=True)
+class _Setup:
+    paths: ProfilePaths
+    config: TaosConfig
+    secrets: Secrets
+
+
+def run_chat(
+    options: ChatOptions,
+    *,
+    model: ModelClient | None = None,
+    read_line: Callable[[str], str] = input,
+    write: Callable[[str], None] = print,
+    on_agent: Callable[[Agent], None] | None = None,
+) -> int:
+    try:
+        setup = _load_profile(options.profile)
+        client = model or _model_client(options, setup)
+    except ChatError as exc:
+        write(f"Error: {exc}")
+        return 1
+    configure_logging(setup.paths.logs)
+    store = SessionStore.open(setup.paths.state_db)
+    try:
+        agent = _start_session(options, setup, store, client, write)
+        if on_agent is not None:
+            on_agent(agent)
+        _repl(agent, read_line, write)
+        _finish(store, agent.session_id, write)
+        return 0
+    except ChatError as exc:
+        write(f"Error: {exc}")
+        return 1
+    finally:
+        store.close()
+        shutdown_logging()
+
+
+# --- startup -------------------------------------------------------------------------------
+
+
+def _load_profile(name: str) -> _Setup:
+    try:
+        paths = profile_paths(name)
+    except ProfileError as exc:
+        raise ChatError(str(exc)) from None
+    if not paths.config.exists():
+        raise ChatError(f"profile '{name}' not found; create it with: taos init {name}")
+    try:
+        return _Setup(paths, load_config(paths.config), load_secrets(paths.env))
+    except (ConfigError, SecretsError) as exc:
+        raise ChatError(f"{exc}\nRun: taos doctor --profile {name}") from None
+
+
+def _model_client(options: ChatOptions, setup: _Setup) -> ModelClient:
+    if options.provider_script is not None:
+        return ScriptedModelClient.from_file(options.provider_script)
+    try:
+        return LlmClient.from_config(setup.config, setup.secrets)
+    except SecretsError as exc:
+        raise ChatError(f"{exc}. Fill it in {setup.paths.env} (permissions stay 600).") from None
+
+
+def _start_session(
+    options: ChatOptions,
+    setup: _Setup,
+    store: SessionStore,
+    model: ModelClient,
+    write: Callable[[str], None],
+) -> Agent:
+    record = _open_record(options, setup, store, write)
+    # Prompt sesi diambil dari DB, bukan dirakit ulang: byte-identik walau config sudah berubah.
+    prompt = SystemPrompt.of(record.system_prompt)
+    view = _tool_view(record.toolsets, setup.secrets)
+    agent_config = setup.config.agent
+    write(
+        f"TAOS chat · session {record.id} · profile {setup.paths.name} · "
+        f"mode {setup.config.mode} · model {record.model}\n"
+        "Type /exit or press Ctrl-D to end. Ctrl-C stops the current turn."
+    )
+    return Agent(
+        session=record,
+        prompt=prompt,
+        store=store,
+        model=model,
+        dispatcher=Dispatcher(view),
+        tools=view.specs(),
+        settings=AgentSettings(
+            max_iterations=agent_config.max_iterations,
+            max_output_tokens=agent_config.max_output_tokens,
+        ),
+    )
+
+
+def _open_record(
+    options: ChatOptions, setup: _Setup, store: SessionStore, write: Callable[[str], None]
+) -> SessionRecord:
+    if options.resume is not None:
+        try:
+            loaded = store.resume_session(options.resume)
+        except SessionNotFoundError as exc:
+            raise ChatError(str(exc)) from None
+        if loaded.recovered_tool_calls:
+            write(f"Recovered interrupted tool calls: {', '.join(loaded.recovered_tool_calls)}")
+        return loaded.record
+    toolsets = options.toolsets or setup.config.agent.toolsets
+    _tool_view(toolsets, setup.secrets)  # validasi toolset sebelum sesi dibuat
+    inputs = inputs_from_config(
+        setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date()
+    )
+    prompt = build_system_prompt(inputs)
+    return store.create_session(
+        profile=setup.paths.name,
+        model=setup.config.llm.model,
+        system_prompt=prompt.text,
+        toolsets=toolsets,
+    )
+
+
+def _tool_view(toolsets: tuple[str, ...], secrets: Secrets) -> ToolView:
+    registry = ToolRegistry()
+    register_debug_tools(registry)
+    try:
+        return registry.view(toolsets, available_secrets=secrets.available())
+    except RegistryError as exc:
+        raise ChatError(str(exc)) from None
+
+
+# --- REPL ----------------------------------------------------------------------------------
+
+
+def _repl(agent: Agent, read_line: Callable[[str], str], write: Callable[[str], None]) -> None:
+    while True:
+        try:
+            line = read_line(PROMPT_MARK).strip()
+        except (EOFError, KeyboardInterrupt, StopIteration):
+            write("")
+            return
+        if not line:
+            continue
+        if line in EXIT_COMMANDS:
+            return
+        agent.interrupt.clear()
+        with session_context(agent.session_id), _interrupt_on_sigint(agent):
+            _log.info("turn started")
+            result = agent.run_turn(line)
+            _log.info("turn finished: %s (%d iterations)", result.status, result.iterations)
+        _show(result, write)
+
+
+def _show(result: TurnResult, write: Callable[[str], None]) -> None:
+    for tool in result.tool_results:
+        write(f"  ⚙ {tool.name}: {'ok' if tool.ok else tool.status}")
+    if result.text:
+        write(result.text)
+    if result.status != "completed":
+        detail = f": {result.error}" if result.error else ""
+        write(f"[turn {result.status}{detail}]")
+
+
+def _finish(store: SessionStore, session_id: str, write: Callable[[str], None]) -> None:
+    store.end_session(session_id)
+    record = store.get_session(session_id)
+    write(
+        f"Session {session_id} ended · tokens {record.input_tokens} in / "
+        f"{record.output_tokens} out · cost ${record.cost_usd}"
+    )
+
+
+@contextmanager
+def _interrupt_on_sigint(agent: Agent) -> Generator[None]:
+    """Selama giliran berjalan, Ctrl-C menghentikan giliran, bukan proses."""
+
+    def handler(_signum: int, _frame: FrameType | None) -> None:
+        agent.interrupt.set("operator pressed Ctrl-C")
+
+    try:
+        previous = signal.signal(signal.SIGINT, handler)
+    except ValueError:  # bukan thread utama (mis. di dalam test runner)
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, previous)
