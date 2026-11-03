@@ -176,6 +176,20 @@ class HeartbeatConfig(BaseModel):
     )
 
 
+class AgentConfig(BaseModel):
+    model_config = _FROZEN
+
+    max_iterations: int = Field(
+        default=50, gt=0, le=500, strict=True, description="anggaran iterasi per giliran"
+    )
+    max_output_tokens: int = Field(
+        default=4096, gt=0, le=64000, strict=True, description="batas token output per panggilan"
+    )
+    toolsets: tuple[str, ...] = Field(
+        default=("debug",), description="toolset aktif untuk sesi agent"
+    )
+
+
 class TaosConfig(BaseModel):
     model_config = _FROZEN
 
@@ -187,6 +201,7 @@ class TaosConfig(BaseModel):
         default=Decimal("300"), gt=0, description="modal yang dialokasikan, dalam mata uang dasar"
     )
     llm: LlmConfig = Field(default_factory=LlmConfig, description="model dan budget LLM")
+    agent: AgentConfig = Field(default_factory=AgentConfig, description="perilaku agent loop")
     venues: dict[str, VenueConfig] = Field(
         default_factory=_default_venues, description="venue per nama"
     )
