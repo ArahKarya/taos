@@ -1,0 +1,192 @@
+"""`taos doctor`: pemeriksaan offline sebuah profil (F0-B, tanpa jaringan).
+
+Doctor hanya membaca. Ia tidak membuat profil, DB, atau file log, dan tidak pernah mencetak
+nilai rahasia; yang dilaporkan hanya nama kunci.
+"""
+
+import sqlite3
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfileError, ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.config.secrets import SecretsError, load_secrets, required_secrets
+from taos.journal import db
+
+Status = Literal["ok", "warn", "fail"]
+MIN_PYTHON = (3, 12)
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    name: str
+    status: Status
+    detail: str
+    fix: str | None = None
+
+
+@dataclass(frozen=True)
+class DoctorReport:
+    profile: str
+    checks: tuple[CheckResult, ...]
+
+    @property
+    def ok(self) -> bool:
+        return all(check.status != "fail" for check in self.checks)
+
+
+def run_doctor(profile: str, *, python_version: tuple[int, int, int] | None = None) -> DoctorReport:
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        return DoctorReport(profile, (CheckResult("profile", "fail", str(exc)),))
+    version = python_version or (sys.version_info[0], sys.version_info[1], sys.version_info[2])
+    config_check, config = _check_config(paths)
+    env_check = _check_env_permissions(paths)
+    checks = (
+        _check_python(version),
+        config_check,
+        env_check,
+        _check_secrets(paths, config, env_ok=env_check.status == "ok"),
+        _check_databases(paths),
+        _check_logs(paths),
+    )
+    return DoctorReport(profile, checks)
+
+
+def _check_python(version: tuple[int, int, int]) -> CheckResult:
+    shown = ".".join(str(part) for part in version)
+    if version[:2] >= MIN_PYTHON:
+        return CheckResult("python", "ok", f"Python {shown}")
+    required = ".".join(str(part) for part in MIN_PYTHON)
+    return CheckResult(
+        "python", "fail", f"Python {shown} < {required}", f"install Python >= {required}"
+    )
+
+
+def _check_config(paths: ProfilePaths) -> tuple[CheckResult, TaosConfig | None]:
+    if not paths.config.exists():
+        return (
+            CheckResult(
+                "config",
+                "fail",
+                f"profile '{paths.name}' not found ({paths.config} missing)",
+                f"taos init {paths.name}",
+            ),
+            None,
+        )
+    try:
+        config = load_config(paths.config)
+    except ConfigError as exc:
+        return CheckResult("config", "fail", str(exc), f"edit {paths.config}"), None
+    return CheckResult("config", "ok", f"valid, mode={config.mode}"), config
+
+
+def _check_env_permissions(paths: ProfilePaths) -> CheckResult:
+    if not paths.env.exists():
+        return CheckResult(
+            "env_permissions", "fail", f"{paths.env} missing", f"taos init {paths.name} --force"
+        )
+    mode = paths.env.stat().st_mode & 0o777
+    if mode & 0o077:
+        return CheckResult(
+            "env_permissions", "fail", f".env is {mode:03o}", f"chmod 600 {paths.env}"
+        )
+    return CheckResult("env_permissions", "ok", f".env is {mode:03o}")
+
+
+def _check_secrets(paths: ProfilePaths, config: TaosConfig | None, *, env_ok: bool) -> CheckResult:
+    if config is None:
+        return CheckResult("secrets", "fail", "skipped: config is invalid or missing")
+    if not env_ok:
+        return CheckResult("secrets", "fail", "skipped: .env is missing or not private")
+    try:
+        secrets = load_secrets(paths.env)
+    except SecretsError as exc:
+        return CheckResult("secrets", "fail", str(exc), f"edit {paths.env}")
+    needed = required_secrets(config)
+    missing = sorted(needed - secrets.available())
+    if not missing:
+        names = ", ".join(sorted(needed)) or "none required"
+        return CheckResult("secrets", "ok", f"present: {names}")
+    # Di paper belum ada order nyata; rahasia yang kosong cukup diperingatkan agar
+    # `taos init` + `taos doctor` langsung lulus di profil baru.
+    status: Status = "warn" if config.mode == "paper" else "fail"
+    return CheckResult(
+        "secrets", status, f"missing: {', '.join(missing)}", f"fill them in {paths.env}"
+    )
+
+
+def _check_databases(paths: ProfilePaths) -> CheckResult:
+    problems: list[str] = []
+    targets: tuple[tuple[Path, db.DatabaseKind], ...] = (
+        (paths.trades_db, "trades"),
+        (paths.state_db, "state"),
+    )
+    for path, kind in targets:
+        problem = _database_problem(path, kind)
+        if problem:
+            problems.append(f"{path.name}: {problem}")
+    if problems:
+        return CheckResult(
+            "databases", "fail", "; ".join(problems), f"taos init {paths.name} --force"
+        )
+    return CheckResult("databases", "ok", "trades.db and state.db are up to date")
+
+
+def _database_problem(path: Path, kind: db.DatabaseKind) -> str | None:
+    if not path.exists():
+        return "missing"
+    try:
+        # mode=ro: doctor tidak boleh membuat atau mengubah DB.
+        conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
+        try:
+            status = db.migration_status(conn, kind)
+        finally:
+            conn.close()
+    except sqlite3.Error as exc:
+        return f"unreadable ({exc})"
+    if not status.is_current:
+        return f"schema version {status.current}, expected {status.latest}"
+    return None
+
+
+def _check_logs(paths: ProfilePaths) -> CheckResult:
+    if not paths.logs.is_dir():
+        return CheckResult("logs", "fail", f"{paths.logs} missing", f"mkdir -m 700 {paths.logs}")
+    try:
+        with tempfile.TemporaryFile(dir=paths.logs):
+            pass
+    except OSError as exc:
+        return CheckResult(
+            "logs", "fail", f"not writable ({exc.strerror})", f"chmod u+w {paths.logs}"
+        )
+    return CheckResult("logs", "ok", f"{paths.logs} is writable")
+
+
+def render_table(report: DoctorReport) -> str:
+    icons = {"ok": "✓", "warn": "!", "fail": "✗"}
+    width = max(len(check.name) for check in report.checks)
+    lines = [f"taos doctor — profile '{report.profile}'"]
+    for check in report.checks:
+        lines.append(f"  {icons[check.status]} {check.name.ljust(width)}  {check.detail}")
+        if check.fix and check.status != "ok":
+            lines.append(f"    {' ' * width}  -> {check.fix}")
+    verdict = "all checks passed" if report.ok else "some checks failed"
+    lines.append(verdict)
+    return "\n".join(lines)
+
+
+def report_to_dict(report: DoctorReport) -> dict[str, object]:
+    return {
+        "profile": report.profile,
+        "ok": report.ok,
+        "checks": [
+            {"name": c.name, "status": c.status, "detail": c.detail, "fix": c.fix}
+            for c in report.checks
+        ],
+    }
