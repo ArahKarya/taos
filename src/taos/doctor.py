@@ -52,6 +52,7 @@ def run_doctor(profile: str, *, python_version: tuple[int, int, int] | None = No
         config_check,
         env_check,
         _check_secrets(paths, config, env_ok=env_check.status == "ok"),
+        _check_pricing(paths, config),
         _check_databases(paths),
         _check_logs(paths),
     )
@@ -118,6 +119,25 @@ def _check_secrets(paths: ProfilePaths, config: TaosConfig | None, *, env_ok: bo
     status: Status = "warn" if config.mode == "paper" else "fail"
     return CheckResult(
         "secrets", status, f"missing: {', '.join(missing)}", f"fill them in {paths.env}"
+    )
+
+
+def _check_pricing(paths: ProfilePaths, config: TaosConfig | None) -> CheckResult:
+    if config is None:
+        return CheckResult("llm_pricing", "warn", "skipped: config is invalid or missing")
+    llm = config.llm
+    used = {llm.model, *llm.aux.values()}
+    if llm.fallback is not None:
+        used.add(llm.fallback.model)
+    missing = sorted(used - set(llm.pricing))
+    if not missing:
+        return CheckResult("llm_pricing", "ok", f"priced: {', '.join(sorted(used))}")
+    # Tanpa harga, biaya dicatat 0; penegakan budget (F4) akan mewajibkannya.
+    return CheckResult(
+        "llm_pricing",
+        "warn",
+        f"no price for: {', '.join(missing)} (cost recorded as 0)",
+        f"add llm.pricing entries in {paths.config}",
     )
 
 

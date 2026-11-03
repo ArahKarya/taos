@@ -18,11 +18,15 @@ from taos.obs.logging import register_secret
 
 KNOWN_SECRETS: Final = (
     "ANTHROPIC_API_KEY",
+    "OPENAI_API_KEY",
     "BINANCE_API_KEY",
     "BINANCE_API_SECRET",
     "TELEGRAM_BOT_TOKEN",
 )
-_LLM_SECRETS: Final = {"anthropic": ("ANTHROPIC_API_KEY",)}
+_LLM_SECRETS: Final = {
+    "anthropic": ("ANTHROPIC_API_KEY",),
+    "openai_compat": ("OPENAI_API_KEY",),
+}
 _EXCHANGE_SECRETS: Final = {"binance": ("BINANCE_API_KEY", "BINANCE_API_SECRET")}
 
 
@@ -124,6 +128,8 @@ def _rejected_message(rejected: dict[str, str | None]) -> str:
 def required_secrets(config: TaosConfig) -> frozenset[str]:
     """Rahasia yang dibutuhkan config ini (dipakai `taos doctor`)."""
     needed: set[str] = set(_LLM_SECRETS.get(config.llm.provider, ()))
+    if config.llm.fallback is not None:
+        needed.update(_LLM_SECRETS.get(config.llm.fallback.provider, ()))
     for venue in config.venues.values():
         if venue.type == "ccxt" and venue.exchange is not None:
             needed.update(_EXCHANGE_SECRETS.get(venue.exchange, ()))
