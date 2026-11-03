@@ -1,9 +1,11 @@
 """Muat `config.yaml`, validasi skema + kombinasi, dan hitung hash config ternormalisasi."""
 
 import hashlib
+import re
+from collections.abc import Hashable
 from decimal import Decimal
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import yaml
 from pydantic import ValidationError
@@ -21,20 +23,49 @@ class ConfigError(Exception):
         super().__init__(f"{message}{details}")
 
 
-class _DecimalSafeLoader(yaml.SafeLoader):
-    """SafeLoader yang mengembalikan float YAML sebagai teks agar menjadi Decimal yang persis."""
+class _StrictSafeLoader(yaml.SafeLoader):
+    """SafeLoader yang lebih ketat untuk config risiko.
+
+    - float dikembalikan sebagai teks agar menjadi `Decimal` yang persis;
+    - integer hanya bentuk desimal biasa (YAML 1.1 juga menerima `1:30` = 90, `0x10`, `1_0`);
+    - kunci ganda ditolak, karena di YAML biasa nilai terakhir menang diam-diam.
+    """
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[Hashable, Any]:
+        seen: set[Hashable] = set()
+        for key_node, _ in node.value:
+            key: Hashable = self.construct_object(key_node, deep=deep)  # pyright: ignore[reportUnknownMemberType]
+            if key in seen:
+                raise yaml.constructor.ConstructorError(
+                    None, None, f"duplicate key {key!r}", key_node.start_mark
+                )
+            seen.add(key)
+        return super().construct_mapping(node, deep=deep)
+
+
+_PLAIN_INT = re.compile(r"^[-+]?[0-9]+$")
 
 
 def _float_as_text(loader: yaml.SafeLoader, node: yaml.Node) -> str:
     return str(loader.construct_scalar(node))  # pyright: ignore[reportArgumentType]
 
 
-_DecimalSafeLoader.add_constructor("tag:yaml.org,2002:float", _float_as_text)
+def _plain_int(loader: yaml.SafeLoader, node: yaml.Node) -> int:
+    text = str(loader.construct_scalar(node))  # pyright: ignore[reportArgumentType]
+    if not _PLAIN_INT.match(text):
+        raise yaml.constructor.ConstructorError(
+            None, None, f"unsupported integer form {text!r}; write a plain number", node.start_mark
+        )
+    return int(text)
+
+
+_StrictSafeLoader.add_constructor("tag:yaml.org,2002:float", _float_as_text)
+_StrictSafeLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
 
 
 def parse_config(text: str) -> TaosConfig:
     try:
-        data: object = yaml.load(text, Loader=_DecimalSafeLoader)  # noqa: S506 - SafeLoader turunan
+        data: object = yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506 - SafeLoader turunan
     except yaml.YAMLError as exc:
         raise ConfigError(f"invalid YAML: {exc}") from exc
     if data is None:

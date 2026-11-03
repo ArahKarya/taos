@@ -149,3 +149,16 @@ def test_rotation_happens_at_max_bytes(tmp_path: Path) -> None:
     assert (directory / "taos.log.1").exists()
     assert (directory / "taos.log.2").exists()
     assert not (directory / "taos.log.3").exists()
+
+
+def test_new_log_dir_and_files_are_private(tmp_path: Path) -> None:
+    directory = tmp_path / "fresh" / "logs"
+    obs_logging.configure_logging(directory)
+    try:
+        logging.getLogger("taos.core").warning("x")
+    finally:
+        obs_logging.shutdown_logging()
+
+    assert directory.stat().st_mode & 0o777 == 0o700
+    for name in LOG_FILES:
+        assert (directory / name).stat().st_mode & 0o077 == 0, name
