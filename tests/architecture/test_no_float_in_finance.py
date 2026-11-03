@@ -1,0 +1,80 @@
+"""Modul finansial tidak boleh memakai `float`.
+
+Yang dilarang: literal float, panggilan `float(...)`, dan `float` di anotasi tipe.
+`isinstance(x, float)` tetap boleh karena dipakai untuk *menolak* float.
+"""
+
+import ast
+from pathlib import Path
+
+import pytest
+
+# Diperluas ke risk/ dan oms/ saat modul itu dibuat (F2-F3).
+FINANCE_MODULES = (
+    "src/taos/journal/decimal_codec.py",
+    "src/taos/config/schema.py",
+    "src/taos/config/validate.py",
+)
+
+
+def _mentions_float(node: ast.AST | None) -> bool:
+    if node is None:
+        return False
+    return any(isinstance(n, ast.Name) and n.id == "float" for n in ast.walk(node))
+
+
+def _annotations(tree: ast.AST) -> list[ast.AST | None]:
+    found: list[ast.AST | None] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs]
+            args += [a for a in (node.args.vararg, node.args.kwarg) if a is not None]
+            found += [a.annotation for a in args]
+            found.append(node.returns)
+        elif isinstance(node, ast.AnnAssign):
+            found.append(node.annotation)
+    return found
+
+
+def float_violations(source: str) -> list[str]:
+    tree = ast.parse(source)
+    violations: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, float):
+            violations.append(f"line {node.lineno}: float literal {node.value!r}")
+        elif isinstance(node, ast.Call) and _mentions_float(node.func):
+            violations.append(f"line {node.lineno}: float() call")
+    violations += [
+        f"line {getattr(a, 'lineno', '?')}: float in annotation"
+        for a in _annotations(tree)
+        if _mentions_float(a)
+    ]
+    return violations
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "x = 0.1",
+        "y = float('1.5')",
+        "def f(a: float) -> None: ...",
+        "def f(a: int) -> float: ...",
+        "price: float | None = None",
+        "def f(*a: float) -> None: ...",
+    ],
+)
+def test_detector_catches_float(source: str) -> None:
+    assert float_violations(source) != []
+
+
+def test_detector_allows_rejecting_float() -> None:
+    source = "def f(v: object) -> None:\n    if isinstance(v, float):\n        raise TypeError\n"
+
+    assert float_violations(source) == []
+
+
+@pytest.mark.parametrize("module", FINANCE_MODULES)
+def test_finance_module_has_no_float(module: str, repo_root: Path) -> None:
+    path = repo_root / module
+
+    assert float_violations(path.read_text(encoding="utf-8")) == []
