@@ -4,14 +4,14 @@ Framework Python untuk agent AI (LLM) yang men-trading aset crypto secara otonom
 deterministik yang tidak bisa dilewati agent. Arsitektur agent-nya dibangun ulang secara
 **clean-room** dari pola desain Hermes Agent (Nous Research). Repo ini tidak memuat kode Hermes.
 
-**Status: F0-A Perancangan selesai. Berikutnya F0-B Fondasi** ([issues](../../issues), [milestones](../../milestones)).
+**Status: F0-B Fondasi selesai. Berikutnya F1 Agent core** ([issues](../../issues), [milestones](../../milestones)).
 
 ## Dokumen
 
 | File | Isi |
 |---|---|
 | [`CLAUDE.md`](CLAUDE.md) | Instruksi untuk agent coding: aturan wajib, perintah, peta modul |
-| [`docs/specs/`](docs/specs/) | Spesifikasi per fase untuk sesi coding (mulai dari `F0B-fondasi.md`) |
+| [`docs/specs/`](docs/specs/) | Spesifikasi per fase untuk sesi coding (`F0B-fondasi.md`, `F1-agent-core.md`) |
 | [`docs/PRD-TAOS.md`](docs/PRD-TAOS.md) | **PRD v0.3**: requirement lengkap, Risk Engine, fase F0–F8. Acuan utama |
 | [`docs/04-keputusan-brainstorm.md`](docs/04-keputusan-brainstorm.md) | Log keputusan brainstorming (B1–B16) dan topik yang masih terbuka |
 | [`docs/01-spesifikasi-cleanroom.md`](docs/01-spesifikasi-cleanroom.md) | Spesifikasi clean-room: 18 pola arsitektur (P1–P18) dalam bahasa sendiri |
