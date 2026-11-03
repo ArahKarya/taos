@@ -100,3 +100,42 @@ def test_dump_is_sorted_yaml_that_round_trips() -> None:
     assert parse_config(dumped) == config
     top_keys = [line.split(":")[0] for line in dumped.splitlines() if not line.startswith(" ")]
     assert top_keys == sorted(top_keys)
+
+
+# --- perbaikan review: kejutan YAML -------------------------------------------------------
+
+
+def test_duplicate_keys_are_rejected() -> None:
+    with pytest.raises(ConfigError, match="duplicate key 'max_order_pct'"):
+        parse_config("risk:\n  max_order_pct: 1\n  max_order_pct: 99\n")
+
+
+def test_duplicate_top_level_keys_are_rejected() -> None:
+    with pytest.raises(ConfigError, match="duplicate key 'mode'"):
+        parse_config("mode: paper\nmode: live\n")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "risk:\n  max_leverage: 1:30\n",  # sexagesimal YAML 1.1 = 90
+        "risk:\n  max_price_age_s: 0x10\n",
+        "risk:\n  max_price_age_s: 1_0\n",
+        "risk:\n  max_price_age_s: true\n",
+        "risk:\n  max_price_age_s: 0o17\n",
+    ],
+)
+def test_surprising_yaml_numbers_are_rejected(text: str) -> None:
+    with pytest.raises(ConfigError):
+        parse_config(text)
+
+
+def test_plain_integers_still_work() -> None:
+    config = parse_config("risk:\n  max_price_age_s: 15\n  max_leverage: 2\n")
+
+    assert config.risk.max_price_age_s == 15
+
+
+def test_heartbeat_url_with_trailing_newline_is_rejected() -> None:
+    with pytest.raises(ConfigError, match=r"heartbeat\.url"):
+        parse_config('heartbeat:\n  url: "https://hc.example/x\\n"\n')

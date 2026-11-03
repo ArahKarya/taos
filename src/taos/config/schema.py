@@ -6,7 +6,7 @@
 from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR"]
@@ -95,7 +95,7 @@ class RiskConfig(BaseModel):
         default=Decimal("10"), description="drawdown maks, % ekuitas puncak"
     )
     max_price_age_s: int = Field(
-        default=10, gt=0, description="umur harga maks sebelum dianggap basi (detik)"
+        default=10, strict=True, gt=0, description="umur harga maks sebelum dianggap basi (detik)"
     )
     emergency_slippage_pct: Money = Field(
         default=Decimal("3"), description="slippage maks order darurat/panic, %"
@@ -107,14 +107,17 @@ class RiskConfig(BaseModel):
         default=Decimal("0.5"), gt=0, description="jarak stop minimum, kelipatan ATR"
     )
     stop_attach_timeout_s: int = Field(
-        default=10, gt=0, description="batas waktu stop proteksi aktif setelah fill (detik)"
+        default=10,
+        strict=True,
+        gt=0,
+        description="batas waktu stop proteksi aktif setelah fill (detik)",
     )
 
 
 class TelegramConfig(BaseModel):
     model_config = _FROZEN
 
-    allowed_user_ids: tuple[int, ...] = Field(
+    allowed_user_ids: tuple[StrictInt, ...] = Field(
         default=(), description="user ID Telegram yang diizinkan"
     )
     notify_level: NotifyLevel = Field(

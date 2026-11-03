@@ -370,3 +370,86 @@ def test_venue_kill_switch_requires_venue(trades: sqlite3.Connection) -> None:
         trades.execute(insert, ("k3", "venue", None, NOW))
     with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
         trades.execute(insert, ("k4", "global", "binance", NOW))
+
+
+# --- perbaikan review ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["", "abc", "NaN", "1.2.3", "1-2", "--1", "1e5", " 1", "+1"])
+def test_money_columns_reject_non_decimal_text(trades: sqlite3.Connection, bad: str) -> None:
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute(
+            "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
+            " VALUES ('p', 'demo', ?, '0', '0', '0', ?)",
+            (bad, NOW),
+        )
+
+
+def test_money_columns_accept_signed_decimal_text(trades: sqlite3.Connection) -> None:
+    trades.execute(
+        "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
+        " VALUES ('p', 'demo', '300', '-12.5', '0.00000001', '.5', ?)",
+        (NOW,),
+    )
+
+
+@pytest.mark.parametrize("qty", ["0", "-1", "0.0"])
+def test_order_and_fill_quantities_must_be_positive(trades: sqlite3.Connection, qty: str) -> None:
+    _insert_strategy(trades)
+    _insert_intent(trades)
+    _insert_order(trades, "o1", "coid-1")
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute("UPDATE orders SET qty = ? WHERE id = 'o1'", (qty,))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute("UPDATE order_intents SET qty = ? WHERE id = 'i1'", (qty,))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute(
+            "INSERT INTO fills (id, order_id, venue, venue_fill_id, qty, price, fee, fee_asset, at)"
+            " VALUES ('f', 'o1', 'paper', 'v1', ?, '100', '0', 'USDT', ?)",
+            (qty, NOW),
+        )
+
+
+def test_order_event_statuses_are_checked(trades: sqlite3.Connection) -> None:
+    _insert_strategy(trades)
+    _insert_intent(trades)
+    _insert_order(trades, "o1", "coid-1")
+    insert = (
+        "INSERT INTO order_events (id, order_id, from_status, to_status, at)"
+        " VALUES (?, 'o1', ?, ?, ?)"
+    )
+    trades.execute(insert, ("e1", None, "PROPOSED", NOW))
+
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute(insert, ("e2", "PROPOSED", "DONE", NOW))
+    with pytest.raises(sqlite3.IntegrityError, match="CHECK"):
+        trades.execute(insert, ("e3", "WAITING", "SUBMITTED", NOW))
+
+
+def test_migration_applied_by_another_process_is_skipped(tmp_path: Path) -> None:
+    path = tmp_path / "trades.db"
+    first = db.connect(path)
+    second = db.connect(path)
+    migration = db.load_migrations("trades")[0]
+    db.apply_migrations(first, [migration])
+
+    # `second` sudah membaca versi 0 sebelum `first` selesai: tidak boleh gagal.
+    applied = db.apply_one(second, migration)
+
+    assert applied is False
+    assert db.current_version(second) == 1
+    first.close()
+    second.close()
+
+
+def test_database_newer_than_code_is_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "trades.db"
+    db.open_database(path, "trades").close()
+    conn = sqlite3.connect(path)
+    conn.execute("INSERT INTO schema_version VALUES (999, 'future', ?)", (NOW,))
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(db.SchemaTooNewError, match="999"):
+        db.open_database(path, "trades")

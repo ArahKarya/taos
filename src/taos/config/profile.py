@@ -18,7 +18,7 @@ from taos.config.secrets import KNOWN_SECRETS
 from taos.journal import db
 
 TAOS_HOME_ENV = "TAOS_HOME"
-_PROFILE_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _PRIVATE_DIR = 0o700
 _PRIVATE_FILE = 0o600
 
@@ -73,7 +73,7 @@ def taos_home() -> Path:
 
 
 def profile_paths(name: str) -> ProfilePaths:
-    if not _PROFILE_NAME.match(name):
+    if not _PROFILE_NAME.fullmatch(name):
         raise ProfileError(
             f"invalid profile name {name!r}: use 1-64 chars of a-z, 0-9, '-' or '_', "
             "starting with a letter or digit"
@@ -94,12 +94,15 @@ def init_profile(name: str, *, force: bool = False) -> InitResult:
     _make_private_dir(parent)
     # Dibangun di folder sementara lalu di-rename; init gagal tak meninggalkan profil setengah.
     staging = Path(tempfile.mkdtemp(prefix=f".{name}.init-", dir=parent))
+    backup: Path | None = None
     try:
         _populate(ProfilePaths(name=name, root=staging))
         backup = _backup(paths) if paths.root.exists() else None
         staging.rename(paths.root)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
+        if backup is not None and not paths.root.exists():
+            backup.rename(paths.root)  # pertukaran gagal: kembalikan profil lama
         raise
     return InitResult(paths=paths, backup=backup)
 
