@@ -19,12 +19,12 @@ dari log ini.
 | B11 | 2026-11-03 | Batas risiko default (T2/Q9) | **Disetujui**: 2%/order, 10%/aset, 30% total, rugi per trade 1%, rugi harian −3%, drawdown −10%, leverage maks 3x | Berlaku untuk semua profil; strategi boleh memperketat, agent tidak bisa melonggarkan. Contoh modal USD 1.000: rugi per trade ≤ USD 10, berhenti otomatis setelah rugi USD 30/hari atau turun USD 100 dari puncak |
 | B12 | 2026-11-03 | Konfigurasi angka | **Semua angka (modal, batas risiko, budget LLM, timeout) adalah default yang bisa dikonfigurasi operator** per profil di `config.yaml`; strategi hanya boleh memperketat | Agent tidak punya akses. Perubahan butuh restart; hash config dicatat di journal. Validasi startup/`taos doctor` menolak kombinasi tidak masuk akal (mis. modal di bawah minimum order, rugi harian < rugi per trade) |
 | B13 | 2026-11-03 | Modal live_micro (T1/Q2) | **Default USD 300** per venue (2% per order = USD 6, di atas minimum order Binance) | Bisa diubah (B12). Jika modal lebih kecil, lantai notional R8 aktif otomatis. Rugi maksimum tahap ini ±USD 30 sebelum berhenti total (B11) |
+| B14 | 2026-11-03 | Sisa Q1, Q3–Q8 (T4) | **Default disetujui**: USDT untuk Binance (IDR untuk profil lokal); Claude Sonnet utama + Claude Haiku aux; gaya trading per strategi (default scan 15 menit, 1h–4h); dev/paper di Mac/Pi, live di VPS Singapura/Tokyo (diputuskan F3); RSS terkurasi + kalender makro, web search bebas mati; `/kill` mempertahankan stop, `/panic` menutup semua; backtest untuk bagian `script` saja | Semua bisa dikonfigurasi (B12) |
 
 ## Topik terbuka (didiskusikan terpisah)
 
 | # | Topik | Usulan saat ini | Dibutuhkan sebelum |
 |---|---|---|---|
 | T3 | Modal live penuh | Belum ditentukan; budget LLM live dihitung otomatis dengan rasio 10% (B10) | Promosi ke live |
-| T4 | Sisa Q1, Q3–Q8 di PRD bagian 16 | Usulan di PRD v0.2 | Fase terkait |
 | T5 | Cara kerja hemat token saat membangun (CLAUDE.md repo, satu sesi per fase kecil) | Belum dibahas | Awal F1 |
 | T6 | Sinkronisasi PRD dengan B1–B10 (field `decision_mode`, A/B wajib, budget per mode, pengaman stop `llm_full`) | PRD v0.3 setelah F0 selesai | Akhir F0 |
