@@ -141,7 +141,13 @@ def configure_logging(
 ) -> None:
     """Pasang `taos.log` (INFO+), `errors.log` (WARNING+), dan `trades.log` (`taos.trades`)."""
     shutdown_logging()
-    log_dir.mkdir(parents=True, exist_ok=True)
+    # Log bisa memuat detail order dan posisi: hanya pemilik yang boleh membaca.
+    log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    log_dir.chmod(0o700)
+    for name in ("taos.log", "errors.log", "trades.log"):
+        path = log_dir / name
+        path.touch(mode=0o600, exist_ok=True)
+        path.chmod(0o600)
     main = _file_handler(log_dir / "taos.log", logging.INFO, max_bytes, backup_count)
     errors = _file_handler(log_dir / "errors.log", logging.WARNING, max_bytes, backup_count)
     trades = _file_handler(log_dir / "trades.log", logging.INFO, max_bytes, backup_count)
