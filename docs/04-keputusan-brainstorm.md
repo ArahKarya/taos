@@ -16,13 +16,14 @@ dari log ini.
 | B8 | 2026-11-03 | Venue spesifik | **Binance** sebagai venue pertama (spot, testnet untuk F3) | Operator memastikan akses akun dari Indonesia |
 | B9 | 2026-11-03 | Model strategi | **Komposabel**: universe + sumber sinyal (`script` / `event` / `regime`) + `decision_mode` (`script` / `llm_filter` / `llm_full`) + stop/exit + sizing. **Di mode `llm_full`, LLM boleh menentukan stop dan ukuran sendiri** | Batas tetap ditegakkan kode: R8 (ukuran), R18 (stop wajib, sisi benar), R19 (rugi per trade ≤ 1%). Usulan pengaman tambahan: jarak stop minimum (mis. ≥ 0.5×ATR) agar stop tidak di dalam noise; stop tidak boleh dilonggarkan setelah entry (`move_stop` hanya mengetatkan). Komponen LLM dinilai lewat forward test (paper/shadow), bukan backtest, karena lookahead bias data latihan |
 | B10 | 2026-11-03 | Biaya LLM vs modal | **Modal live dinaikkan agar biaya LLM proporsional.** Modal live penuh belum ditentukan; **rasio biaya LLM maksimum 10% modal per bulan** | Budget LLM profil live = `modal × 10% ÷ 30` per hari, dihitung otomatis saat promosi ke live (mis. modal USD 6.000 → USD 20/hari). Paper, shadow, dan live_micro memakai budget riset ≤ USD 20/hari (B7). Strategi tetap harus mengalahkan versi `script`-nya setelah biaya (B4) |
+| B11 | 2026-11-03 | Batas risiko default (T2/Q9) | **Disetujui**: 2%/order, 10%/aset, 30% total, rugi per trade 1%, rugi harian −3%, drawdown −10%, leverage maks 3x | Berlaku untuk semua profil; strategi boleh memperketat, agent tidak bisa melonggarkan. Contoh modal USD 1.000: rugi per trade ≤ USD 10, berhenti otomatis setelah rugi USD 30/hari atau turun USD 100 dari puncak |
+| B12 | 2026-11-03 | Konfigurasi angka | **Semua angka (modal, batas risiko, budget LLM, timeout) adalah default yang bisa dikonfigurasi operator** per profil di `config.yaml`; strategi hanya boleh memperketat | Agent tidak punya akses. Perubahan butuh restart; hash config dicatat di journal. Validasi startup/`taos doctor` menolak kombinasi tidak masuk akal (mis. modal di bawah minimum order, rugi harian < rugi per trade) |
+| B13 | 2026-11-03 | Modal live_micro (T1/Q2) | **Default USD 300** per venue (2% per order = USD 6, di atas minimum order Binance) | Bisa diubah (B12). Jika modal lebih kecil, lantai notional R8 aktif otomatis. Rugi maksimum tahap ini ±USD 30 sebelum berhenti total (B11) |
 
 ## Topik terbuka (didiskusikan terpisah)
 
 | # | Topik | Usulan saat ini | Dibutuhkan sebelum |
 |---|---|---|---|
-| T1 | Modal live_micro per venue (Q2) | USD 250–300 (2% per order = USD 5–6, pas dengan minimum order Binance) | F3 |
-| T2 | Batas risiko default (Q9) | 2%/order, 10%/aset, 30% total, rugi harian −3%, drawdown −10%, rugi per trade 1%, leverage maks 3x | F2 |
 | T3 | Modal live penuh | Belum ditentukan; budget LLM live dihitung otomatis dengan rasio 10% (B10) | Promosi ke live |
 | T4 | Sisa Q1, Q3–Q8 di PRD bagian 16 | Usulan di PRD v0.2 | Fase terkait |
 | T5 | Cara kerja hemat token saat membangun (CLAUDE.md repo, satu sesi per fase kecil) | Belum dibahas | Awal F1 |
