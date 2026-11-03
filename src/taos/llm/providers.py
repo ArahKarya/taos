@@ -34,6 +34,13 @@ BUILTIN_PROVIDERS: Mapping[str, ProviderProfile] = MappingProxyType(
             secret_name="ANTHROPIC_API_KEY",  # noqa: S106 - nama kunci, bukan nilainya
             default_model="claude-sonnet-5-5",
         ),
+        "openai_compat": ProviderProfile(
+            name="openai_compat",
+            wire="openai_chat",
+            base_url="https://api.openai.com",
+            secret_name="OPENAI_API_KEY",  # noqa: S106 - nama kunci, bukan nilainya
+            default_model="gpt-4o-mini",
+        ),
     }
 )
 

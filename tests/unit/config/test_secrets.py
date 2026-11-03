@@ -28,6 +28,7 @@ def _env(tmp_path: Path, text: str, mode: int = 0o600) -> Path:
 def test_known_secret_names() -> None:
     assert set(KNOWN_SECRETS) == {
         "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
         "BINANCE_API_KEY",
         "BINANCE_API_SECRET",
         "TELEGRAM_BOT_TOKEN",
@@ -169,3 +170,11 @@ def test_values_of_rejected_lines_are_registered_for_redaction(tmp_path: Path) -
 
     assert obs_logging.redact(pasted) == obs_logging.REDACTED
     assert obs_logging.redact("hidden-value-123") == obs_logging.REDACTED
+
+
+def test_fallback_provider_secret_is_required() -> None:
+    config = TaosConfig.model_validate(
+        {"llm": {"fallback": {"provider": "openai_compat", "model": "gpt-x"}}}
+    )
+
+    assert required_secrets(config) == frozenset({"ANTHROPIC_API_KEY", "OPENAI_API_KEY"})

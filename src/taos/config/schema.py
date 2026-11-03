@@ -26,19 +26,54 @@ Money = Annotated[Decimal, BeforeValidator(_reject_float)]
 _FROZEN = ConfigDict(frozen=True, extra="forbid")
 
 
+LlmProvider = Literal["anthropic", "openai_compat"]
+
+
+class ModelPrice(BaseModel):
+    model_config = _FROZEN
+
+    input_per_mtok: Money = Field(ge=0, description="USD per 1 juta token input")
+    output_per_mtok: Money = Field(ge=0, description="USD per 1 juta token output")
+    cache_read_per_mtok: Money | None = Field(
+        default=None, ge=0, description="USD per 1 juta token baca cache (default = harga input)"
+    )
+    cache_write_per_mtok: Money | None = Field(
+        default=None, ge=0, description="USD per 1 juta token tulis cache (default = harga input)"
+    )
+
+
+class FallbackConfig(BaseModel):
+    model_config = _FROZEN
+
+    provider: LlmProvider = Field(description="provider cadangan")
+    model: str = Field(min_length=1, description="model di provider cadangan")
+
+
 class LlmConfig(BaseModel):
     model_config = _FROZEN
 
-    provider: Literal["anthropic"] = Field(default="anthropic", description="penyedia LLM")
+    provider: LlmProvider = Field(default="anthropic", description="anthropic atau openai_compat")
     model: str = Field(default="claude-sonnet-5-5", min_length=1, description="model utama agent")
+    base_url: str | None = Field(
+        default=None,
+        pattern=r"^https?://\S+$",
+        description="ganti base URL provider (mis. server OpenAI-compatible lokal)",
+    )
     aux: dict[str, str] = Field(
         default_factory=lambda: {"summarize": "claude-haiku-5-5", "compress": "claude-haiku-5-5"},
         description="model pembantu per tugas",
     )
+    fallback: FallbackConfig | None = Field(
+        default=None, description="provider cadangan jika provider utama terus gagal"
+    )
+    pricing: dict[str, ModelPrice] = Field(
+        default_factory=dict[str, ModelPrice],
+        description="harga per model; isi sendiri dari halaman harga provider",
+    )
     research_budget_usd: Money = Field(
         default=Decimal("20"),
         ge=0,
-        description="budget LLM bulanan (USD) untuk paper/shadow/live_micro",
+        description="budget LLM harian (USD) untuk paper/shadow/live_micro",
     )
     cost_ratio_monthly: Money = Field(
         default=Decimal("10"), description="live: budget LLM = modal x persen ini / 30 per hari"

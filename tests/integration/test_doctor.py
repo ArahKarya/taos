@@ -11,7 +11,20 @@ from taos.doctor import CheckResult, DoctorReport, run_doctor
 
 runner = CliRunner()
 FAKE_KEY = "sk-ant-FAKE-doctor-value-000000001"
-CHECK_NAMES = ("python", "config", "env_permissions", "secrets", "databases", "logs")
+CHECK_NAMES = (
+    "python",
+    "config",
+    "env_permissions",
+    "secrets",
+    "llm_pricing",
+    "databases",
+    "logs",
+)
+PRICED = (
+    "llm:\n  pricing:\n"
+    "    claude-sonnet-5-5: {input_per_mtok: 3, output_per_mtok: 15}\n"
+    "    claude-haiku-5-5: {input_per_mtok: 1, output_per_mtok: 5}\n"
+)
 
 
 def _init() -> ProfilePaths:
@@ -37,11 +50,15 @@ def test_fresh_profile_passes_with_warning_for_missing_secret() -> None:
     assert report.ok
     assert checks["secrets"].status == "warn"
     assert "ANTHROPIC_API_KEY" in checks["secrets"].detail
-    assert all(c.status == "ok" for n, c in checks.items() if n != "secrets")
+    assert checks["llm_pricing"].status == "warn"
+    assert "claude-sonnet-5-5" in checks["llm_pricing"].detail
+    assert all(c.status == "ok" for n, c in checks.items() if n not in {"secrets", "llm_pricing"})
 
 
-def test_all_green_when_secret_present() -> None:
-    _set_env(_init(), f"ANTHROPIC_API_KEY={FAKE_KEY}\n")
+def test_all_green_when_secret_and_pricing_present() -> None:
+    paths = _init()
+    paths.config.write_text(PRICED, encoding="utf-8")
+    _set_env(paths, f"ANTHROPIC_API_KEY={FAKE_KEY}\n")
 
     report = run_doctor("demo")
 
@@ -158,7 +175,9 @@ def test_invalid_profile_name_is_a_failed_report() -> None:
 
 
 def test_cli_table_and_exit_code_zero() -> None:
-    _set_env(_init(), f"ANTHROPIC_API_KEY={FAKE_KEY}\n")
+    paths = _init()
+    paths.config.write_text(PRICED, encoding="utf-8")
+    _set_env(paths, f"ANTHROPIC_API_KEY={FAKE_KEY}\n")
 
     result = runner.invoke(app, ["doctor", "--profile", "demo"])
 
@@ -212,3 +231,22 @@ def test_doctor_does_not_create_profile(taos_home: Path) -> None:
     runner.invoke(app, ["doctor", "--profile", "ghost"])
 
     assert not (taos_home / "profiles" / "ghost").exists()
+
+
+def test_pricing_check_skipped_when_config_invalid() -> None:
+    paths = _init()
+    paths.config.write_text("mode: nope\n", encoding="utf-8")
+
+    assert _by_name(run_doctor("demo"))["llm_pricing"].detail.startswith("skipped")
+
+
+def test_fallback_model_needs_pricing() -> None:
+    paths = _init()
+    paths.config.write_text(
+        PRICED + "  fallback: {provider: openai_compat, model: gpt-x}\n", encoding="utf-8"
+    )
+
+    check = _by_name(run_doctor("demo"))["llm_pricing"]
+
+    assert check.status == "warn"
+    assert "gpt-x" in check.detail

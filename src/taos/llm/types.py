@@ -2,6 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 from types import MappingProxyType
 from typing import Literal, Protocol
 
@@ -97,6 +98,32 @@ class CompletionRequest:
 
 class Transport(Protocol):
     def complete(self, request: CompletionRequest) -> NormalizedResponse: ...
+
+
+@dataclass(frozen=True)
+class LlmResult:
+    """Respons model beserta rute dan biayanya, untuk dicatat ke `model_usage`."""
+
+    response: NormalizedResponse
+    provider: str
+    model: str
+    cost_usd: Decimal
+    priced: bool
+    fallback_used: bool = False
+
+
+class ModelClient(Protocol):
+    """Yang dibutuhkan agent loop dari lapisan LLM; diimplementasi `LlmClient` dan klien uji."""
+
+    def complete(
+        self,
+        *,
+        system: str,
+        messages: tuple[Message, ...],
+        tools: tuple[ToolSpec, ...] = (),
+        model: str | None = None,
+        max_tokens: int | None = None,
+    ) -> LlmResult: ...
 
 
 class LlmError(Exception):
