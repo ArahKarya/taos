@@ -14,6 +14,8 @@ FINANCE_MODULES = (
     "src/taos/journal/decimal_codec.py",
     "src/taos/config/schema.py",
     "src/taos/config/validate.py",
+    "src/taos/domain/types.py",
+    "src/taos/domain/rounding.py",
 )
 
 
