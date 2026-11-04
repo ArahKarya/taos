@@ -50,9 +50,13 @@ def _check_kind(kind: str) -> DatabaseKind:
     raise ValueError(f"unknown database kind {kind!r}; expected one of {DATABASE_KINDS}")
 
 
-def connect(path: Path) -> sqlite3.Connection:
-    """Buka koneksi dengan pragma wajib. Mode autocommit: transaksi selalu eksplisit."""
-    conn = sqlite3.connect(path, isolation_level=None)
+def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection:
+    """Buka koneksi dengan pragma wajib. Mode autocommit: transaksi selalu eksplisit.
+
+    `check_same_thread=False` hanya untuk koneksi yang aksesnya diserialkan oleh pemiliknya
+    (mis. OMS dan stop guardian berbagi lock profil yang sama).
+    """
+    conn = sqlite3.connect(path, isolation_level=None, check_same_thread=check_same_thread)
     conn.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA journal_mode = WAL")
     conn.execute("PRAGMA foreign_keys = ON")
@@ -123,10 +127,12 @@ def migration_status(conn: sqlite3.Connection, kind: DatabaseKind) -> MigrationS
     return MigrationStatus(current=current_version(conn), latest=latest)
 
 
-def open_database(path: Path, kind: DatabaseKind) -> sqlite3.Connection:
+def open_database(
+    path: Path, kind: DatabaseKind, *, check_same_thread: bool = True
+) -> sqlite3.Connection:
     """Buka DB profil dan pastikan migrasinya mutakhir. DB yang lebih baru dari kode ditolak."""
     checked = _check_kind(kind)
-    conn = connect(path)
+    conn = connect(path, check_same_thread=check_same_thread)
     try:
         status = migration_status(conn, checked)
         if status.current > status.latest:

@@ -1,0 +1,498 @@
+"""`OmsJournal`: penulis tabel OMS di trades.db (intent, keputusan, order, event, fill, posisi).
+
+Setiap perubahan yang menyentuh lebih dari satu baris memakai satu transaksi `BEGIN IMMEDIATE`.
+Semua angka finansial lewat `decimal_codec`.
+"""
+
+import json
+import sqlite3
+import uuid
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from typing import cast
+
+from taos.domain.types import (
+    Fill,
+    OrderIntent,
+    OrderRole,
+    OrderStatus,
+    OrderType,
+    Position,
+    Side,
+    StopMode,
+)
+from taos.journal.decimal_codec import from_db, from_db_optional, to_db, to_db_optional
+from taos.oms.state_machine import ACTIVE, check_transition
+from taos.risk.engine import RiskDecision
+
+_ZERO = Decimal(0)
+WIB = timedelta(hours=7)  # hari trading R15 dimulai 00:00 WIB
+
+
+@dataclass(frozen=True)
+class OrderRecord:
+    id: str
+    intent_id: str
+    client_order_id: str
+    role: OrderRole
+    status: OrderStatus
+    venue: str
+    symbol: str
+    side: Side
+    type: OrderType
+    qty: Decimal
+    filled_qty: Decimal
+    net_qty: Decimal
+    avg_price: Decimal | None
+    price_ref: Decimal | None
+    limit_price: Decimal | None
+    trigger_price: Decimal | None
+    reduce_only: bool
+    origin: str
+    strategy_id: str | None
+    attached_stop_loss: Decimal | None
+    created_at: datetime
+
+    @property
+    def remaining(self) -> Decimal:
+        return self.qty - self.filled_qty
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def position_id(venue: str, symbol: str) -> str:
+    return f"{venue}:{symbol}"
+
+
+class OmsJournal:
+    def __init__(
+        self, connection: sqlite3.Connection, *, clock: Callable[[], datetime] = _utcnow
+    ) -> None:
+        self.connection = connection
+        self._clock = clock
+
+    @contextmanager
+    def transaction(self) -> Generator[sqlite3.Connection]:
+        self.connection.execute("BEGIN IMMEDIATE")
+        try:
+            yield self.connection
+        except BaseException:
+            self.connection.execute("ROLLBACK")
+            raise
+        self.connection.execute("COMMIT")
+
+    # --- intent dan keputusan --------------------------------------------------------------
+
+    def record_intent(self, conn: sqlite3.Connection, intent: OrderIntent) -> None:
+        conn.execute(
+            "INSERT INTO order_intents (id, signal_id, strategy_id, venue, symbol, side, type, qty,"
+            " limit_price, trigger_price, attached_stop_loss, reduce_only, leverage, origin,"
+            " rationale, session_id, message_id, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                intent.intent_id,
+                intent.signal_id,
+                intent.strategy_id or None,
+                intent.venue,
+                intent.symbol,
+                intent.side,
+                intent.type,
+                to_db(intent.qty),
+                to_db_optional(intent.limit_price),
+                to_db_optional(intent.trigger_price),
+                to_db_optional(intent.attached_stop_loss),
+                int(intent.reduce_only),
+                to_db_optional(intent.leverage),
+                intent.origin,
+                intent.rationale,
+                intent.session_id,
+                intent.message_id,
+                intent.created_at.isoformat(),
+            ),
+        )
+
+    def record_decision(
+        self, conn: sqlite3.Connection, intent_id: str, decision: RiskDecision
+    ) -> None:
+        conn.execute(
+            "INSERT INTO risk_decisions (id, intent_id, decision, failed_check, failure_category,"
+            " details_json, config_hash, decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                uuid.uuid4().hex,
+                intent_id,
+                "approved" if decision.approved else "rejected",
+                decision.failed_check,
+                decision.failure_category,
+                decision.details_json(),
+                decision.config_hash,
+                self._now(),
+            ),
+        )
+
+    # --- order -----------------------------------------------------------------------------
+
+    def insert_order(  # noqa: PLR0913 - mencerminkan kolom orders
+        self,
+        conn: sqlite3.Connection,
+        intent: OrderIntent,
+        *,
+        client_order_id: str,
+        role: OrderRole,
+        price_ref: Decimal | None,
+        parent_order_id: str | None = None,
+    ) -> str:
+        order_id = uuid.uuid4().hex
+        now = self._now()
+        conn.execute(
+            "INSERT INTO orders (id, intent_id, parent_order_id, role, client_order_id, status,"
+            " qty, filled_qty, net_qty, price_ref, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'PROPOSED', ?, '0', '0', ?, ?, ?)",
+            (
+                order_id,
+                intent.intent_id,
+                parent_order_id,
+                role,
+                client_order_id,
+                to_db(intent.qty),
+                to_db_optional(price_ref),
+                now,
+                now,
+            ),
+        )
+        self._event(conn, order_id, None, "PROPOSED", {})
+        return order_id
+
+    def transition(
+        self,
+        conn: sqlite3.Connection,
+        order_id: str,
+        target: OrderStatus,
+        payload: dict[str, object] | None = None,
+    ) -> None:
+        current = self._status(conn, order_id)
+        check_transition(current, target)
+        conn.execute(
+            "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
+            (target, self._now(), order_id),
+        )
+        self._event(conn, order_id, current, target, payload or {})
+
+    def set_venue_order_id(self, conn: sqlite3.Connection, order_id: str, venue_id: str) -> None:
+        conn.execute("UPDATE orders SET venue_order_id = ? WHERE id = ?", (venue_id, order_id))
+
+    def order_by_client_id(self, client_order_id: str) -> OrderRecord | None:
+        rows = self._orders("o.client_order_id = ?", (client_order_id,))
+        return rows[0] if rows else None
+
+    def order(self, order_id: str) -> OrderRecord | None:
+        rows = self._orders("o.id = ?", (order_id,))
+        return rows[0] if rows else None
+
+    def active_orders(self, venue: str | None = None) -> list[OrderRecord]:
+        if venue is None:
+            return self._orders(_ACTIVE_SQL, ())
+        return self._orders(_ACTIVE_SQL + " AND i.venue = ?", (venue,))
+
+    def orders_with_status(self, status: OrderStatus) -> list[OrderRecord]:
+        return self._orders("o.status = ?", (status,))
+
+    def count_opening_orders_since(self, since: datetime) -> int:
+        row = self.connection.execute(
+            "SELECT COUNT(*) FROM orders o JOIN order_intents i ON i.id = o.intent_id"
+            " WHERE o.role = 'entry' AND o.created_at >= ?",
+            (since.isoformat(),),
+        ).fetchone()
+        return int(row[0])
+
+    # --- fill dan posisi -------------------------------------------------------------------
+
+    def record_fill(self, conn: sqlite3.Connection, order_id: str, fill: Fill) -> bool:
+        """Simpan fill; False jika sudah pernah dicatat (unik per venue)."""
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO fills (id, order_id, venue, venue_fill_id, qty, price, fee,"
+            " fee_asset, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                uuid.uuid4().hex,
+                order_id,
+                fill.venue,
+                fill.venue_fill_id,
+                to_db(fill.qty),
+                to_db(fill.price),
+                to_db(fill.fee),
+                fill.fee_asset,
+                fill.at.isoformat(),
+            ),
+        )
+        return cursor.rowcount == 1
+
+    def update_fill_totals(
+        self, conn: sqlite3.Connection, order_id: str, *, qty: Decimal, net: Decimal, price: Decimal
+    ) -> None:
+        order = self._raw_fill_totals(conn, order_id)
+        filled, net_total, avg = order
+        new_filled = filled + qty
+        new_avg = ((avg or _ZERO) * filled + price * qty) / new_filled
+        conn.execute(
+            "UPDATE orders SET filled_qty = ?, net_qty = ?, avg_price = ?, updated_at = ?"
+            " WHERE id = ?",
+            (to_db(new_filled), to_db(net_total + net), to_db(new_avg), self._now(), order_id),
+        )
+
+    def last_fill_at(self, venue: str) -> datetime | None:
+        row = self.connection.execute(
+            "SELECT MAX(at) FROM fills WHERE venue = ?", (venue,)
+        ).fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+    def position(self, venue: str, symbol: str) -> Position | None:
+        rows = self._positions("venue = ? AND symbol = ?", (venue, symbol))
+        return rows[0] if rows else None
+
+    def positions(self) -> list[Position]:
+        return self._positions("CAST(qty AS REAL) != 0", ())
+
+    def save_position(
+        self,
+        conn: sqlite3.Connection,
+        position: Position,
+        *,
+        dust_qty: Decimal = _ZERO,
+        stop_order_id: str | None = None,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO positions (id, venue, symbol, strategy_id, qty, dust_qty, avg_entry,"
+            " stop_price, stop_mode, stop_order_id, realized_pnl, unrealized_pnl, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, '0', ?)"
+            " ON CONFLICT (id) DO UPDATE SET qty = excluded.qty, avg_entry = excluded.avg_entry,"
+            " stop_price = excluded.stop_price, stop_mode = excluded.stop_mode,"
+            " stop_order_id = excluded.stop_order_id, realized_pnl = excluded.realized_pnl,"
+            " updated_at = excluded.updated_at",
+            (
+                position_id(position.venue, position.symbol),
+                position.venue,
+                position.symbol,
+                position.strategy_id,
+                to_db(position.qty),
+                to_db(position.avg_entry),
+                to_db_optional(position.stop_price),
+                position.stop_mode,
+                stop_order_id,
+                to_db(position.realized_pnl),
+                self._now(),
+            ),
+        )
+        if dust_qty > 0:
+            # Dust diakumulasi terpisah dan tidak pernah dianggap bagian dari posisi.
+            self._add_dust(conn, position, dust_qty)
+
+    def stop_order_id(self, venue: str, symbol: str) -> str | None:
+        row = self.connection.execute(
+            "SELECT stop_order_id FROM positions WHERE venue = ? AND symbol = ?", (venue, symbol)
+        ).fetchone()
+        return str(row[0]) if row and row[0] else None
+
+    def position_opened_at(self, venue: str, symbol: str) -> datetime | None:
+        """Waktu fill entry pertama sejak posisi terakhir kali kosong (untuk watchdog stop)."""
+        row = self.connection.execute(
+            "SELECT MIN(f.at) FROM fills f JOIN orders o ON o.id = f.order_id"
+            " JOIN order_intents i ON i.id = o.intent_id"
+            " WHERE i.venue = ? AND i.symbol = ? AND o.role = 'entry'"
+            " AND f.at >= COALESCE((SELECT MAX(f2.at) FROM fills f2 JOIN orders o2"
+            "  ON o2.id = f2.order_id JOIN order_intents i2 ON i2.id = o2.intent_id"
+            "  WHERE i2.venue = ? AND i2.symbol = ? AND o2.role != 'entry'), '')",
+            (venue, symbol, venue, symbol),
+        ).fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+    # --- guardian, rekonsiliasi, PnL -------------------------------------------------------
+
+    def guardian_event(self, position: Position, event: str, price: Decimal | None = None) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO guardian_events (id, position_id, event, price, at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    uuid.uuid4().hex,
+                    position_id(position.venue, position.symbol),
+                    event,
+                    to_db_optional(price),
+                    self._now(),
+                ),
+            )
+
+    def record_reconciliation(
+        self, venue: str, status: str, diffs: list[dict[str, str]], dust: list[dict[str, str]]
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO reconciliations (id, venue, status, diffs_json, dust_ignored_json, at)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (uuid.uuid4().hex, venue, status, json.dumps(diffs), json.dumps(dust), self._now()),
+            )
+
+    def reconciliation_ok(self, venue: str) -> bool:
+        row = self.connection.execute(
+            "SELECT status FROM reconciliations WHERE venue = ? ORDER BY at DESC, rowid DESC"
+            " LIMIT 1",
+            (venue,),
+        ).fetchone()
+        # Belum pernah direkonsiliasi = tidak sehat (fail-closed sampai rekonsiliasi pertama).
+        return bool(row) and row[0] in {"ok", "dust_only"}
+
+    def record_pnl(self, profile: str, equity: Decimal, realized: Decimal) -> None:
+        with self.transaction() as conn:
+            conn.execute(
+                "INSERT INTO pnl_snapshots"
+                " (id, profile, equity, realized, unrealized, llm_cost, at)"
+                " VALUES (?, ?, ?, ?, '0', '0', ?)",
+                (uuid.uuid4().hex, profile, to_db(equity), to_db(realized), self._now()),
+            )
+
+    def day_start_and_peak(self, now: datetime) -> tuple[Decimal | None, Decimal | None]:
+        local = now + WIB
+        day_start = (local.replace(hour=0, minute=0, second=0, microsecond=0) - WIB).isoformat()
+        first = self.connection.execute(
+            "SELECT equity FROM pnl_snapshots WHERE at >= ? ORDER BY at, rowid LIMIT 1",
+            (day_start,),
+        ).fetchone()
+        peak = self.connection.execute(
+            "SELECT equity FROM pnl_snapshots ORDER BY CAST(equity AS REAL) DESC LIMIT 1"
+        ).fetchone()
+        return (from_db(first[0]) if first else None), (from_db(peak[0]) if peak else None)
+
+    # --- internal --------------------------------------------------------------------------
+
+    def _now(self) -> str:
+        return self._clock().isoformat()
+
+    def _status(self, conn: sqlite3.Connection, order_id: str) -> OrderStatus:
+        row = conn.execute("SELECT status FROM orders WHERE id = ?", (order_id,)).fetchone()
+        if row is None:
+            raise LookupError(f"order {order_id} not found")
+        return cast("OrderStatus", row[0])
+
+    def _event(
+        self,
+        conn: sqlite3.Connection,
+        order_id: str,
+        current: OrderStatus | None,
+        target: OrderStatus,
+        payload: dict[str, object],
+    ) -> None:
+        conn.execute(
+            "INSERT INTO order_events (id, order_id, from_status, to_status, payload_json, at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            (
+                uuid.uuid4().hex,
+                order_id,
+                current,
+                target,
+                json.dumps(payload, default=str),
+                self._now(),
+            ),
+        )
+
+    def _raw_fill_totals(
+        self, conn: sqlite3.Connection, order_id: str
+    ) -> tuple[Decimal, Decimal, Decimal | None]:
+        row = conn.execute(
+            "SELECT filled_qty, net_qty, avg_price FROM orders WHERE id = ?", (order_id,)
+        ).fetchone()
+        return from_db(row[0]), from_db(row[1]), from_db_optional(row[2])
+
+    def _add_dust(self, conn: sqlite3.Connection, position: Position, dust: Decimal) -> None:
+        row = conn.execute(
+            "SELECT dust_qty FROM positions WHERE id = ?",
+            (position_id(position.venue, position.symbol),),
+        ).fetchone()
+        total = from_db(row[0]) + dust if row else dust
+        conn.execute(
+            "UPDATE positions SET dust_qty = ? WHERE id = ?",
+            (to_db(total), position_id(position.venue, position.symbol)),
+        )
+
+    def _orders(self, where: str, params: tuple[object, ...]) -> list[OrderRecord]:
+        rows = self.connection.execute(_ORDER_QUERIES[where], params).fetchall()
+        return [_order_record(row) for row in rows]
+
+    def _positions(self, where: str, params: tuple[object, ...]) -> list[Position]:
+        rows = self.connection.execute(_POSITION_QUERIES[where], params).fetchall()
+        return [
+            Position(
+                venue=row[0],
+                symbol=row[1],
+                qty=from_db(row[2]),
+                avg_entry=from_db(row[3]) if row[3] is not None else _ZERO,
+                stop_price=from_db_optional(row[4]),
+                stop_mode=cast("StopMode | None", row[5]),
+                realized_pnl=from_db(row[6]),
+                strategy_id=row[7],
+            )
+            for row in rows
+        ]
+
+
+_ORDER_SELECT = (
+    "SELECT o.id, o.intent_id, o.client_order_id, o.role, o.status, i.venue, i.symbol,"
+    " i.side, i.type, o.qty, o.filled_qty, o.net_qty, o.avg_price, o.price_ref,"
+    " i.limit_price, i.trigger_price, i.reduce_only, i.origin, i.strategy_id,"
+    " i.attached_stop_loss, o.created_at"
+    " FROM orders o JOIN order_intents i ON i.id = o.intent_id WHERE "
+)
+_ACTIVE_SQL = "o.status IN (" + ",".join(f"'{s}'" for s in sorted(ACTIVE)) + ")"
+# Query dirakit sekali dari potongan literal di modul ini; nilai selalu lewat parameter.
+_ORDER_QUERIES = {
+    cond: _ORDER_SELECT + cond + " ORDER BY o.created_at, o.rowid"
+    for cond in (
+        "o.client_order_id = ?",
+        "o.id = ?",
+        "o.status = ?",
+        _ACTIVE_SQL,
+        _ACTIVE_SQL + " AND i.venue = ?",
+    )
+}
+_POSITION_SELECT = (
+    "SELECT venue, symbol, qty, avg_entry, stop_price, stop_mode, realized_pnl, strategy_id"
+    " FROM positions WHERE "
+)
+_POSITION_QUERIES = {
+    cond: _POSITION_SELECT + cond + " ORDER BY id"
+    for cond in ("venue = ? AND symbol = ?", "CAST(qty AS REAL) != 0")
+}
+
+
+def _order_record(row: tuple[object, ...]) -> OrderRecord:
+    def dec(index: int) -> Decimal:
+        return from_db(str(row[index]))
+
+    def opt(index: int) -> Decimal | None:
+        return from_db_optional(cast("str | None", row[index]))
+
+    return OrderRecord(
+        id=str(row[0]),
+        intent_id=str(row[1]),
+        client_order_id=str(row[2]),
+        role=cast("OrderRole", row[3]),
+        status=cast("OrderStatus", row[4]),
+        venue=str(row[5]),
+        symbol=str(row[6]),
+        side=cast("Side", row[7]),
+        type=cast("OrderType", row[8]),
+        qty=dec(9),
+        filled_qty=dec(10),
+        net_qty=dec(11),
+        avg_price=opt(12),
+        price_ref=opt(13),
+        limit_price=opt(14),
+        trigger_price=opt(15),
+        reduce_only=bool(row[16]),
+        origin=str(row[17]),
+        strategy_id=cast("str | None", row[18]),
+        attached_stop_loss=opt(19),
+        created_at=datetime.fromisoformat(str(row[20])),
+    )
