@@ -14,6 +14,9 @@ _RISK_PERCENT_FIELDS = (
     "daily_loss_pct",
     "max_drawdown_pct",
     "emergency_slippage_pct",
+    "max_price_deviation_pct",
+    "max_book_share_pct",
+    "micro_asset_exposure_pct",
 )
 
 

@@ -1,6 +1,7 @@
 """Aturan lapisan impor.
 
-- `risk/` tidak boleh mengimpor `llm/` (CLAUDE.md aturan 6).
+- `risk/` tidak boleh mengimpor `llm/` (CLAUDE.md aturan 6), `core/`, `tools/`, atau `skills/`
+  (docs/specs/F2-trading-paper.md).
 - `core/` dan `tools/` hanya memakai `taos.llm.types`, tidak pernah transport konkret
   (docs/specs/F1-agent-core.md).
 """
@@ -13,6 +14,9 @@ import pytest
 # (paket yang diperiksa, prefiks impor terlarang)
 RULES = (
     ("taos.risk", "taos.llm"),
+    ("taos.risk", "taos.core"),
+    ("taos.risk", "taos.tools"),
+    ("taos.risk", "taos.skills"),
     ("taos.core", "taos.llm.transports"),
     ("taos.tools", "taos.llm.transports"),
 )

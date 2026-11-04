@@ -1,0 +1,129 @@
+"""Masukan Risk Engine: snapshot keadaan (dari cache OMS/market data, bukan LLM) dan batas efektif.
+
+Semua objek frozen sehingga evaluasi deterministik: snapshot + intent yang sama selalu
+menghasilkan keputusan yang sama (invarian 8.4 nomor 5).
+"""
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from datetime import datetime
+from decimal import Decimal
+from types import MappingProxyType
+from typing import Literal
+
+from taos.config.schema import Mode, RiskConfig, TaosConfig
+from taos.domain.types import Balance, MarketRules, OrderBook, Position, PriceQuote, Side
+from taos.venues.base import VenueCapabilities
+
+KillMode = Literal["kill", "panic"]
+VenueKind = Literal["paper", "ccxt"]
+VenueMarket = Literal["spot", "perp"]
+
+
+def _frozen[K, V](mapping: Mapping[K, V]) -> Mapping[K, V]:
+    return MappingProxyType(dict(mapping))
+
+
+@dataclass(frozen=True)
+class ActiveOrder:
+    """Order aktif atau in-flight (APPROVED..PARTIALLY_FILLED) untuk committed exposure (8.1)."""
+
+    venue: str
+    symbol: str
+    side: Side
+    remaining_qty: Decimal
+    price: Decimal  # harga limit, atau harga acuan saat disetujui untuk market
+    reduce_only: bool
+
+
+@dataclass(frozen=True)
+class KillState:
+    global_mode: KillMode | None = None
+    venues: Mapping[str, KillMode] = field(default_factory=dict[str, KillMode])
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "venues", _frozen(self.venues))
+
+    def active_for(self, venue: str) -> KillMode | None:
+        return self.global_mode or self.venues.get(venue)
+
+
+@dataclass(frozen=True)
+class RiskSnapshot:
+    now: datetime
+    mode: Mode
+    equity: Decimal
+    day_start_equity: Decimal
+    peak_equity: Decimal
+    venue_kinds: Mapping[str, VenueKind]
+    capabilities: Mapping[str, VenueCapabilities]
+    market_rules: Mapping[str, MarketRules]
+    quotes: Mapping[str, PriceQuote]
+    books: Mapping[str, OrderBook]
+    atr: Mapping[str, Decimal]
+    balances: Mapping[str, Balance]
+    positions: tuple[Position, ...] = ()
+    active_orders: tuple[ActiveOrder, ...] = ()
+    reconciliation_ok: Mapping[str, bool] = field(default_factory=dict[str, bool])
+    # Venue tanpa entri dianggap spot (pilihan paling ketat: tidak boleh short).
+    venue_markets: Mapping[str, VenueMarket] = field(default_factory=dict[str, VenueMarket])
+    orders_last_minute: int = 0
+    orders_today: int = 0
+    llm_cost_today: Decimal = Decimal(0)
+    llm_unpriced_today: bool = False
+    fee_rate: Decimal = Decimal("0.001")
+    kill: KillState = field(default_factory=KillState)
+    cooldown_until: datetime | None = None
+
+    def __post_init__(self) -> None:
+        for name in (
+            "venue_kinds", "capabilities", "market_rules", "quotes", "books", "atr", "balances",
+            "reconciliation_ok", "venue_markets",
+        ):  # fmt: skip
+            object.__setattr__(self, name, _frozen(getattr(self, name)))
+
+    def position(self, venue: str, symbol: str) -> Position | None:
+        for position in self.positions:
+            if position.venue == venue and position.symbol == symbol and position.qty != 0:
+                return position
+        return None
+
+    def with_order(self, order: ActiveOrder) -> "RiskSnapshot":
+        """Snapshot setelah order disetujui (dipakai OMS dan property test)."""
+        return replace(self, active_orders=(*self.active_orders, order))
+
+
+@dataclass(frozen=True)
+class RiskLimits:
+    """Batas efektif: config profil, yang hanya boleh diperketat oleh strategi."""
+
+    config: RiskConfig
+    llm_research_budget_usd: Decimal
+    llm_cost_ratio_monthly_pct: Decimal
+
+    @classmethod
+    def from_config(cls, config: TaosConfig) -> "RiskLimits":
+        return cls(
+            config=config.risk,
+            llm_research_budget_usd=config.llm.research_budget_usd,
+            llm_cost_ratio_monthly_pct=config.llm.cost_ratio_monthly,
+        )
+
+    def tightened(self, overrides: Mapping[str, Decimal]) -> "RiskLimits":
+        """Terapkan `risk_overrides` strategi; melonggarkan batas ditolak (B11/B12)."""
+        updates: dict[str, Decimal] = {}
+        for name, value in overrides.items():
+            current = getattr(self.config, name, None)
+            if not isinstance(current, Decimal):
+                raise ValueError(f"risk override {name!r} is not a numeric risk limit")
+            if value > current:
+                raise ValueError(
+                    f"risk override {name}={value} would loosen the profile limit {current}"
+                )
+            updates[name] = value
+        return replace(self, config=self.config.model_copy(update=updates))
+
+    def llm_budget(self, mode: Mode, equity: Decimal) -> Decimal:
+        if mode == "live":
+            return equity * self.llm_cost_ratio_monthly_pct / 100 / 30
+        return self.llm_research_budget_usd
