@@ -18,6 +18,11 @@ FINANCE_MODULES = (
     "src/taos/domain/rounding.py",
     "src/taos/venues/base.py",
     "src/taos/venues/paper.py",
+    "src/taos/risk/snapshot.py",
+    "src/taos/risk/checks.py",
+    "src/taos/risk/engine.py",
+    "src/taos/risk/killswitch.py",
+    "src/taos/risk/breakers.py",
 )
 
 

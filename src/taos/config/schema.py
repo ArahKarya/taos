@@ -147,6 +147,24 @@ class RiskConfig(BaseModel):
         gt=0,
         description="batas waktu stop proteksi aktif setelah fill (detik)",
     )
+    max_price_deviation_pct: Money = Field(
+        default=Decimal("1"), description="deviasi harga limit/slippage maks dari mid, % (R7)"
+    )
+    max_book_share_pct: Money = Field(
+        default=Decimal("5"), description="ukuran maks sebagai % kedalaman book +-1% (R13)"
+    )
+    micro_asset_exposure_pct: Money = Field(
+        default=Decimal("20"), description="eksposur maks per aset di live_micro, % ekuitas (R9)"
+    )
+    max_orders_per_minute: int = Field(
+        default=6, strict=True, gt=0, description="laju order maks per menit (R14)"
+    )
+    max_orders_per_day: int = Field(
+        default=100, strict=True, gt=0, description="laju order maks per hari (R14)"
+    )
+    transient_cooldown_s: int = Field(
+        default=60, strict=True, gt=0, description="jeda order baru setelah penolakan transient"
+    )
 
 
 class TelegramConfig(BaseModel):
