@@ -1,0 +1,76 @@
+"""Kontrak venue (FR-VEN-01). Satu-satunya pemanggil `place`/`cancel` adalah OMS."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from decimal import Decimal
+from typing import Protocol
+
+from taos.domain.types import (
+    Balance,
+    Fill,
+    MarketRules,
+    OrderType,
+    Side,
+    VenueAck,
+    VenueOrder,
+)
+
+
+@dataclass(frozen=True)
+class VenueCapabilities:
+    native_stop: bool
+    attached_stop: bool = False
+    oco: bool = False
+    reduce_only_native: bool = False
+    cancel_on_disconnect: bool = False
+
+
+@dataclass(frozen=True)
+class OrderRequest:
+    """Order yang sudah disetujui Risk Engine dan dinormalkan OMS, siap dikirim ke venue."""
+
+    client_order_id: str
+    symbol: str
+    side: Side
+    type: OrderType
+    qty: Decimal
+    limit_price: Decimal | None = None
+    trigger_price: Decimal | None = None
+    reduce_only: bool = False
+
+    def __post_init__(self) -> None:
+        for name in ("qty", "limit_price", "trigger_price"):
+            value: object = getattr(self, name)
+            if value is not None and not isinstance(value, Decimal):
+                raise TypeError(f"{name} must be Decimal")
+        if self.qty <= 0:
+            raise ValueError("qty must be > 0")
+
+
+class VenueError(Exception):
+    """Kegagalan berbicara dengan venue (bukan penolakan order). `transient` boleh dicoba ulang."""
+
+    def __init__(self, message: str, *, transient: bool) -> None:
+        super().__init__(message)
+        self.transient = transient
+
+
+class Venue(Protocol):
+    name: str
+
+    def capabilities(self) -> VenueCapabilities: ...
+
+    def balances(self) -> Mapping[str, Balance]: ...
+
+    def open_orders(self) -> tuple[VenueOrder, ...]: ...
+
+    def get_order(self, client_order_id: str) -> VenueOrder | None: ...
+
+    def market_rules(self, symbol: str) -> MarketRules: ...
+
+    def place(self, order: OrderRequest) -> VenueAck: ...
+
+    def cancel(self, client_order_id: str) -> VenueAck: ...
+
+    def fetch_fills(self, since: datetime) -> tuple[Fill, ...]: ...

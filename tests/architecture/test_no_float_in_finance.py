@@ -16,6 +16,8 @@ FINANCE_MODULES = (
     "src/taos/config/validate.py",
     "src/taos/domain/types.py",
     "src/taos/domain/rounding.py",
+    "src/taos/venues/base.py",
+    "src/taos/venues/paper.py",
 )
 
 
