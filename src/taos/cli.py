@@ -1,15 +1,20 @@
 """Entry point CLI `taos`."""
 
+import dataclasses
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
 import taos
+from taos import operator
 from taos.chat import ChatOptions, run_chat
+from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile
 from taos.doctor import render_table, report_to_dict, run_doctor
+from taos.runtime import RuntimeConfigError
 
 app = typer.Typer(
     name="taos",
@@ -101,6 +106,94 @@ def chat_command(
         profile=profile, resume=resume, toolsets=selected, provider_script=provider_script
     )
     raise typer.Exit(run_chat(options, write=typer.echo))
+
+
+ProfileOption = Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")]
+VenueOption = Annotated[
+    str | None, typer.Option("--venue", help="Hanya venue ini (default: semua venue).")
+]
+YesOption = Annotated[bool, typer.Option("--yes", help="Konfirmasi kedua (wajib).")]
+
+
+def _operator_call(action: Callable[[], object]) -> object:
+    try:
+        return action()
+    except (ProfileError, ConfigError, FileNotFoundError, RuntimeConfigError, ValueError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+
+
+@app.command("kill")
+def kill_command(profile: ProfileOption, venue: VenueOption = None) -> None:
+    """Kill switch: tolak order baru dan batalkan order penambah posisi; stop tetap aktif."""
+    _operator_call(lambda: operator.kill(profile, venue))
+    typer.echo(f"Kill switch ON ({venue or 'global'}). Stops stay active. Undo: taos resume --yes")
+
+
+@app.command("panic")
+def panic_command(
+    profile: ProfileOption, venue: VenueOption = None, yes: YesOption = False
+) -> None:
+    """Panic: batalkan semua order dan tutup semua posisi dengan market order."""
+    if not yes:
+        typer.echo("Refusing: panic closes ALL positions at market. Re-run with --yes.", err=True)
+        raise typer.Exit(1)
+    outcome = _operator_call(lambda: operator.panic(profile, venue))
+    assert isinstance(outcome, operator.PanicOutcome)  # noqa: S101
+    if outcome.delegated_to_pid is not None:
+        typer.echo(f"Panic ON. 'taos run' (pid {outcome.delegated_to_pid}) enforces it within 1s.")
+    else:
+        typer.echo(
+            f"Panic ON. Executed directly: {outcome.cancelled} orders cancelled, "
+            f"{outcome.closed} positions closed."
+        )
+        if outcome.remaining_positions:
+            typer.echo(
+                f"WARNING: {outcome.remaining_positions} position(s) still open; their stops were "
+                "kept. Panic stays on and is retried by 'taos run'.",
+                err=True,
+            )
+            raise typer.Exit(1)
+
+
+@app.command("resume")
+def resume_command(
+    profile: ProfileOption, venue: VenueOption = None, yes: YesOption = False
+) -> None:
+    """Matikan kill switch/panic (hanya operator)."""
+    if not yes:
+        typer.echo("Refusing: resume re-enables trading. Re-run with --yes.", err=True)
+        raise typer.Exit(1)
+    _operator_call(lambda: operator.resume(profile, venue))
+    state = _operator_call(lambda: operator.status(profile))
+    assert isinstance(state, operator.Status)  # noqa: S101
+    remaining = ", ".join(f"{v}={m}" for v, m in state.venue_modes.items())
+    typer.echo(f"Kill switch OFF ({venue or 'global and all venues'}).")
+    if state.global_mode or remaining:
+        typer.echo(f"Still active: {state.global_mode or ''} {remaining}".strip())
+
+
+@app.command("status")
+def status_command(
+    profile: ProfileOption, as_json: Annotated[bool, typer.Option("--json")] = False
+) -> None:
+    """Status kill switch, posisi, dan order terbuka."""
+    result = _operator_call(lambda: operator.status(profile))
+    assert isinstance(result, operator.Status)  # noqa: S101
+    if as_json:
+        typer.echo(json.dumps(dataclasses.asdict(result), indent=2))
+        return
+    kill = (
+        result.global_mode or ", ".join(f"{v}={m}" for v, m in result.venue_modes.items()) or "off"
+    )
+    runner = f"pid {result.running_pid}" if result.running_pid else "not running"
+    typer.echo(f"kill switch: {kill} | taos run: {runner} | open orders: {result.open_orders}")
+    for position in result.positions:
+        typer.echo(
+            "  {venue} {symbol} qty={qty} entry={avg_entry} stop={stop} ({stop_mode})".format(
+                **position
+            )
+        )
 
 
 def main() -> None:

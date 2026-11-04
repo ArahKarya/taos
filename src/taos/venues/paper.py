@@ -9,6 +9,7 @@
 - Saldo, order, dan fill disimpan di `trades.db`, jadi bertahan setelah restart.
 """
 
+import logging
 import sqlite3
 from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
@@ -34,6 +35,7 @@ from taos.journal.decimal_codec import from_db, from_db_optional, to_db, to_db_o
 from taos.venues.base import OrderRequest, VenueCapabilities, VenueError
 
 _ZERO = Decimal(0)
+_log = logging.getLogger("taos.venues")
 _STOPS: frozenset[str] = frozenset({"stop_market", "stop_limit", "take_profit_market"})
 _OPEN = ("SUBMITTED", "PARTIALLY_FILLED")
 # Beli stop di spot tidak tahu harga eksekusinya; kunci dana dengan cadangan 10% di atas trigger.
@@ -114,6 +116,17 @@ class PaperVenue:
         return _public(order) if order else None
 
     def place(self, order: OrderRequest) -> VenueAck:
+        try:
+            return self._place(order)
+        except VenueError:
+            raise
+        except Exception as exc:
+            # Data pasar (book/aturan) tidak tersedia: bagi OMS ini kegagalan venue sementara.
+            raise VenueError(
+                f"market data unavailable: {type(exc).__name__}", transient=True
+            ) from None
+
+    def _place(self, order: OrderRequest) -> VenueAck:
         self._maybe_fail("place")
         existing = self._load(order.client_order_id)
         if existing is not None:
@@ -152,6 +165,13 @@ class PaperVenue:
             for r in rows
         )  # fmt: skip
 
+    def is_tradable(self, symbol: str) -> bool:
+        try:
+            book = self._source.order_book(symbol)
+        except Exception:
+            return False
+        return book.best_bid is not None and book.best_ask is not None
+
     # --- khusus paper ----------------------------------------------------------------------
 
     def seed_balance(self, asset: str, amount: Decimal) -> None:
@@ -170,7 +190,15 @@ class PaperVenue:
     def process_market(self) -> None:
         """Periksa order terbuka terhadap book terkini: trigger stop dan isi limit."""
         for order in self._load_orders(open_only=True):
-            book = self._source.order_book(order.request.symbol)
+            try:
+                book = self._source.order_book(order.request.symbol)
+            except Exception:  # data pasar putus: order tetap menunggu, dicoba tick berikut
+                _log.warning(
+                    "no order book for %s; order %s waits",
+                    order.request.symbol,
+                    order.request.client_order_id,
+                )
+                continue
             with self._tx():
                 current = self._load(order.request.client_order_id)
                 if current is not None and current.status in _OPEN:
