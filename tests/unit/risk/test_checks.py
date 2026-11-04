@@ -219,7 +219,8 @@ def test_stop_not_required_still_needs_bounded_loss() -> None:
 
 
 def test_sell_side_stop_rules() -> None:
-    snap = f.snapshot()
+    # Sell pembuka hanya sah di venue yang bisa short; aritmetika sisi jual tetap harus benar.
+    snap = f.snapshot(venue_markets={"paper": "perp"})
     good = f.intent(side="sell", attached_stop_loss=D("103.00"))
     inside_spread = f.intent(side="sell", attached_stop_loss=D("100.00"))
 
@@ -321,3 +322,108 @@ def test_decision_cooldown_flag() -> None:
     assert stale.cooldown
     assert not policy.cooldown
     assert not _decide().cooldown
+
+
+# --- regresi dari review silang (B15) ------------------------------------------------------
+
+
+def test_trigger_orders_are_sized_at_the_trigger_price() -> None:
+    buy_stop = f.intent(
+        type="stop_market", qty=D("0.19"), trigger_price=D(1000), attached_stop_loss=D(98)
+    )
+    decision = _decide(buy_stop)
+
+    assert decision.failed_check == "R8"
+    assert _check(decision, "R8").value == "190"  # type: ignore[attr-defined]
+
+
+def test_stop_limit_buy_sized_at_the_higher_of_limit_and_trigger() -> None:
+    order = f.intent(
+        type="stop_limit",
+        qty=D("0.19"),
+        trigger_price=D(101),
+        limit_price=D(150),
+        attached_stop_loss=D(98),
+    )
+
+    assert _check(_decide(order), "R8").value == "28.5"  # type: ignore[attr-defined]
+
+
+def test_protective_sell_stop_far_below_market_is_allowed() -> None:
+    snap = f.snapshot(positions=(f.long_position(),))
+
+    assert _decide(f.reduce("agent", type="stop_market", trigger_price=D(50)), snap).approved
+
+
+def test_limit_buy_stop_must_be_below_the_limit_not_the_ask() -> None:
+    # Limit 99 terisi <= 99; stop 99.5 berada di atas harga fill: sisi salah.
+    order = f.intent(type="limit", limit_price=D(99), attached_stop_loss=D("99.50"))
+
+    decision = _decide(order)
+
+    assert decision.failed_check == "R18"
+    assert "wrong side" in decision.reason
+
+
+@pytest.mark.parametrize("age_s", [-3600, -3])
+def test_future_dated_quotes_are_rejected(age_s: float) -> None:
+    decision = _decide(snap=f.snapshot(quotes={"BTC/USDT": f.quote(age_s=age_s)}))
+
+    assert decision.failed_check == "R4"
+    assert "future" in decision.reason
+
+
+def test_small_clock_skew_is_tolerated() -> None:
+    assert _decide(snap=f.snapshot(quotes={"BTC/USDT": f.quote(age_s=-1)})).approved
+
+
+def test_stale_order_book_is_rejected() -> None:
+    old = f.book()
+    stale = f.replace(old, source_ts=f.NOW - timedelta(minutes=5))
+
+    decision = _decide(snap=f.snapshot(books={"BTC/USDT": stale}))
+
+    assert decision.failed_check == "R7"
+    assert "book" in decision.reason
+
+
+@pytest.mark.parametrize("origin", ["agent", "operator", "guardian"])
+def test_reduce_capacity_counts_active_reduce_orders(origin: str) -> None:
+    covered = ActiveOrder("paper", "BTC/USDT", "sell", D("0.4"), D(97), True)
+    snap = f.snapshot(positions=(f.long_position("0.5"),), active_orders=(covered,))
+
+    assert _decide(f.reduce(origin, "0.1"), snap).approved
+    assert _decide(f.reduce(origin, "0.2"), snap).failed_check == "SANITY"
+
+
+def test_live_micro_without_native_stop_keeps_one_percent_cap() -> None:
+    snap = f.snapshot(
+        mode="live_micro",
+        venue_kinds={"paper": "ccxt"},
+        capabilities={"paper": VenueCapabilities(native_stop=False)},
+        market_rules={"BTC/USDT": f.replace(f.rules(), min_notional=D(10))},
+        equity=D(100),
+        day_start_equity=D(100),
+        peak_equity=D(100),
+    )
+
+    decision = _decide(
+        f.intent(qty=D("0.12"), attached_stop_loss=D("98.50")), snap, max_risk_per_trade_pct="5"
+    )
+
+    assert decision.failed_check == "R8"
+    assert _check(decision, "R8").limit == "1"  # type: ignore[attr-defined]
+
+
+def test_spot_cannot_open_short() -> None:
+    held = f.snapshot(positions=(f.long_position("0.05"),))
+
+    assert _decide(f.intent(side="sell", attached_stop_loss=D(103))).failed_check == "R6"
+    assert _decide(f.intent(side="sell", attached_stop_loss=D(103)), held).failed_check == "R6"
+
+
+def test_daily_loss_trips_when_touched() -> None:
+    decision = _decide(snap=f.snapshot(equity=D(970)))  # tepat 3%
+
+    assert decision.failed_check == "R15"
+    assert decision.kill_triggers == ("R15",)

@@ -24,6 +24,8 @@ _LIQUIDITY_BAND_PCT = Decimal(1)
 _MICRO_NOTIONAL_FLOOR = Decimal("1.25")
 _NO_NATIVE_STOP_ORDER_PCT = Decimal(1)
 _ROUND_TRIP_FEES = 2
+_CLOCK_SKEW_S = Decimal(2)
+_TRIGGER_TYPES: frozenset[str] = frozenset({"stop_market", "take_profit_market"})
 
 
 @dataclass(frozen=True)
@@ -55,19 +57,67 @@ class CheckContext:
         return quote.mid if quote else None
 
     @property
+    def entry_high(self) -> Decimal | None:
+        """Harga fill tertinggi yang masuk akal: dipakai untuk notional dan rugi jual."""
+        return self._entry_bounds()[1]
+
+    @property
+    def entry_low(self) -> Decimal | None:
+        """Harga fill terendah yang masuk akal: dipakai untuk sisi stop beli dan rugi beli."""
+        return self._entry_bounds()[0]
+
+    @property
     def entry_price(self) -> Decimal | None:
-        """Harga acuan intent: harga limit, atau sisi book yang akan diambil."""
-        if self.intent.limit_price is not None:
-            return self.intent.limit_price
-        quote = self.quote
-        if quote is None:
-            return None
-        return quote.ask if self.intent.side == "buy" else quote.bid
+        """Harga acuan untuk validasi notional minimum (R6)."""
+        return self.entry_high
 
     @property
     def notional(self) -> Decimal | None:
-        price = self.entry_price
+        price = self.entry_high
         return self.intent.qty * price if price is not None else None
+
+    def _entry_bounds(self) -> tuple[Decimal | None, Decimal | None]:
+        """Rentang harga fill (rendah, tinggi) menurut tipe order; None jika tak bisa diketahui.
+
+        Order trigger (stop/take-profit) dinilai di harga trigger, bukan quote saat ini, karena di
+        situlah order itu akan terisi (review silang B15).
+        """
+        intent, quote = self.intent, self.quote
+        touch = None if quote is None else (quote.ask if intent.side == "buy" else quote.bid)
+        if intent.type == "market":
+            return touch, touch
+        if intent.type == "limit":
+            return _limit_bounds(intent, touch)
+        if intent.type == "stop_limit" and intent.limit_price and intent.trigger_price:
+            prices = (intent.limit_price, intent.trigger_price)
+            return min(prices), max(prices)
+        if intent.type == "stop_market":
+            return _stop_market_bounds(intent, touch)
+        trigger = intent.trigger_price  # take_profit_market
+        return trigger, trigger
+
+
+def _limit_bounds(
+    intent: OrderIntent, touch: Decimal | None
+) -> tuple[Decimal | None, Decimal | None]:
+    """Limit yang langsung tereksekusi terisi di harga yang lebih baik dari limit."""
+    limit = intent.limit_price
+    if limit is None:
+        return None, None
+    better = touch if touch is not None else limit
+    return (min(limit, better), limit) if intent.side == "buy" else (limit, max(limit, better))
+
+
+def _stop_market_bounds(
+    intent: OrderIntent, touch: Decimal | None
+) -> tuple[Decimal | None, Decimal | None]:
+    """Stop market bisa gap melewati trigger: beli lebih mahal, jual lebih murah."""
+    trigger = intent.trigger_price
+    if trigger is None:
+        return None, None
+    if intent.side == "buy":
+        return trigger, trigger if touch is None else max(trigger, touch)
+    return (trigger if touch is None else min(trigger, touch)), trigger
 
 
 Check = Callable[[CheckContext], CheckResult]
@@ -129,8 +179,20 @@ def check_sanity(ctx: CheckContext) -> CheckResult:
     closing_side = "sell" if position.qty > 0 else "buy"
     if ctx.intent.side != closing_side:
         return _fail("SANITY", "policy", f"side must be {closing_side} to reduce this position")
-    held = abs(position.qty)
-    return _bounded("SANITY", "policy", ctx.intent.qty, held, "qty vs position held")
+    # Order pengurang yang sudah aktif ikut dihitung, agar dua penutupan tidak membalik posisi.
+    pending = sum(
+        (
+            o.remaining_qty
+            for o in ctx.snap.active_orders
+            if o.reduce_only
+            and o.venue == ctx.intent.venue
+            and o.symbol == ctx.intent.symbol
+            and o.side == closing_side
+        ),
+        _ZERO,
+    )
+    capacity = abs(position.qty) - pending
+    return _bounded("SANITY", "policy", ctx.intent.qty, capacity, "qty vs position not yet covered")
 
 
 def check_r1_kill_switch(ctx: CheckContext) -> CheckResult:
@@ -179,7 +241,26 @@ def check_r4_freshness(ctx: CheckContext) -> CheckResult:
     if quote is None:
         return _fail("R4", "transient", "no price data", limit=_fmt(limit))
     age = Decimal(str(quote.age(ctx.snap.now).total_seconds()))
+    if age < -_CLOCK_SKEW_S:
+        return _fail(
+            "R4",
+            "transient",
+            "price timestamp is in the future (clock skew?)",
+            value=_fmt(age),
+            limit=_fmt(limit),
+        )
     return _bounded("R4", "transient", age, limit, "price age (s)")
+
+
+def _book_problem(ctx: CheckContext) -> str | None:
+    """Book wajib ada dan segar untuk keputusan berbasis kedalaman (R7 market, R13)."""
+    book = ctx.snap.books.get(ctx.intent.symbol)
+    if book is None:
+        return "no order book"
+    age = Decimal(str((ctx.snap.now - book.source_ts).total_seconds()))
+    if age > Decimal(ctx.limits.config.max_price_age_s) or age < -_CLOCK_SKEW_S:
+        return f"order book is stale ({_fmt(age)}s old)"
+    return None
 
 
 def check_r5_reconciliation(ctx: CheckContext) -> CheckResult:
@@ -195,7 +276,10 @@ def check_r6_validity(ctx: CheckContext) -> CheckResult:
     if rules is None:
         return _fail("R6", "policy", f"no market rules for {ctx.intent.symbol}")
     reference = ctx.entry_price or Decimal(1)
-    problems = validate_order(ctx.intent, rules, reference_price=reference)
+    problems = list(validate_order(ctx.intent, rules, reference_price=reference))
+    market = ctx.snap.venue_markets.get(ctx.intent.venue, "spot")
+    if market == "spot" and ctx.intent.side == "sell" and not ctx.intent.reduce_only:
+        problems.append("spot venues cannot open a short; a sell must be reduce_only")
     if problems:
         return _fail("R6", "policy", "; ".join(problems))
     return _ok("R6", "policy")
@@ -213,6 +297,13 @@ def check_r7_price_deviation(ctx: CheckContext) -> CheckResult:
     mid = ctx.mid
     if mid is None:
         return _fail("R7", "transient", "no mid price", limit=_fmt(limit))
+    if ctx.intent.type in _TRIGGER_TYPES:
+        # Order trigger belum dieksekusi sekarang; risikonya dinilai di harga trigger (R8-R19).
+        return _ok("R7", "transient", detail="trigger order: deviation assessed at trigger")
+    if ctx.intent.limit_price is None:
+        problem = _book_problem(ctx)
+        if problem is not None:
+            return _fail("R7", "transient", problem, limit=_fmt(limit))
     return _bounded("R7", "transient", _adverse_deviation_pct(ctx, mid), limit, "price deviation %")
 
 
@@ -245,15 +336,16 @@ def check_r8_order_size(ctx: CheckContext) -> CheckResult:
     if ctx.kind != "opening":
         return _skip("R8", "policy", "not applied to risk-reducing orders")
     config, snap = ctx.limits.config, ctx.snap
-    order_pct = config.max_order_pct
-    capabilities = snap.capabilities.get(ctx.intent.venue)
-    if capabilities is None or not capabilities.native_stop:
-        order_pct = min(order_pct, _NO_NATIVE_STOP_ORDER_PCT)
-    allowed = snap.equity * order_pct / _HUNDRED
+    allowed = snap.equity * config.max_order_pct / _HUNDRED
     if snap.mode == "live_micro":
         rules = snap.market_rules.get(ctx.intent.symbol)
         floor = rules.min_notional * _MICRO_NOTIONAL_FLOOR if rules else _ZERO
         allowed = min(max(allowed, floor), config.max_micro_order_usd)
+    capabilities = snap.capabilities.get(ctx.intent.venue)
+    if capabilities is None or not capabilities.native_stop:
+        # Diterapkan terakhir: lantai live_micro tidak boleh menaikkan batas venue tanpa
+        # stop native.
+        allowed = min(allowed, snap.equity * _NO_NATIVE_STOP_ORDER_PCT / _HUNDRED)
     return _bounded("R8", "policy", ctx.notional, allowed, "order notional")
 
 
@@ -312,8 +404,9 @@ def check_r13_liquidity(ctx: CheckContext) -> CheckResult:
         return _skip("R13", "transient", "operator/guardian order (FR-RISK-07)")
     book = ctx.snap.books.get(ctx.intent.symbol)
     share = ctx.limits.config.max_book_share_pct
-    if book is None:
-        return _fail("R13", "transient", "no order book", limit=_fmt(share))
+    problem = _book_problem(ctx)
+    if book is None or problem is not None:
+        return _fail("R13", "transient", problem or "no order book", limit=_fmt(share))
     depth = book.depth_within(_LIQUIDITY_BAND_PCT, ctx.intent.side)
     return _bounded("R13", "transient", _pct(ctx.intent.qty, depth), share, "share of book depth %")
 
@@ -352,13 +445,18 @@ def drawdown_pct(snap: RiskSnapshot) -> Decimal:
 def _kill_limit(
     ctx: CheckContext, name: str, value: Decimal, limit: Decimal, what: str
 ) -> CheckResult:
-    result = _bounded(name, "policy", value, limit, what)
-    if result.passed:
-        return result
-    # Batas tersentuh selalu memicu kill switch; order pengurang risiko tetap diizinkan.
+    shown, cap = _fmt(value), _fmt(limit)
+    if value < limit:
+        return _ok(name, "policy", value=shown, limit=cap)
+    # "Tersentuh" (PRD 8.3): batas yang dicapai tepat juga memicu kill switch. Order pengurang
+    # risiko tetap diizinkan.
     passed = ctx.kind != "opening"
-    detail = "limit hit; risk-reducing order still allowed" if passed else result.detail
-    return CheckResult(name, passed, "policy", result.value, result.limit, detail, trips_kill=True)
+    detail = (
+        "limit hit; risk-reducing order still allowed"
+        if passed
+        else f"{what} {shown} reached the limit {cap}"
+    )
+    return CheckResult(name, passed, "policy", shown, cap, detail, trips_kill=True)
 
 
 def check_r15_daily_loss(ctx: CheckContext) -> CheckResult:
@@ -400,9 +498,19 @@ def check_r18_stop_loss(ctx: CheckContext) -> CheckResult:
     return _stop_distance(ctx, stop)
 
 
+def _near_entry(ctx: CheckContext) -> Decimal | None:
+    """Harga fill yang paling dekat ke stop: terendah untuk beli, tertinggi untuk jual."""
+    return ctx.entry_low if ctx.intent.side == "buy" else ctx.entry_high
+
+
+def _far_entry(ctx: CheckContext) -> Decimal | None:
+    """Harga fill yang paling jauh dari stop (rugi terbesar): tertinggi untuk beli."""
+    return ctx.entry_high if ctx.intent.side == "buy" else ctx.entry_low
+
+
 def _stop_placement_problem(ctx: CheckContext, stop: Decimal) -> str | None:
-    """Stop harus di sisi yang benar dari entry dan di luar spread saat ini."""
-    entry, quote = ctx.entry_price, ctx.quote
+    """Stop harus di sisi yang benar dari SEMUA kemungkinan harga fill dan di luar spread."""
+    entry, quote = _near_entry(ctx), ctx.quote
     if entry is None or quote is None:
         return "cannot verify stop without a price"
     buying = ctx.intent.side == "buy"
@@ -415,7 +523,7 @@ def _stop_placement_problem(ctx: CheckContext, stop: Decimal) -> str | None:
 
 def _stop_distance(ctx: CheckContext, stop: Decimal) -> CheckResult:
     atr = ctx.snap.atr.get(ctx.intent.symbol)
-    entry = ctx.entry_price
+    entry = _near_entry(ctx)
     if atr is None or entry is None:
         return _fail("R18", "policy", "no ATR available to check stop distance")
     minimum = atr * ctx.limits.config.min_stop_atr_mult
@@ -434,7 +542,7 @@ def _stop_distance(ctx: CheckContext, stop: Decimal) -> CheckResult:
 def check_r19_risk_per_trade(ctx: CheckContext) -> CheckResult:
     if ctx.kind != "opening":
         return _skip("R19", "policy", "not applied to risk-reducing orders")
-    stop, entry, notional = ctx.intent.attached_stop_loss, ctx.entry_price, ctx.notional
+    stop, entry, notional = ctx.intent.attached_stop_loss, _far_entry(ctx), ctx.notional
     allowed = ctx.snap.equity * ctx.limits.config.max_risk_per_trade_pct / _HUNDRED
     if stop is None or entry is None or notional is None:
         # Tanpa stop, rugi per trade tidak terbatas: tolak (invarian 8.4 nomor 6).
@@ -443,7 +551,6 @@ def check_r19_risk_per_trade(ctx: CheckContext) -> CheckResult:
     return _bounded("R19", "policy", loss, allowed, "loss at stop incl. fees")
 
 
-# Urutan PRD 8.2; nama dipakai untuk mencatat exception sebagai kegagalan pemeriksaan itu.
 CHECKS: tuple[tuple[str, Check], ...] = (
     ("SANITY", check_sanity),
     ("R1", check_r1_kill_switch),

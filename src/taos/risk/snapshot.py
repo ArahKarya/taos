@@ -17,6 +17,7 @@ from taos.venues.base import VenueCapabilities
 
 KillMode = Literal["kill", "panic"]
 VenueKind = Literal["paper", "ccxt"]
+VenueMarket = Literal["spot", "perp"]
 
 
 def _frozen[K, V](mapping: Mapping[K, V]) -> Mapping[K, V]:
@@ -64,6 +65,8 @@ class RiskSnapshot:
     positions: tuple[Position, ...] = ()
     active_orders: tuple[ActiveOrder, ...] = ()
     reconciliation_ok: Mapping[str, bool] = field(default_factory=dict[str, bool])
+    # Venue tanpa entri dianggap spot (pilihan paling ketat: tidak boleh short).
+    venue_markets: Mapping[str, VenueMarket] = field(default_factory=dict[str, VenueMarket])
     orders_last_minute: int = 0
     orders_today: int = 0
     llm_cost_today: Decimal = Decimal(0)
@@ -75,7 +78,7 @@ class RiskSnapshot:
     def __post_init__(self) -> None:
         for name in (
             "venue_kinds", "capabilities", "market_rules", "quotes", "books", "atr", "balances",
-            "reconciliation_ok",
+            "reconciliation_ok", "venue_markets",
         ):  # fmt: skip
             object.__setattr__(self, name, _frozen(getattr(self, name)))
 
