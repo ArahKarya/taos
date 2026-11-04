@@ -20,6 +20,12 @@ ReconcileStatus = Literal["ok", "dust_only", "mismatch", "error"]
 
 
 def reconcile(oms: Oms) -> ReconcileStatus:
+    # Lock profil: guardian dan submit tidak boleh berjalan di tengah rekonsiliasi.
+    with oms.lock:
+        return _reconcile(oms)
+
+
+def _reconcile(oms: Oms) -> ReconcileStatus:
     venue = oms.venue
     try:
         _resolve_submitting(oms)
@@ -37,17 +43,7 @@ def reconcile(oms: Oms) -> ReconcileStatus:
 
 
 def _resolve_submitting(oms: Oms) -> None:
-    for record in oms.journal.orders_with_status("SUBMITTING"):
-        if record.venue != oms.venue.name:
-            continue
-        found = oms.venue.get_order(record.client_order_id)
-        with oms.journal.transaction() as conn:
-            if found is None:
-                oms.journal.transition(
-                    conn, record.id, "EXPIRED", {"reconcile": "not found at venue; not resent"}
-                )
-            else:
-                oms.journal.transition(conn, record.id, "SUBMITTED", {"reconcile": "adopted"})
+    oms.resolve_uncertain(oms.venue.name)
 
 
 def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
@@ -57,7 +53,10 @@ def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     for symbol in oms.builder.symbols():
         rules = oms.venue.market_rules(symbol)
         position = oms.journal.position(oms.venue.name, symbol)
-        recorded = position.qty if position else Decimal(0)
+        # Dust yang dicatat OMS sendiri memang tertinggal di venue.
+        recorded = (position.qty if position else Decimal(0)) + oms.journal.dust_qty(
+            oms.venue.name, symbol
+        )
         balance = balances.get(rules.base)
         held = balance.total if balance else Decimal(0)
         delta = held - recorded
@@ -70,6 +69,8 @@ def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
 
 def _is_dust(delta: Decimal, rules: MarketRules, oms: Oms, symbol: str) -> bool:
     quote = oms.builder.market_quote(symbol)
-    price = quote.mid if quote else Decimal(0)
+    if quote is None:
+        return False  # tanpa harga, selisih tidak bisa dinilai kecil: anggap mismatch
+    price = quote.mid
     tradable = floor_to_step(delta, rules.lot_size)
     return tradable < rules.min_qty or delta * price < rules.min_notional

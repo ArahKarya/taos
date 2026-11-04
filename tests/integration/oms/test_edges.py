@@ -21,21 +21,32 @@ def stack(tmp_path: Path) -> Any:
     built.conn.close()
 
 
-def test_watchdog_closes_position_without_active_stop(stack: Stack) -> None:
+def test_stop_cancelled_at_venue_is_replaced(stack: Stack) -> None:
     stack.buy("0.1")
     stop_id = stack.journal.stop_order_id("paper", SYMBOL)
-    assert stop_id is not None
-    stop = stack.journal.order(stop_id)
+    stop = stack.journal.order(stop_id) if stop_id else None
     assert stop is not None
     stack.venue.cancel(stop.client_order_id)  # stop hilang di venue (mis. dibatalkan manual)
+
     stack.oms.sync()
 
-    stack.tick(5)
-    position = stack.journal.position("paper", SYMBOL)
-    assert position is not None
-    assert position.qty > 0  # masih dalam batas waktu
+    new_id = stack.journal.stop_order_id("paper", SYMBOL)
+    replacement = stack.journal.order(new_id) if new_id else None
+    assert replacement is not None
+    assert replacement.id != stop.id
+    assert replacement.status == "SUBMITTED"
 
-    stack.tick(10)
+
+def test_lost_stop_that_cannot_be_replaced_leads_to_close(stack: Stack) -> None:
+    stack.buy("0.1")
+    stop_id = stack.journal.stop_order_id("paper", SYMBOL)
+    stop = stack.journal.order(stop_id) if stop_id else None
+    assert stop is not None
+    stack.venue.stop_failures = 999
+    stack.venue.cancel(stop.client_order_id)
+
+    stack.tick(1)  # stop hilang terdeteksi, 3 kali gagal dipasang -> guardian + tutup market
+
     position = stack.journal.position("paper", SYMBOL)
     assert position is not None
     assert position.qty == 0

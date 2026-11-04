@@ -11,6 +11,7 @@ from hypothesis import strategies as st
 from taos.oms.reconcile import reconcile
 from taos.oms.state_machine import ACTIVE
 from taos.venues.base import VenueError
+from taos.venues.paper import PaperVenue
 from tests.integration.oms.stack import SYMBOL, Stack, make_stack
 
 D = Decimal
@@ -90,9 +91,9 @@ def test_guardian_closes_even_when_agent_feed_is_frozen(tmp_path: Path) -> None:
         stack.conn.close()
 
 
-def test_stop_failure_and_failed_close_activates_kill_switch(tmp_path: Path) -> None:
-    # Stop gagal dan venue tak bisa ditanya: status stop tidak pasti, penutupan darurat ditolak
-    # (kapasitas pengurang habis oleh stop yang belum pasti). PRD 8.3 butir 6 -> kill switch.
+def test_uncertain_stops_do_not_block_the_emergency_close(tmp_path: Path) -> None:
+    # Stop gagal dan venue tak bisa ditanya: status stop tidak pasti. Penutupan darurat tetap
+    # jalan: pengurang yang belum pasti tidak memakan kapasitas (spot: venue menolak oversell).
     stack = make_stack(tmp_path)
     try:
         stack.venue.stop_failures = 3
@@ -100,15 +101,33 @@ def test_stop_failure_and_failed_close_activates_kill_switch(tmp_path: Path) -> 
 
         stack.buy("0.1", stop="97.00")
 
+        assert _position_qty(stack) == 0
+    finally:
+        stack.conn.close()
+
+
+def test_failed_emergency_close_activates_kill_switch(tmp_path: Path) -> None:
+    stack = make_stack(tmp_path)
+    try:
+        stack.buy("0.1", stop="97.00")
+        stack.venue.stop_failures = 999
+        stack.book.depth = D("0.00001")  # pasar tidak sanggup menyerap penutupan
+        stop_id = stack.journal.stop_order_id("paper", SYMBOL)
+        stop = stack.journal.order(stop_id) if stop_id else None
+        assert stop is not None
+        stack.venue.cancel(stop.client_order_id)  # stop hilang -> proteksi ulang gagal
+
+        stack.oms.sync()
+
         position = stack.journal.position("paper", SYMBOL)
         assert position is not None
+        assert position.qty > 0
         assert position.stop_mode == "guardian"  # guardian tetap menjaga
         assert stack.killswitch.state().global_mode == "kill"
         trigger = stack.conn.execute(
             "SELECT trigger FROM kill_switch_events ORDER BY rowid DESC LIMIT 1"
         ).fetchone()[0]
         assert trigger == "stop_failure"
-        assert "failed" in _guardian_events(stack.conn)
     finally:
         stack.conn.close()
 
@@ -176,20 +195,30 @@ def test_s6_order_that_reached_venue_is_adopted_and_protected(tmp_path: Path) ->
 
 # --- invarian 8.4 nomor 8 ------------------------------------------------------------------
 
+TIMEOUT = timedelta(seconds=10)
 actions = st.lists(
     st.one_of(
         st.tuples(st.just("buy"), st.sampled_from(["0.05", "0.1", "0.15"])),
-        st.tuples(st.just("fail_stops"), st.integers(1, 4).map(str)),
+        st.tuples(st.just("fail_stops"), st.sampled_from(["1", "3", "999", "0"])),
         st.tuples(st.just("price"), st.sampled_from(["99", "98", "97.5", "96.9", "101"])),
         st.tuples(st.just("wait"), st.sampled_from(["1", "5", "12"])),
         st.tuples(st.just("lookup_down"), st.sampled_from(["on", "off"])),
+        st.tuples(st.just("cancel_stop_at_venue"), st.just("")),
+        st.tuples(st.just("reduce"), st.sampled_from(["0.02", "0.04"])),
+        st.tuples(st.just("guardian_feed"), st.sampled_from(["freeze", "live"])),
+        # Bobot ekstra untuk keadaan berbahaya: stop hilang, stop gagal, lalu waktu lama berlalu.
+        st.tuples(st.just("cancel_stop_at_venue"), st.just("")),
+        st.tuples(st.just("fail_stops"), st.just("999")),
+        st.tuples(st.just("wait"), st.just("12")),
+        st.tuples(st.just("wait"), st.just("12")),
     ),
-    max_size=25,
-)
+    max_size=30,
+    # Selalu mulai dengan posisi terbuka: tanpa posisi, invarian ini tidak teruji sama sekali.
+).map(lambda rest: [("buy", "0.1"), *rest])
 
 
 @settings(
-    max_examples=40, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
+    max_examples=200, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture]
 )
 @given(actions, st.booleans())
 def test_invariant_8_no_position_without_stop_beyond_timeout(
@@ -199,40 +228,69 @@ def test_invariant_8_no_position_without_stop_beyond_timeout(
 
     with tempfile.TemporaryDirectory() as directory:
         stack = make_stack(Path(directory), native_stop=native)
+        state = {"frozen": False, "last_protected": stack.clock()}
         try:
             for action, value in sequence:
-                _apply(stack, action, value)
-                stack.tick(0)
-                _assert_protected(stack)
+                _apply(stack, action, value, state)
+                _second(stack, state)
         finally:
             stack.conn.close()
     del tmp_path_factory
 
 
-def _apply(stack: Stack, action: str, value: str) -> None:
+def _second(stack: Stack, state: dict[str, object]) -> None:
+    """Satu detik berlalu (guardian di runtime memeriksa tiap detik), lalu periksa invarian."""
+    stack.clock.advance(1)
+    stack.book.frozen_at = None
+    stack.refresh(refresh_guardian=not state["frozen"])
+    stack.venue.process_market()
+    stack.oms.sync()
+    stack.guardian.tick()
+    if _protected(stack):
+        state["last_protected"] = stack.clock()
+    unprotected_for = stack.clock() - state["last_protected"]  # type: ignore[operator]
+    # Batas: timeout + satu siklus pemeriksaan guardian.
+    assert unprotected_for <= TIMEOUT + timedelta(seconds=1), "position unprotected too long"
+
+
+def _apply(stack: Stack, action: str, value: str, state: dict[str, object]) -> None:
     if action == "buy":
         stack.buy(value, stop="97.00" if stack.book.bid > D("97.6") else "95.00")
     elif action == "fail_stops":
         stack.venue.stop_failures = int(value)
     elif action == "price":
         bid = D(value)
-        stack.set_price(str(bid), str(bid + D("0.02")))
+        stack.book.bid, stack.book.ask = bid, bid + D("0.02")
     elif action == "wait":
-        stack.tick(float(value))
-    else:
+        for _ in range(int(value) - 1):
+            _second(stack, state)
+    elif action == "lookup_down":
         stack.venue.lookup_fails = value == "on"
+    elif action == "cancel_stop_at_venue":
+        stop_id = stack.journal.stop_order_id("paper", SYMBOL)
+        stop = stack.journal.order(stop_id) if stop_id else None
+        if stop is not None:
+            stack.venue.cancel(stop.client_order_id)
+    elif action == "reduce":
+        stack.oms.reduce_position("paper", SYMBOL, D(value), origin="operator", reason="test")
+    else:
+        state["frozen"] = value == "freeze"
 
 
-def _assert_protected(stack: Stack) -> None:
+def _protected(stack: Stack) -> bool:
+    """Bukti posisi terlindungi: tidak ada posisi, stop native aktif seukuran posisi di VENUE,
+    atau mode guardian dengan feed guardian yang segar."""
     position = stack.journal.position("paper", SYMBOL)
     if position is None or position.qty <= 0:
-        return
-    if position.stop_mode == "guardian" and position.stop_price is not None:
-        return
+        return True
+    if position.stop_mode == "guardian":
+        return position.stop_price is not None and not stack.guardian_feed.is_stale(SYMBOL, TIMEOUT)
     stop_id = stack.journal.stop_order_id("paper", SYMBOL)
     stop = stack.journal.order(stop_id) if stop_id else None
-    if stop is not None and stop.status in ACTIVE:
-        return
-    opened = stack.journal.position_opened_at("paper", SYMBOL)
-    assert opened is not None
-    assert stack.clock() - opened <= timedelta(seconds=10), "position unprotected beyond timeout"
+    if stop is None:
+        return False
+    # Baca state venue paper langsung (lapisan "flaky" hanya mensimulasikan API yang gagal).
+    at_venue = PaperVenue.get_order(stack.venue, stop.client_order_id)
+    if at_venue is None or at_venue.status not in ACTIVE:
+        return False
+    return at_venue.qty - at_venue.filled_qty >= position.qty - D("0.00001")

@@ -134,6 +134,12 @@ class SnapshotBuilder:
     def _active_orders(self) -> list[ActiveOrder]:
         orders: list[ActiveOrder] = []
         for record in self._journal.active_orders(self._venue.name):
+            if record.reduce_only and record.status == "SUBMITTING":
+                # Pengurang yang belum pasti sampai di venue tidak memakan kapasitas penutupan:
+                # di spot, venue sendiri menolak jual melebihi saldo, dan stop yang benar-benar
+                # ada mengunci saldo base. Tanpa ini, stop yang gagal tak pasti bisa memblokir
+                # penutupan darurat selamanya (ditemukan property test invarian 8).
+                continue
             price = record.price_ref or record.limit_price or record.trigger_price
             if price is None:
                 # Melewatkan order ini akan mengecilkan exposure; lebih baik gagal (fail-closed).

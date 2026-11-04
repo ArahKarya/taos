@@ -13,7 +13,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from taos.domain.rounding import round_price
+from taos.domain.rounding import floor_to_step, round_price
 from taos.domain.types import (
     Fill,
     OrderIntent,
@@ -27,7 +27,7 @@ from taos.oms.ids import client_order_id
 from taos.oms.journal import OmsJournal, OrderRecord
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.snapshot_builder import SnapshotBuilder
-from taos.oms.state_machine import ACTIVE, IllegalTransitionError, path_to
+from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
 from taos.risk.breakers import PolicyRejectionBreaker, VenueErrorBreaker
 from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
@@ -84,6 +84,10 @@ class Oms:
         self._cooldown_until: datetime | None = None
         self._policy_breaker = PolicyRejectionBreaker()
         self._venue_breaker = VenueErrorBreaker()
+        self._protecting = False
+        # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
+        # terlalu lama dianggap tidak ada oleh stop guardian).
+        self._verified_at: dict[str, datetime] = {}
 
     @property
     def lock(self) -> threading.RLock:
@@ -185,8 +189,14 @@ class Oms:
             self.journal.transition(conn, order_id, target, {"error": str(exc), "lookup": reason})
         return target
 
+    def verified_at(self, client_order_id: str) -> datetime | None:
+        """Waktu terakhir order ini terkonfirmasi aktif di venue."""
+        return self._verified_at.get(client_order_id)
+
     def _apply_ack(self, order_id: str, ack: VenueAck) -> OrderStatus:
         target: OrderStatus = "SUBMITTED" if ack.accepted else "VENUE_REJECTED"
+        if ack.accepted:
+            self._verified_at[ack.client_order_id] = self._clock()
         with self.journal.transaction() as conn:
             if ack.venue_order_id:
                 self.journal.set_venue_order_id(conn, order_id, ack.venue_order_id)
@@ -219,8 +229,13 @@ class Oms:
         with self._lock:
             record = self.journal.order_by_client_id(cid)
             ack = self.venue.cancel(cid)
-            if record is not None and ack.accepted and record.status in ACTIVE:
+            if record is None or record.status not in ACTIVE:
+                return ack
+            if ack.accepted:
                 self._move(record, "CANCELLED", {"by": "oms.cancel"})
+            elif ack.status in TERMINAL:
+                # Venue sudah menutup order ini (terisi/dibatalkan di luar OMS): samakan status.
+                self._move(record, ack.status, {"by": "oms.cancel", "venue": ack.reason})
             return ack
 
     def cancel_reducing(self, venue: str, symbol: str) -> None:
@@ -233,6 +248,7 @@ class Oms:
         self, venue: str, symbol: str, *, origin: Origin, reason: str
     ) -> SubmitResult | None:
         with self._lock:
+            self.sync()  # status order dan saldo terkini sebelum menghitung qty
             position = self.journal.position(venue, symbol)
             if position is None or position.qty <= 0:
                 return None
@@ -254,6 +270,40 @@ class Oms:
                 rationale=reason,
             )
             return self.submit(intent, role="close")
+
+    def reduce_position(
+        self, venue: str, symbol: str, qty: Decimal, *, origin: Origin, reason: str
+    ) -> SubmitResult | None:
+        """Kurangi sebagian posisi: batalkan stop, jual, lalu stop dipasang ulang untuk sisanya."""
+        with self._lock:
+            self.sync()
+            position = self.journal.position(venue, symbol)
+            if position is None or position.qty <= 0:
+                return None
+            self.cancel_reducing(venue, symbol)
+            rules = self.venue.market_rules(symbol)
+            free = self.venue.balances().get(rules.base)
+            amount = floor_to_step(
+                min(qty, closable_qty(position, free.free if free else _ZERO, rules)),
+                rules.lot_size,
+            )
+            if amount <= 0:
+                self.protect(venue, symbol)
+                return None
+            intent = OrderIntent(
+                venue=venue,
+                symbol=symbol,
+                side="sell",
+                type="market",
+                qty=amount,
+                reduce_only=True,
+                origin=origin,
+                strategy_id=position.strategy_id or "",
+                rationale=reason,
+            )
+            result = self.submit(intent, role="close")
+            self.protect(venue, symbol)  # sisa posisi mendapat stop dengan ukuran baru
+            return result
 
     # --- sinkronisasi fill -----------------------------------------------------------------
 
@@ -281,6 +331,31 @@ class Oms:
             self._refresh_statuses()
             for symbol in sorted(entries):
                 self.protect(self.venue.name, symbol)
+            self._ensure_protection()
+
+    def _ensure_protection(self) -> None:
+        """Pasang ulang stop yang hilang atau tidak sesuai ukuran posisi (review silang B15).
+
+        Menangani stop yang dibatalkan/kedaluwarsa di venue dan posisi yang mengecil karena
+        penutupan parsial. Posisi yang sudah diserahkan ke stop guardian dibiarkan.
+        """
+        if self._protecting:
+            return
+        for position in self.journal.positions():
+            if position.venue != self.venue.name or position.qty <= 0:
+                continue
+            if position.stop_mode == "guardian":
+                continue
+            if position.stop_mode is None or not self._stop_matches(position):
+                self.protect(position.venue, position.symbol)
+
+    def _stop_matches(self, position: Position) -> bool:
+        stop_id = self.journal.stop_order_id(position.venue, position.symbol)
+        record = self.journal.order(stop_id) if stop_id else None
+        if record is None or record.status not in ACTIVE:
+            return False
+        rules = self.venue.market_rules(position.symbol)
+        return record.remaining == floor_to_step(position.qty, rules.lot_size)
 
     def _apply_fill(self, record: OrderRecord, fill: Fill) -> bool:
         rules = self.venue.market_rules(record.symbol)
@@ -313,6 +388,8 @@ class Oms:
             except VenueError as exc:
                 _log.warning("order status for %s unavailable: %s", record.client_order_id, exc)
                 continue
+            if venue_order is not None and venue_order.status in ACTIVE:
+                self._verified_at[record.client_order_id] = self._clock()
             if venue_order is None or venue_order.status == record.status:
                 continue
             self._move(record, venue_order.status, {"source": "venue"})
@@ -332,22 +409,56 @@ class Oms:
     def protect(self, venue: str, symbol: str) -> None:
         """Pastikan posisi punya stop aktif untuk seluruh qty (FR-OMS-05)."""
         with self._lock:
-            position = self.journal.position(venue, symbol)
-            if position is None or position.qty <= 0:
+            if self._protecting:
                 return
-            if position.stop_price is None:
-                self._emergency_close(position, "position has no stop price")
-                return
-            if not self.venue.capabilities().native_stop:
+            self._protecting = True
+            try:
+                self._protect(venue, symbol)
+            finally:
+                self._protecting = False
+        # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
+        # terlalu lama dianggap tidak ada oleh stop guardian).
+        self._verified_at: dict[str, datetime] = {}
+
+    def _protect(self, venue: str, symbol: str) -> None:
+        position = self.journal.position(venue, symbol)
+        if position is None or position.qty <= 0:
+            return
+        if position.stop_price is None:
+            self._emergency_close(position, "position has no stop price")
+            return
+        if not self.venue.capabilities().native_stop:
+            if position.stop_mode != "guardian":
                 self._register_guardian(position)
+            return
+        # Stop yang statusnya belum pasti diselesaikan dulu agar tidak ada stop ganda.
+        self.resolve_uncertain(venue, symbol)
+        self.cancel_reducing(venue, symbol)
+        for attempt in range(1, STOP_RETRIES + 1):
+            if self._place_native_stop(position):
                 return
-            self.cancel_reducing(venue, symbol)
-            for attempt in range(1, STOP_RETRIES + 1):
-                if self._place_native_stop(position):
-                    return
-                _log.warning("protective stop for %s failed (attempt %d)", symbol, attempt)
-            self._register_guardian(position)
-            self._emergency_close(position, "protective stop could not be placed")
+            _log.warning("protective stop for %s failed (attempt %d)", symbol, attempt)
+        self._register_guardian(position)
+        self._emergency_close(position, "protective stop could not be placed")
+
+    def resolve_uncertain(self, venue: str, symbol: str | None = None) -> None:
+        """Order SUBMITTING ditanyakan ke venue: ada -> diadopsi, tidak ada -> EXPIRED.
+
+        Tidak pernah dikirim ulang (FR-OMS-02). Jika venue tak bisa ditanya, dibiarkan.
+        """
+        with self._lock:
+            for record in self.journal.orders_with_status("SUBMITTING"):
+                if record.venue != venue or (symbol is not None and record.symbol != symbol):
+                    continue
+                try:
+                    found = self.venue.get_order(record.client_order_id)
+                except VenueError as exc:
+                    _log.warning("cannot resolve %s: %s", record.client_order_id, exc)
+                    continue
+                target: OrderStatus = "SUBMITTED" if found is not None else "EXPIRED"
+                note = "adopted" if found is not None else "not found at venue; not resent"
+                with self.journal.transaction() as conn:
+                    self.journal.transition(conn, record.id, target, {"resolve": note})
 
     def _place_native_stop(self, position: Position) -> bool:
         assert position.stop_price is not None  # noqa: S101
@@ -401,11 +512,13 @@ class Oms:
     # --- akses baca ------------------------------------------------------------------------
 
     def snapshot(self) -> RiskSnapshot:
-        return self.builder.build(cooldown_until=self._cooldown_until)
+        with self._lock:
+            return self.builder.build(cooldown_until=self._cooldown_until)
 
     def record_pnl(self) -> None:
-        valuation = self.builder.valuation()
-        self.journal.record_pnl(self.profile, valuation.equity, valuation.realized)
+        with self._lock:
+            valuation = self.builder.valuation()
+            self.journal.record_pnl(self.profile, valuation.equity, valuation.realized)
 
 
 # --- fungsi bantu --------------------------------------------------------------------------

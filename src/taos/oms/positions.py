@@ -5,6 +5,7 @@ quote yang benar-benar dibayar. Jual: rugi/laba terealisasi = (harga - rata-rata
 Sisa di bawah `min_notional` atau lot menjadi dust (dicatat terpisah, tidak dianggap posisi).
 """
 
+import logging
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
@@ -12,6 +13,7 @@ from taos.domain.rounding import floor_to_step
 from taos.domain.types import Fill, MarketRules, Position
 
 _ZERO = Decimal(0)
+_log = logging.getLogger("taos.oms")
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,9 @@ def apply_fill(
 def _buy(position: Position, fill: Fill, rules: MarketRules) -> PositionUpdate:
     fee_in_base = fill.fee if fill.fee_asset == rules.base else _ZERO
     net = fill.qty - fee_in_base
-    cost = fill.qty * fill.price
+    # Fee dalam quote ikut menjadi biaya masuk; fee aset lain (mis. BNB) tidak bisa dinilai di sini.
+    fee_in_quote = fill.fee if fill.fee_asset == rules.quote else _ZERO
+    cost = fill.qty * fill.price + fee_in_quote
     new_qty = position.qty + net
     average = (position.qty * position.avg_entry + cost) / new_qty if new_qty > 0 else _ZERO
     updated = replace(position, qty=new_qty, avg_entry=average)
@@ -42,9 +46,21 @@ def _buy(position: Position, fill: Fill, rules: MarketRules) -> PositionUpdate:
 
 
 def _sell(position: Position, fill: Fill, rules: MarketRules) -> PositionUpdate:
-    fee_in_quote = fill.fee if fill.fee_asset == rules.quote else fill.fee * fill.price
-    realized = (fill.price - position.avg_entry) * fill.qty - fee_in_quote
-    remaining = position.qty - fill.qty
+    if fill.fee_asset == rules.quote:
+        fee_in_quote = fill.fee
+    elif fill.fee_asset == rules.base:
+        fee_in_quote = fill.fee * fill.price
+    else:
+        _log.warning(
+            "fee in %s cannot be valued for %s; PnL excludes it", fill.fee_asset, fill.symbol
+        )
+        fee_in_quote = _ZERO
+    sold = min(fill.qty, max(position.qty, _ZERO))
+    if fill.qty > sold:
+        # Jual melebihi posisi tercatat: jangan membuat posisi spot negatif; rekonsiliasi menandai.
+        _log.error("sell fill %s exceeds recorded position %s", fill.qty, position.qty)
+    realized = (fill.price - position.avg_entry) * sold - fee_in_quote
+    remaining = position.qty - sold
     dust = _ZERO
     if remaining > 0 and _is_dust(remaining, fill.price, rules):
         dust, remaining = remaining, _ZERO

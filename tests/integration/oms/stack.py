@@ -141,14 +141,19 @@ class Stack:
         return self.oms.submit(intent)
 
 
-def make_stack(tmp_path: Path, *, native_stop: bool = True, **risk: Any) -> Stack:
-    clock = Clock()
+def make_stack(
+    tmp_path: Path, *, native_stop: bool = True, reuse: Stack | None = None, **risk: Any
+) -> Stack:
+    """Rakit stack baru. `reuse`: simulasi restart di atas DB yang sama (proses lama 'mati')."""
+    if reuse is not None:
+        reuse.conn.close()
+    clock = reuse.clock if reuse is not None else Clock()
     config = TaosConfig.model_validate(
         {"equity_allocation": "1000", "risk": {"allowlist": {"paper": [SYMBOL]}, **risk}}
     )
     # Guardian berjalan di thread lain; akses diserialkan oleh lock profil OMS.
     conn = db.open_database(tmp_path / "trades.db", "trades", check_same_thread=False)
-    book = Book(clock)
+    book = reuse.book if reuse is not None else Book(clock)
     venue = FlakyVenue(
         "paper", book, conn, capabilities=VenueCapabilities(native_stop=native_stop), clock=clock
     )
@@ -182,5 +187,6 @@ def make_stack(tmp_path: Path, *, native_stop: bool = True, **risk: Any) -> Stac
         conn, clock, book, market, guardian_feed, venue, journal, killswitch, oms, guardian, config
     )
     stack.refresh()
-    assert reconcile(oms) == "ok"
+    if reuse is None:
+        assert reconcile(oms) == "ok"
     return stack

@@ -290,6 +290,12 @@ class OmsJournal:
             # Dust diakumulasi terpisah dan tidak pernah dianggap bagian dari posisi.
             self._add_dust(conn, position, dust_qty)
 
+    def dust_qty(self, venue: str, symbol: str) -> Decimal:
+        row = self.connection.execute(
+            "SELECT dust_qty FROM positions WHERE venue = ? AND symbol = ?", (venue, symbol)
+        ).fetchone()
+        return from_db(row[0]) if row else _ZERO
+
     def stop_order_id(self, venue: str, symbol: str) -> str | None:
         row = self.connection.execute(
             "SELECT stop_order_id FROM positions WHERE venue = ? AND symbol = ?", (venue, symbol)
