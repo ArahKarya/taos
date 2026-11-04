@@ -53,6 +53,10 @@ class ProfilePaths:
         return self.root / "state.db"
 
     @property
+    def market_db(self) -> Path:
+        return self.root / "market.duckdb"
+
+    @property
     def logs(self) -> Path:
         return self.root / "logs"
 

@@ -176,6 +176,23 @@ class HeartbeatConfig(BaseModel):
     )
 
 
+class MarketDataConfig(BaseModel):
+    model_config = _FROZEN
+
+    source: Literal["binance_public"] = Field(
+        default="binance_public", description="sumber data pasar (REST publik, tanpa kunci)"
+    )
+    base_url: str | None = Field(
+        default=None, pattern=r"^https://\S+$", description="ganti base URL (testnet/mirror)"
+    )
+    poll_interval_s: int = Field(
+        default=2, gt=0, le=60, strict=True, description="jeda polling harga (detik)"
+    )
+    stale_alert_after_s: int = Field(
+        default=120, gt=0, strict=True, description="peringatan jika harga basi selama ini (detik)"
+    )
+
+
 class AgentConfig(BaseModel):
     model_config = _FROZEN
 
@@ -202,6 +219,9 @@ class TaosConfig(BaseModel):
     )
     llm: LlmConfig = Field(default_factory=LlmConfig, description="model dan budget LLM")
     agent: AgentConfig = Field(default_factory=AgentConfig, description="perilaku agent loop")
+    marketdata: MarketDataConfig = Field(
+        default_factory=MarketDataConfig, description="sumber data pasar"
+    )
     venues: dict[str, VenueConfig] = Field(
         default_factory=_default_venues, description="venue per nama"
     )
