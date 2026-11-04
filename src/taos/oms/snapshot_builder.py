@@ -1,0 +1,157 @@
+"""Membangun `RiskSnapshot` dari journal, venue, dan market view (PRD 8.1).
+
+Hanya kode yang mengisi snapshot; tidak ada nilai yang berasal dari LLM.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from taos.config.schema import TaosConfig
+from taos.domain.types import Balance, MarketRules, OrderBook, Position, PriceQuote
+from taos.oms.journal import OmsJournal
+from taos.oms.market import MarketView
+from taos.risk.killswitch import KillSwitchStore
+from taos.risk.snapshot import ActiveOrder, RiskSnapshot, VenueKind
+from taos.venues.base import Venue
+
+_ZERO = Decimal(0)
+LlmCostSource = Callable[[], tuple[Decimal, bool]]
+
+
+def _no_llm_cost() -> tuple[Decimal, bool]:
+    return _ZERO, False
+
+
+@dataclass(frozen=True)
+class Valuation:
+    equity: Decimal
+    realized: Decimal
+
+
+class SnapshotBuilder:
+    def __init__(  # noqa: PLR0913 - semua sumber snapshot disuntikkan secara eksplisit
+        self,
+        *,
+        config: TaosConfig,
+        venue: Venue,
+        venue_kind: VenueKind,
+        journal: OmsJournal,
+        market: MarketView,
+        killswitch: KillSwitchStore,
+        fee_rate: Decimal,
+        clock: Callable[[], datetime],
+        llm_cost: LlmCostSource = _no_llm_cost,
+    ) -> None:
+        self._config = config
+        self._venue = venue
+        self._kind: VenueKind = venue_kind
+        self._journal = journal
+        self._market = market
+        self._killswitch = killswitch
+        self._fee_rate = fee_rate
+        self._clock = clock
+        self._llm_cost = llm_cost
+
+    def market_quote(self, symbol: str) -> PriceQuote | None:
+        return self._market.quote(symbol)
+
+    def symbols(self) -> tuple[str, ...]:
+        return self._config.risk.allowlist.get(self._venue.name, ())
+
+    def valuation(self) -> Valuation:
+        """Ekuitas = saldo quote + aset base dinilai di mid (atau harga masuk tanpa quote)."""
+        quote_asset = self._config.base_currency
+        positions = {p.symbol: p for p in self._journal.positions()}
+        equity = _ZERO
+        for asset, balance in self._venue.balances().items():
+            equity += self._value(asset, balance, quote_asset, positions)
+        realized = sum((p.realized_pnl for p in positions.values()), _ZERO)
+        return Valuation(equity=equity, realized=realized)
+
+    def build(self, *, cooldown_until: datetime | None) -> RiskSnapshot:
+        now = self._clock()
+        name = self._venue.name
+        valuation = self.valuation()
+        day_start, peak = self._journal.day_start_and_peak(now)
+        llm_cost, unpriced = self._llm_cost()
+        return RiskSnapshot(
+            now=now,
+            mode=self._config.mode,
+            equity=valuation.equity,
+            day_start_equity=day_start or valuation.equity,
+            peak_equity=max(peak or valuation.equity, valuation.equity),
+            venue_kinds={name: self._kind},
+            capabilities={name: self._venue.capabilities()},
+            market_rules=self._rules(),
+            quotes=self._quotes(),
+            books=self._books(),
+            atr={s: v for s in self.symbols() if (v := self._market.atr(s)) is not None},
+            balances=dict(self._venue.balances()),
+            positions=tuple(self._journal.positions()),
+            active_orders=tuple(self._active_orders()),
+            reconciliation_ok={name: self._journal.reconciliation_ok(name)},
+            orders_last_minute=self._journal.count_opening_orders_since(now - timedelta(minutes=1)),
+            orders_today=self._journal.count_opening_orders_since(now - timedelta(days=1)),
+            llm_cost_today=llm_cost,
+            llm_unpriced_today=unpriced,
+            fee_rate=self._fee_rate,
+            kill=self._killswitch.state(),
+            cooldown_until=cooldown_until,
+            venue_markets={name: self._config.venues[name].market}
+            if name in self._config.venues
+            else {},
+        )
+
+    def _value(
+        self, asset: str, balance: Balance, quote_asset: str, positions: dict[str, Position]
+    ) -> Decimal:
+        if asset == quote_asset:
+            return balance.total
+        symbol = f"{asset}/{quote_asset}"
+        quote = self._market.quote(symbol)
+        if quote is not None:
+            return balance.total * quote.mid
+        position = positions.get(symbol)
+        return balance.total * (position.avg_entry if position else _ZERO)
+
+    def _rules(self) -> dict[str, MarketRules]:
+        rules: dict[str, MarketRules] = {}
+        for symbol in self.symbols():
+            try:
+                rules[symbol] = self._venue.market_rules(symbol)
+            except (KeyError, LookupError):
+                continue  # tanpa aturan pasar R6 akan menolak (fail-closed)
+        return rules
+
+    def _quotes(self) -> dict[str, PriceQuote]:
+        return {s: q for s in self.symbols() if (q := self._market.quote(s)) is not None}
+
+    def _books(self) -> dict[str, OrderBook]:
+        return {s: b for s in self.symbols() if (b := self._market.book(s)) is not None}
+
+    def _active_orders(self) -> list[ActiveOrder]:
+        orders: list[ActiveOrder] = []
+        for record in self._journal.active_orders(self._venue.name):
+            if record.reduce_only and record.status == "SUBMITTING":
+                # Pengurang yang belum pasti sampai di venue tidak memakan kapasitas penutupan:
+                # di spot, venue sendiri menolak jual melebihi saldo, dan stop yang benar-benar
+                # ada mengunci saldo base. Tanpa ini, stop yang gagal tak pasti bisa memblokir
+                # penutupan darurat selamanya (ditemukan property test invarian 8).
+                continue
+            price = record.price_ref or record.limit_price or record.trigger_price
+            if price is None:
+                # Melewatkan order ini akan mengecilkan exposure; lebih baik gagal (fail-closed).
+                raise RuntimeError(f"active order {record.client_order_id} has no reference price")
+            orders.append(
+                ActiveOrder(
+                    venue=record.venue,
+                    symbol=record.symbol,
+                    side=record.side,
+                    remaining_qty=record.remaining,
+                    price=price,
+                    reduce_only=record.reduce_only,
+                )
+            )
+        return orders

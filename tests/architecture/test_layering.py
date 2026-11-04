@@ -19,6 +19,11 @@ RULES = (
     ("taos.risk", "taos.skills"),
     ("taos.core", "taos.llm.transports"),
     ("taos.tools", "taos.llm.transports"),
+    # Satu jalur ke pasar (CLAUDE.md aturan 2): hanya oms/ yang berbicara dengan venue.
+    ("taos.tools", "taos.venues"),
+    ("taos.core", "taos.venues"),
+    ("taos.skills", "taos.venues"),
+    ("taos.risk", "taos.oms"),
 )
 
 

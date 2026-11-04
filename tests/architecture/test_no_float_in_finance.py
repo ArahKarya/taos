@@ -23,6 +23,13 @@ FINANCE_MODULES = (
     "src/taos/risk/engine.py",
     "src/taos/risk/killswitch.py",
     "src/taos/risk/breakers.py",
+    "src/taos/oms/ids.py",
+    "src/taos/oms/journal.py",
+    "src/taos/oms/oms.py",
+    "src/taos/oms/positions.py",
+    "src/taos/oms/reconcile.py",
+    "src/taos/oms/snapshot_builder.py",
+    "src/taos/oms/guardian.py",
 )
 
 
