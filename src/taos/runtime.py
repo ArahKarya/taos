@@ -1,0 +1,252 @@
+"""Perakitan runtime paper dari profil: market data, paper venue, Risk Engine, OMS, guardian.
+
+Dipakai `taos run` dan, saat `taos run` tidak berjalan, jalur darurat `taos panic`. Penanda
+`run.pid` di folder profil menunjukkan proses `taos run` yang aktif (P18: satu pemilik).
+"""
+
+import logging
+import os
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from taos.config.loader import config_hash, load_config
+from taos.config.profile import ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.domain.types import OrderBook, PriceQuote
+from taos.journal import db
+from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.cache import MarketCache
+from taos.marketdata.feed import PriceFeed
+from taos.marketdata.indicators import atr
+from taos.marketdata.source import MarketDataError, MarketDataSource
+from taos.oms.guardian import StopGuardian
+from taos.oms.journal import OmsJournal
+from taos.oms.oms import Oms
+from taos.oms.panic import KillSwitchMonitor
+from taos.oms.reconcile import reconcile
+from taos.oms.snapshot_builder import SnapshotBuilder
+from taos.risk.engine import RiskEngine
+from taos.risk.killswitch import KillSwitchStore
+from taos.risk.snapshot import RiskLimits
+from taos.venues.base import VenueCapabilities
+from taos.venues.paper import PaperVenue
+
+_log = logging.getLogger("taos.runtime")
+PID_FILE = "run.pid"
+ATR_TIMEFRAME = "1h"
+ATR_PERIOD = 14
+PAPER_FEE_BPS = Decimal(10)
+
+
+class RuntimeConfigError(Exception):
+    """Konfigurasi runtime tidak bisa dirakit (mis. tidak ada venue paper)."""
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class LiveMarket:
+    """MarketView untuk risk/OMS: quote dari feed, book on-demand, ATR dari candle tertutup."""
+
+    def __init__(
+        self,
+        source: MarketDataSource,
+        feed: PriceFeed,
+        *,
+        cache: MarketCache | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self._source = source
+        self._feed = feed
+        self._cache = cache
+        self._clock = clock
+        self._atr: dict[str, tuple[datetime, Decimal | None]] = {}
+
+    def quote(self, symbol: str) -> PriceQuote | None:
+        return self._feed.latest(symbol)
+
+    def book(self, symbol: str) -> OrderBook | None:
+        try:
+            return self._source.order_book(symbol)
+        except MarketDataError as exc:
+            _log.warning("order book for %s unavailable: %s", symbol, exc)
+            return None  # R7/R13 menolak tanpa book (fail-closed)
+
+    def atr(self, symbol: str) -> Decimal | None:
+        now = self._clock()
+        cached = self._atr.get(symbol)
+        if cached is not None and now - cached[0] < timedelta(minutes=5):
+            return cached[1]
+        value = self._compute_atr(symbol)
+        self._atr[symbol] = (now, value)
+        return value
+
+    def _compute_atr(self, symbol: str) -> Decimal | None:
+        try:
+            candles = self._source.candles(symbol, ATR_TIMEFRAME, limit=ATR_PERIOD * 3)
+        except MarketDataError as exc:
+            _log.warning("candles for %s unavailable: %s", symbol, exc)
+            return None
+        closed = [c for c in candles if c.closed]
+        if self._cache is not None:
+            self._cache.upsert(closed)
+        series = atr(closed, ATR_PERIOD)
+        return series[-1] if series else None
+
+
+@dataclass
+class PaperRuntime:
+    paths: ProfilePaths
+    config: TaosConfig
+    connection: sqlite3.Connection
+    venue: PaperVenue
+    feed: PriceFeed
+    guardian_feed: PriceFeed
+    market: LiveMarket
+    oms: Oms
+    guardian: StopGuardian
+    monitor: KillSwitchMonitor
+    cache: MarketCache | None
+
+    def start(self) -> None:
+        self.feed.start()
+        self.guardian_feed.start()
+        self.guardian.start()
+        self.monitor.start()
+
+    def stop(self) -> None:
+        for component in (self.monitor, self.guardian, self.guardian_feed, self.feed):
+            component.stop()
+
+    def close(self) -> None:
+        self.stop()
+        if self.cache is not None:
+            self.cache.close()
+        self.connection.close()
+
+
+def paper_venue_name(config: TaosConfig) -> str:
+    names = [name for name, venue in config.venues.items() if venue.type == "paper"]
+    if not names:
+        raise RuntimeConfigError("no paper venue configured in 'venues'")
+    return names[0]
+
+
+def build_paper_runtime(
+    profile: str,
+    *,
+    source: MarketDataSource | None = None,
+    clock: Callable[[], datetime] = _utcnow,
+    with_cache: bool = True,
+    reconcile_on_start: bool = True,
+) -> PaperRuntime:
+    paths = profile_paths(profile)
+    config = load_config(paths.config)
+    name = paper_venue_name(config)
+    venue_config = config.venues[name]
+    market_source = source or BinancePublicSource(
+        base_url=config.marketdata.base_url or "https://data-api.binance.vision", clock=clock
+    )
+    symbols = config.risk.allowlist.get(name, ())
+    connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
+    capabilities = VenueCapabilities(native_stop=_paper_native_stop(venue_config.exchange))
+    venue = PaperVenue(
+        name,
+        market_source,
+        connection,
+        capabilities=capabilities,
+        fee_bps=PAPER_FEE_BPS,
+        clock=clock,
+    )
+    venue.seed_balance(config.base_currency, config.equity_allocation)
+    interval = config.marketdata.poll_interval_s
+    alert = timedelta(seconds=config.marketdata.stale_alert_after_s)
+    feed = PriceFeed(
+        market_source, symbols, poll_interval_s=interval, stale_alert_after=alert, clock=clock
+    )
+    # Feed terpisah untuk stop guardian (FR-MD-05).
+    guardian_feed = PriceFeed(market_source, symbols, poll_interval_s=1, clock=clock)
+    cache = MarketCache.open(paths.market_db) if with_cache else None
+    market = LiveMarket(market_source, feed, cache=cache, clock=clock)
+    journal = OmsJournal(connection, clock=clock)
+    killswitch = KillSwitchStore(connection, clock=clock)
+    builder = SnapshotBuilder(
+        config=config,
+        venue=venue,
+        venue_kind="paper",
+        journal=journal,
+        market=market,
+        killswitch=killswitch,
+        fee_rate=PAPER_FEE_BPS / 10_000,
+        clock=clock,
+    )
+    engine = RiskEngine(RiskLimits.from_config(config), config_hash=config_hash(config))
+    oms = Oms(
+        profile=profile,
+        venue=venue,
+        engine=engine,
+        journal=journal,
+        builder=builder,
+        killswitch=killswitch,
+        clock=clock,
+    )
+    guardian = StopGuardian(
+        oms, guardian_feed, stop_attach_timeout_s=config.risk.stop_attach_timeout_s, clock=clock
+    )
+    runtime = PaperRuntime(
+        paths,
+        config,
+        connection,
+        venue,
+        feed,
+        guardian_feed,
+        market,
+        oms,
+        guardian,
+        KillSwitchMonitor(oms),
+        cache,
+    )
+    if reconcile_on_start:
+        feed.poll_once()
+        guardian_feed.poll_once()
+        reconcile(oms)
+    return runtime
+
+
+def _paper_native_stop(exchange: str | None) -> bool:
+    # Paper meniru venue target: Binance spot punya stop native; venue lain dianggap tidak.
+    return exchange in {None, "paper", "binance"}
+
+
+# --- penanda proses taos run ---------------------------------------------------------------
+
+
+def write_pid(paths: ProfilePaths) -> Path:
+    path = paths.root / PID_FILE
+    path.write_text(str(os.getpid()), encoding="utf-8")
+    return path
+
+
+def clear_pid(paths: ProfilePaths) -> None:
+    (paths.root / PID_FILE).unlink(missing_ok=True)
+
+
+def running_pid(paths: ProfilePaths) -> int | None:
+    """PID `taos run` yang masih hidup untuk profil ini, atau None."""
+    path = paths.root / PID_FILE
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return None
+    except PermissionError:
+        return pid  # proses ada, milik user lain
+    return pid

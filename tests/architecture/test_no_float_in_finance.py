@@ -30,6 +30,9 @@ FINANCE_MODULES = (
     "src/taos/oms/reconcile.py",
     "src/taos/oms/snapshot_builder.py",
     "src/taos/oms/guardian.py",
+    "src/taos/oms/panic.py",
+    "src/taos/operator.py",
+    "src/taos/runtime.py",
 )
 
 
