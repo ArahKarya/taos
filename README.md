@@ -29,7 +29,7 @@ Provider OpenAI-compatible: set `llm.provider: openai_compat` (+ `llm.base_url` 
 | File | Isi |
 |---|---|
 | [`CLAUDE.md`](CLAUDE.md) | Instruksi untuk agent coding: aturan wajib, perintah, peta modul |
-| [`docs/specs/`](docs/specs/) | Spesifikasi per fase untuk sesi coding (`F0B-fondasi.md`, `F1-agent-core.md`) |
+| [`docs/specs/`](docs/specs/) | Spesifikasi per fase untuk sesi coding (`F0B-fondasi.md`, `F1-agent-core.md`, `F2-trading-paper.md`) |
 | [`docs/PRD-TAOS.md`](docs/PRD-TAOS.md) | **PRD v0.3**: requirement lengkap, Risk Engine, fase F0–F8. Acuan utama |
 | [`docs/04-keputusan-brainstorm.md`](docs/04-keputusan-brainstorm.md) | Log keputusan brainstorming (B1–B16) dan topik yang masih terbuka |
 | [`docs/01-spesifikasi-cleanroom.md`](docs/01-spesifikasi-cleanroom.md) | Spesifikasi clean-room: 18 pola arsitektur (P1–P18) dalam bahasa sendiri |
