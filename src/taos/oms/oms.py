@@ -163,6 +163,11 @@ class Oms:
             ack = self.venue.place(request)
         except VenueError as exc:
             return self._send_failed(order_id, cid, exc)
+        except Exception as exc:
+            # Error tak terduga dari venue (mis. data pasar putus): perlakukan sebagai tidak pasti,
+            # jangan biarkan exception lolos ke pemanggil (kill/panic, guardian).
+            _log.exception("venue raised unexpectedly while placing %s", cid)
+            return self._send_failed(order_id, cid, VenueError(type(exc).__name__, transient=True))
         self._venue_breaker.record_success(self.venue.name)
         return self._apply_ack(order_id, ack)
 
@@ -252,6 +257,10 @@ class Oms:
             position = self.journal.position(venue, symbol)
             if position is None or position.qty <= 0:
                 return None
+            if not self.venue.is_tradable(symbol):
+                # Jangan batalkan stop yang masih bekerja jika penutupan tidak bisa dieksekusi.
+                _log.error("cannot close %s now: venue not tradable; keeping its stop", symbol)
+                return None
             self.cancel_reducing(venue, symbol)
             rules = self.venue.market_rules(symbol)
             free = self.venue.balances().get(rules.base)
@@ -269,7 +278,11 @@ class Oms:
                 strategy_id=position.strategy_id or "",
                 rationale=reason,
             )
-            return self.submit(intent, role="close")
+            result = self.submit(intent, role="close")
+            if not result.accepted:
+                # Penutupan gagal setelah stop dibatalkan: pasang stop lagi (review silang B15).
+                self.protect(venue, symbol)
+            return result
 
     def reduce_position(
         self, venue: str, symbol: str, qty: Decimal, *, origin: Origin, reason: str
@@ -416,9 +429,6 @@ class Oms:
                 self._protect(venue, symbol)
             finally:
                 self._protecting = False
-        # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
-        # terlalu lama dianggap tidak ada oleh stop guardian).
-        self._verified_at: dict[str, datetime] = {}
 
     def _protect(self, venue: str, symbol: str) -> None:
         position = self.journal.position(venue, symbol)

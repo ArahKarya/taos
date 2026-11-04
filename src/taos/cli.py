@@ -118,7 +118,7 @@ YesOption = Annotated[bool, typer.Option("--yes", help="Konfirmasi kedua (wajib)
 def _operator_call(action: Callable[[], object]) -> object:
     try:
         return action()
-    except (ProfileError, ConfigError, FileNotFoundError, RuntimeConfigError) as exc:
+    except (ProfileError, ConfigError, FileNotFoundError, RuntimeConfigError, ValueError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
 
@@ -147,6 +147,13 @@ def panic_command(
             f"Panic ON. Executed directly: {outcome.cancelled} orders cancelled, "
             f"{outcome.closed} positions closed."
         )
+        if outcome.remaining_positions:
+            typer.echo(
+                f"WARNING: {outcome.remaining_positions} position(s) still open; their stops were "
+                "kept. Panic stays on and is retried by 'taos run'.",
+                err=True,
+            )
+            raise typer.Exit(1)
 
 
 @app.command("resume")
@@ -158,7 +165,12 @@ def resume_command(
         typer.echo("Refusing: resume re-enables trading. Re-run with --yes.", err=True)
         raise typer.Exit(1)
     _operator_call(lambda: operator.resume(profile, venue))
-    typer.echo(f"Kill switch OFF ({venue or 'global'}).")
+    state = _operator_call(lambda: operator.status(profile))
+    assert isinstance(state, operator.Status)  # noqa: S101
+    remaining = ", ".join(f"{v}={m}" for v, m in state.venue_modes.items())
+    typer.echo(f"Kill switch OFF ({venue or 'global and all venues'}).")
+    if state.global_mode or remaining:
+        typer.echo(f"Still active: {state.global_mode or ''} {remaining}".strip())
 
 
 @app.command("status")

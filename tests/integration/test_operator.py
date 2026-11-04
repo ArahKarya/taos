@@ -10,7 +10,7 @@ from taos import operator
 from taos.cli import app
 from taos.config.profile import ProfilePaths, init_profile
 from taos.domain.types import Candle, MarketRules, OrderBook, OrderIntent, PriceQuote
-from taos.runtime import build_paper_runtime, clear_pid, running_pid, write_pid
+from taos.runtime import build_paper_runtime, profile_lock, running_pid
 
 D = Decimal
 SYMBOL = "BTC/USDT"
@@ -132,21 +132,18 @@ def test_panic_without_running_process_executes_directly() -> None:
 
 def test_panic_is_delegated_to_running_process() -> None:
     paths = _profile()
-    write_pid(paths)
-    try:
+    with profile_lock(paths):  # seolah-olah `taos run` sedang berjalan
         assert running_pid(paths) == os.getpid()
 
         outcome = operator.panic("demo")
 
-        assert outcome.delegated_to_pid == os.getpid()
-    finally:
-        clear_pid(paths)
+    assert outcome.delegated_to_pid == os.getpid()
     assert running_pid(paths) is None
 
 
-def test_stale_pid_file_is_ignored() -> None:
+def test_leftover_lock_file_is_not_a_running_process() -> None:
     paths = _profile()
-    (paths.root / "run.pid").write_text("99999999", encoding="utf-8")
+    (paths.root / "run.lock").write_text("99999999", encoding="utf-8")
 
     assert running_pid(paths) is None
 
@@ -182,11 +179,8 @@ def test_cli_panic_requires_confirmation() -> None:
 
 def test_cli_panic_delegated() -> None:
     paths = _profile()
-    write_pid(paths)
-    try:
+    with profile_lock(paths):
         result = runner.invoke(app, ["panic", "-p", "demo", "--yes"])
-    finally:
-        clear_pid(paths)
 
     assert result.exit_code == 0, result.output
     assert "enforces it within 1s" in result.output
@@ -275,3 +269,66 @@ def test_runtime_requires_a_paper_venue() -> None:
 
     with pytest.raises(RuntimeConfigError, match="paper"):
         build_paper_runtime("demo", source=FakeSource())
+
+
+# --- regresi review silang -----------------------------------------------------------------
+
+
+def test_unknown_venue_is_rejected() -> None:
+    _profile()
+
+    with pytest.raises(ValueError, match="typo"):
+        operator.panic("demo", "typo", source=FakeSource())
+    with pytest.raises(ValueError, match="typo"):
+        operator.kill("demo", "typo")
+    assert operator.status("demo").venue_modes == {}
+
+
+def test_bare_resume_clears_venue_scopes_too() -> None:
+    _profile()
+    operator.kill("demo")
+    operator.kill("demo", "paper")
+
+    operator.resume("demo")
+
+    status = operator.status("demo")
+    assert status.global_mode is None
+    assert status.venue_modes == {}
+
+
+def test_cli_panic_exits_nonzero_when_positions_remain() -> None:
+    _profile()
+    source = FakeSource()
+    _open_position(source)
+    original = FakeSource.order_book
+
+    def thin(self: FakeSource, symbol: str, depth: int = 20) -> OrderBook:
+        book = original(self, symbol, depth)
+        return OrderBook(
+            book.venue,
+            symbol,
+            ((self.bid, D("0.00001")),),
+            ((self.ask, D("0.00001")),),
+            book.source_ts,
+            book.received_ts,
+        )
+
+    FakeSource.order_book = thin  # type: ignore[method-assign]
+    try:
+        outcome = operator.panic("demo", source=FakeSource())
+    finally:
+        FakeSource.order_book = original  # type: ignore[method-assign]
+
+    assert outcome.remaining_positions == 1
+
+
+def test_profile_lock_blocks_second_owner() -> None:
+    from taos.runtime import ProfileBusyError, profile_lock  # noqa: PLC0415
+
+    paths = _profile()
+
+    with profile_lock(paths):
+        assert running_pid(paths) == os.getpid()
+        with pytest.raises(ProfileBusyError), profile_lock(paths):
+            pass
+    assert running_pid(paths) is None

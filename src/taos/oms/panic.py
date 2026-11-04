@@ -32,19 +32,35 @@ def enforce(oms: Oms) -> Enforcement:
         mode = oms.killswitch.state().active_for(oms.venue.name)
         if mode is None:
             return Enforcement(None, 0, 0)
-        cancelled = _cancel(oms, keep_stops=mode == "kill")
+        if mode == "panic":
+            # Order yang belum pasti bisa sudah terisi di venue: selesaikan dulu agar posisinya
+            # ikut ditutup (review silang B15).
+            oms.resolve_uncertain(oms.venue.name)
+            _safe_sync(oms)
+        # Stop proteksi tidak dibatalkan di sini: penutupan panic membatalkannya sendiri tepat
+        # sebelum order tutup dikirim, dan memasangnya lagi jika penutupan gagal.
+        cancelled = _cancel_opening(oms)
         closed = _close_all(oms) if mode == "panic" else 0
         return Enforcement(mode, cancelled, closed)
 
 
-def _cancel(oms: Oms, *, keep_stops: bool) -> int:
+def _safe_sync(oms: Oms) -> None:
+    try:
+        oms.sync()
+    except Exception:
+        _log.exception("sync before panic failed")
+
+
+def _cancel_opening(oms: Oms) -> int:
     count = 0
     for record in oms.journal.active_orders(oms.venue.name):
-        if record.status == "SUBMITTING":
-            continue  # belum pasti ada di venue; rekonsiliasi yang memutuskan
-        if keep_stops and record.reduce_only:
+        if record.status == "SUBMITTING" or record.reduce_only:
+            continue  # belum pasti: rekonsiliasi; reduce_only: stop proteksi dipertahankan
+        try:
+            ack = oms.cancel(record.client_order_id)
+        except Exception:
+            _log.exception("cancel %s failed", record.client_order_id)
             continue
-        ack = oms.cancel(record.client_order_id)
         count += int(ack.accepted)
     return count
 
@@ -54,9 +70,14 @@ def _close_all(oms: Oms) -> int:
     for position in oms.journal.positions():
         if position.venue != oms.venue.name or position.qty <= 0:
             continue
-        result = oms.close_position(
-            position.venue, position.symbol, origin="operator", reason="operator panic"
-        )
+        try:
+            result = oms.close_position(
+                position.venue, position.symbol, origin="operator", reason="operator panic"
+            )
+        except Exception:
+            # Satu simbol yang gagal tidak boleh menghentikan penutupan simbol lain.
+            _log.exception("panic close raised for %s", position.symbol)
+            continue
         if result is not None and result.accepted:
             closed += 1
         else:
@@ -66,6 +87,11 @@ def _close_all(oms: Oms) -> int:
                 result.reason if result else "nothing closable",
             )
     return closed
+
+
+def open_positions(oms: Oms) -> int:
+    with oms.lock:
+        return sum(1 for p in oms.journal.positions() if p.venue == oms.venue.name and p.qty > 0)
 
 
 class KillSwitchMonitor:

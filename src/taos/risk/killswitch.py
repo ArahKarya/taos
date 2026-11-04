@@ -52,6 +52,11 @@ class KillSwitchStore:
         actor: str,
         venue: str | None = None,
     ) -> None:
+        current = self.state()
+        scoped = current.global_mode if venue is None else current.venues.get(venue)
+        if scoped == "panic" and mode == "kill":
+            # Kill tidak boleh menurunkan panic yang sedang ditegakkan (review silang B15).
+            return
         self._record(venue, mode, "on", trigger, actor)
 
     def deactivate(self, *, actor: str, venue: str | None = None) -> None:

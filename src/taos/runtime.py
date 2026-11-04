@@ -1,17 +1,18 @@
 """Perakitan runtime paper dari profil: market data, paper venue, Risk Engine, OMS, guardian.
 
 Dipakai `taos run` dan, saat `taos run` tidak berjalan, jalur darurat `taos panic`. Penanda
-`run.pid` di folder profil menunjukkan proses `taos run` yang aktif (P18: satu pemilik).
+`run.lock` (fcntl) di folder profil menunjukkan proses `taos run` yang aktif (P18: satu pemilik).
 """
 
+import fcntl
 import logging
 import os
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from pathlib import Path
 
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
@@ -36,7 +37,7 @@ from taos.venues.base import VenueCapabilities
 from taos.venues.paper import PaperVenue
 
 _log = logging.getLogger("taos.runtime")
-PID_FILE = "run.pid"
+LOCK_FILE = "run.lock"
 ATR_TIMEFRAME = "1h"
 ATR_PERIOD = 14
 PAPER_FEE_BPS = Decimal(10)
@@ -223,30 +224,47 @@ def _paper_native_stop(exchange: str | None) -> bool:
     return exchange in {None, "paper", "binance"}
 
 
-# --- penanda proses taos run ---------------------------------------------------------------
+# --- lock profil: satu pemilik per profil (P18) --------------------------------------------
 
 
-def write_pid(paths: ProfilePaths) -> Path:
-    path = paths.root / PID_FILE
-    path.write_text(str(os.getpid()), encoding="utf-8")
-    return path
+class ProfileBusyError(RuntimeConfigError):
+    """Profil sedang dimiliki proses lain (`taos run` atau panic darurat)."""
 
 
-def clear_pid(paths: ProfilePaths) -> None:
-    (paths.root / PID_FILE).unlink(missing_ok=True)
+@contextmanager
+def profile_lock(paths: ProfilePaths) -> Generator[None]:
+    """Lock eksklusif `run.lock` (fcntl): dilepas otomatis oleh OS jika proses mati.
+
+    Berbeda dengan file pid biasa, lock ini tidak bisa basi dan tidak tertipu pid yang dipakai
+    ulang (review silang B15).
+    """
+    path = paths.root / LOCK_FILE
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ProfileBusyError(f"profile '{paths.name}' is in use by another process") from None
+        os.ftruncate(fd, 0)
+        os.write(fd, str(os.getpid()).encode())
+        yield
+    finally:
+        os.close(fd)  # menutup fd melepas lock
 
 
 def running_pid(paths: ProfilePaths) -> int | None:
-    """PID `taos run` yang masih hidup untuk profil ini, atau None."""
-    path = paths.root / PID_FILE
-    try:
-        pid = int(path.read_text(encoding="utf-8").strip())
-    except (FileNotFoundError, ValueError):
+    """PID pemegang lock profil saat ini, atau None jika tidak ada yang memegang."""
+    path = paths.root / LOCK_FILE
+    if not path.exists():
         return None
+    fd = os.open(path, os.O_RDONLY)
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            content = path.read_text(encoding="utf-8").strip()
+            return int(content) if content.isdigit() else -1
+        fcntl.flock(fd, fcntl.LOCK_UN)
         return None
-    except PermissionError:
-        return pid  # proses ada, milik user lain
-    return pid
+    finally:
+        os.close(fd)
