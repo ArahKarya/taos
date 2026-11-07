@@ -71,6 +71,8 @@ def _sell(position: Position, fill: Fill, rules: MarketRules) -> PositionUpdate:
         realized_pnl=position.realized_pnl + realized,
         stop_price=position.stop_price if remaining > 0 else None,
         stop_mode=position.stop_mode if remaining > 0 else None,
+        # Posisi flat tidak punya pemilik; pembuka berikutnya menjadi pemiliknya (review #48).
+        strategy_id=position.strategy_id if remaining > 0 else None,
     )
     return PositionUpdate(updated, realized, fill.qty, dust)
 

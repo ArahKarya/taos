@@ -36,6 +36,10 @@ class TradingContext:
     venue: str
     symbols: tuple[str, ...]
     clock: Callable[[], datetime] = field(default=lambda: datetime.now(UTC))
+    # Diisi saat agent bertindak untuk strategi (llm_full): intent tertaut ke sinyal dan
+    # dievaluasi dengan risk_overrides strategi itu.
+    strategy_id: str = ""
+    signal_id: str | None = None
 
     def require_symbol(self, symbol: str) -> str:
         if symbol not in self.symbols:

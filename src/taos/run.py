@@ -1,0 +1,209 @@
+"""`taos run --profile <p>`: proses foreground yang menjalankan strategi aktif di paper (F2-8).
+
+Merakit market data, paper venue, OMS, stop guardian, monitor kill switch, dan penjadwal strategi.
+Padanan daemon (F4) menyusul; sampai saat itu proses ini dihentikan dengan Ctrl-C atau SIGTERM.
+Sesi LLM hanya dibuat jika ada strategi `llm_filter` / `llm_full`.
+"""
+
+import logging
+import signal
+import threading
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from types import FrameType
+
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfileError, ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.config.secrets import SecretsError, load_secrets
+from taos.core.session_store import SessionStore
+from taos.llm.client import LlmClient
+from taos.llm.types import ModelClient
+from taos.marketdata.source import MarketDataSource
+from taos.obs.logging import configure_logging, shutdown_logging
+from taos.runtime import PaperRuntime, RuntimeConfigError, build_paper_runtime, profile_lock
+from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
+from taos.skills.runner import StepResult, StrategyRunner
+from taos.strategy_agent import StrategyAgents
+from taos.tools.builtin.trading_context import TradingContext
+
+_log = logging.getLogger("taos.run")
+TICK_INTERVAL_S = 1.0
+_QUIET = frozenset({"no_signal", "ignored", "no_data"})
+
+
+class RunError(Exception):
+    """Kegagalan startup yang dilaporkan ke operator dengan exit code 1."""
+
+
+@dataclass(frozen=True)
+class RunOptions:
+    profile: str
+    tick_interval_s: float = TICK_INTERVAL_S
+
+
+def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
+    options: RunOptions,
+    *,
+    write: Callable[[str], None] = print,
+    market_source: MarketDataSource | None = None,
+    model: ModelClient | None = None,
+    stop: threading.Event | None = None,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> int:
+    stop = stop or threading.Event()
+    try:
+        paths, config = _load(options.profile)
+    except RunError as exc:
+        write(f"Error: {exc}")
+        return 1
+    configure_logging(paths.logs)
+    try:
+        with ExitStack() as stack:
+            runner = _assemble(paths, config, stack, write=write, source=market_source, model=model)
+            stack.enter_context(_stop_on_signals(stop))
+            write(f"TAOS run · profile {paths.name} · mode {config.mode} · Ctrl-C to stop")
+            _loop(runner, stop, options.tick_interval_s, clock, write)
+        write("Stopped. Open positions keep their protective stops.")
+        return 0
+    except RunError as exc:
+        write(f"Error: {exc}")
+        return 1
+    finally:
+        shutdown_logging()
+
+
+def _load(profile: str) -> tuple[ProfilePaths, TaosConfig]:
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        raise RunError(str(exc)) from None
+    if not paths.config.exists():
+        raise RunError(f"profile '{profile}' not found; create it with: taos init {profile}")
+    try:
+        config = load_config(paths.config)
+    except ConfigError as exc:
+        raise RunError(f"{exc}\nRun: taos doctor --profile {profile}") from None
+    if config.mode != "paper":
+        raise RunError("taos run supports paper mode only until live venues ship (F3)")
+    return paths, config
+
+
+def _assemble(  # noqa: PLR0913 - titik perakitan proses
+    paths: ProfilePaths,
+    config: TaosConfig,
+    stack: ExitStack,
+    *,
+    write: Callable[[str], None],
+    source: MarketDataSource | None,
+    model: ModelClient | None,
+) -> StrategyRunner:
+    report = load_strategies(paths.skills)
+    for path, error in report.errors:
+        write(f"Skipped strategy {path.parent.name}: {error}")
+    active = report.active()
+    try:
+        stack.enter_context(profile_lock(paths))
+        runtime = build_paper_runtime(paths.name, source=source, config=config)
+    except RuntimeConfigError as exc:
+        raise RunError(str(exc)) from None
+    except Exception as exc:  # startup lain: pesan jelas, bukan traceback (review #36, L6)
+        _log.exception("runtime startup failed")
+        raise RunError(f"runtime failed to start: {type(exc).__name__}: {exc}") from None
+    stack.callback(runtime.close)
+    trading = _trading_context(runtime, config)
+    agents = _agents(paths, config, stack, trading=trading, active=active, model=model)
+    try:
+        runner = StrategyRunner(
+            oms=runtime.oms,
+            market=runtime.market,
+            venue=trading.venue,
+            strategies=active,
+            reviewer=agents.review if agents else None,
+            full_decider=agents.decide if agents else None,
+        )
+    except ValueError as exc:
+        raise RunError(f"strategy setup refused: {exc}") from None
+    runtime.start()
+    write(_summary(report, active))
+    return runner
+
+
+def _trading_context(runtime: PaperRuntime, config: TaosConfig) -> TradingContext:
+    venue = runtime.venue.name
+    return TradingContext(
+        oms=runtime.oms,
+        market=runtime.market,
+        venue=venue,
+        symbols=tuple(config.risk.allowlist.get(venue, ())),
+    )
+
+
+def _agents(  # noqa: PLR0913 - perakitan sesi LLM opsional
+    paths: ProfilePaths,
+    config: TaosConfig,
+    stack: ExitStack,
+    *,
+    trading: TradingContext,
+    active: tuple[Strategy, ...],
+    model: ModelClient | None,
+) -> StrategyAgents | None:
+    if all(s.spec.decision_mode == "script" for s in active):
+        return None
+    if model is None:
+        try:
+            model = LlmClient.from_config(config, load_secrets(paths.env))
+        except SecretsError as exc:
+            raise RunError(f"{exc}. LLM strategies need the provider key in {paths.env}.") from None
+    store = SessionStore.open(paths.state_db)
+    stack.callback(store.close)
+    return StrategyAgents(paths.name, config, store, model, trading, prompt_index(active))
+
+
+def _summary(report: LoadReport, active: tuple[Strategy, ...]) -> str:
+    if not active:
+        total = len(report.strategies)
+        return (
+            f"No active strategies ({total} loaded). Set 'status: active' in a SKILL.md under "
+            "the profile's skills/ folder. Feeds, guardian and kill switch keep running."
+        )
+    return "Active strategies: " + prompt_index(active)
+
+
+def _loop(
+    runner: StrategyRunner,
+    stop: threading.Event,
+    interval: float,
+    clock: Callable[[], datetime],
+    write: Callable[[str], None],
+) -> None:
+    while not stop.is_set():
+        for result in runner.tick(clock()):
+            _report(result, write)
+        stop.wait(interval)
+
+
+def _report(result: StepResult, write: Callable[[str], None]) -> None:
+    line = f"{result.strategy} {result.symbol}: {result.status} {result.detail}".rstrip()
+    _log.info(line)
+    if result.status not in _QUIET:
+        write(line)
+
+
+@contextmanager
+def _stop_on_signals(stop: threading.Event) -> Generator[None]:
+    if threading.current_thread() is not threading.main_thread():
+        yield  # sinyal hanya bisa dipasang di thread utama (test menjalankan run di thread lain)
+        return
+
+    def handler(_signum: int, _frame: FrameType | None) -> None:
+        stop.set()
+
+    previous = {s: signal.signal(s, handler) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)

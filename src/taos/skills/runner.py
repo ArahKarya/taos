@@ -1,0 +1,370 @@
+"""Penjalan strategi: candle tertutup -> sinyal -> (review LLM) -> intent -> Risk Engine -> OMS.
+
+Kode memutuskan di mode `script`; di `llm_filter` LLM hanya boleh menyetujui, menolak,
+memperkecil (faktor 0-1), atau mengetatkan stop; di `llm_full` agent memutuskan sendiri lewat
+`propose_order` dan tetap dibatasi Risk Engine (FR-SKL-05). Setiap sinyal yang bisa ditindaklanjuti
+dicatat dengan idempotency key per candle SEBELUM diproses, sehingga candle yang sama tidak pernah
+menghasilkan dua order meski proses restart.
+"""
+
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Literal, Protocol
+
+from taos.domain.rounding import floor_to_step, round_price
+from taos.domain.types import Candle, OrderIntent, PriceQuote
+from taos.marketdata.source import TIMEFRAMES
+from taos.oms.journal import SignalRecord
+from taos.oms.oms import Oms
+from taos.skills.library import (
+    SignalOutcome,
+    combine,
+    evaluate_signal,
+    exit_holds,
+    position_size,
+    stop_price,
+)
+from taos.skills.loader import Strategy
+from taos.skills.schedule import Cron
+
+_log = logging.getLogger("taos.skills")
+# Ruang untuk fee dan slippage agar ukuran yang dipotong ke R8 tidak ditolak karena pembulatan.
+ORDER_CAP_MARGIN = Decimal("0.95")
+_HUNDRED = Decimal(100)
+FETCH_FACTOR = 3
+CATCH_UP = timedelta(hours=1)
+CLOSE_MARGIN = timedelta(seconds=30)
+_MINUTE = timedelta(minutes=1)  # EMA berawal dari SMA: candle ekstra agar nilainya konvergen
+
+StepStatus = Literal[
+    "no_data",
+    "no_signal",
+    "ignored",
+    "duplicate",
+    "submitted",
+    "rejected",
+    "reviewed_out",
+    "delegated",
+    "error",
+]
+
+
+class StrategyMarket(Protocol):
+    def quote(self, symbol: str) -> PriceQuote | None: ...
+
+    def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]: ...
+
+
+@dataclass(frozen=True)
+class Candidate:
+    """Usulan masuk yang dihitung kode; bahan review LLM di mode `llm_filter`."""
+
+    strategy: str
+    symbol: str
+    signal_id: str
+    entry: Decimal
+    stop: Decimal
+    qty: Decimal
+    rationale: str
+
+
+@dataclass(frozen=True)
+class Review:
+    action: Literal["approve", "reject"]
+    factor: Decimal = Decimal(1)
+    tighter_stop: Decimal | None = None
+    reason: str = ""
+
+
+@dataclass(frozen=True)
+class StepResult:
+    strategy: str
+    symbol: str
+    status: StepStatus
+    detail: str = ""
+    signal_id: str | None = None
+
+
+@dataclass(frozen=True)
+class _Step:
+    strategy: Strategy
+    strategy_id: str
+    symbol: str
+    signal_id: str
+    outcome: SignalOutcome
+    closed: list[Candle]
+
+    def result(self, status: StepStatus, detail: str) -> StepResult:
+        return StepResult(self.strategy.spec.name, self.symbol, status, detail, self.signal_id)
+
+
+Reviewer = Callable[[Candidate], Review]
+FullDecider = Callable[[Strategy, str, SignalOutcome, str], str]
+
+
+class StrategyRunner:
+    def __init__(  # noqa: PLR0913 - titik perakitan, semua keyword-only
+        self,
+        *,
+        oms: Oms,
+        market: StrategyMarket,
+        venue: str,
+        strategies: tuple[Strategy, ...],
+        reviewer: Reviewer | None = None,
+        full_decider: FullDecider | None = None,
+    ) -> None:
+        self._oms = oms
+        self._market = market
+        self._venue = venue
+        self._reviewer = reviewer
+        self._full_decider = full_decider
+        self._entries: list[tuple[Strategy, str, Cron]] = []
+        self._due: set[str] = set()
+        self._last_attempt: dict[str, datetime] = {}
+        self._last_tick: datetime | None = None
+        for strategy in strategies:
+            self._entries.append(self._register(strategy))
+
+    @property
+    def strategy_ids(self) -> dict[str, str]:
+        return {s.spec.name: sid for s, sid, _ in self._entries}
+
+    def _register(self, strategy: Strategy) -> tuple[Strategy, str, Cron]:
+        spec = strategy.spec
+        if spec.venues and self._venue not in spec.venues:
+            raise ValueError(f"strategy {spec.name} does not run on venue {self._venue}")
+        if spec.decision_mode == "llm_filter" and self._reviewer is None:
+            raise ValueError(f"strategy {spec.name} needs an LLM reviewer (llm_filter)")
+        if spec.decision_mode == "llm_full" and self._full_decider is None:
+            raise ValueError(f"strategy {spec.name} needs an agent (llm_full)")
+        cron = Cron.parse(spec.schedule)
+        with self._oms.lock:  # koneksi journal dibagi dengan thread guardian
+            strategy_id = self._oms.journal.ensure_strategy(
+                spec.name, spec.version, created_by=spec.created_by
+            )
+        # Override yang melonggarkan menghentikan startup (fail-closed), bukan diam-diam diabaikan.
+        self._oms.register_strategy(strategy_id, spec.risk_overrides)
+        return strategy, strategy_id, cron
+
+    def tick(self, now: datetime) -> list[StepResult]:
+        """Jalankan strategi yang jadwalnya jatuh sejak tick terakhir, maksimal sekali per menit.
+
+        Jadwal yang terlewat (tick lambat karena sesi LLM, proses sibuk) dikejar sampai
+        `CATCH_UP`; run yang berakhir error dicoba lagi menit berikutnya (review silang #48).
+        """
+        minute = now.replace(second=0, microsecond=0)
+        window = self._window(minute)
+        self._last_tick = minute
+        results: list[StepResult] = []
+        for strategy, strategy_id, cron in self._entries:
+            name = strategy.spec.name
+            if any(cron.matches(m) for m in window):
+                self._due.add(name)
+            if name not in self._due or self._last_attempt.get(name) == minute:
+                continue
+            self._last_attempt[name] = minute
+            run = self.run_strategy(strategy, strategy_id, now=now)
+            if not any(r.status == "error" for r in run):
+                self._due.discard(name)
+            results.extend(run)
+        return results
+
+    def _window(self, minute: datetime) -> list[datetime]:
+        if self._last_tick is None or minute <= self._last_tick:
+            return [minute]
+        first = max(self._last_tick + _MINUTE, minute - CATCH_UP)
+        count = int((minute - first) / _MINUTE) + 1
+        return [first + _MINUTE * i for i in range(count)]
+
+    def run_strategy(
+        self, strategy: Strategy, strategy_id: str, *, now: datetime | None = None
+    ) -> list[StepResult]:
+        results: list[StepResult] = []
+        for symbol in strategy.spec.symbols:
+            try:
+                results.append(self._run_symbol(strategy, strategy_id, symbol, now))
+            except Exception as exc:
+                # Satu simbol yang error tidak menghentikan simbol/strategi lain.
+                _log.exception("strategy %s on %s failed", strategy.spec.name, symbol)
+                results.append(StepResult(strategy.spec.name, symbol, "error", type(exc).__name__))
+        return results
+
+    def _run_symbol(
+        self, strategy: Strategy, strategy_id: str, symbol: str, now: datetime | None
+    ) -> StepResult:
+        spec = strategy.spec
+        fetched = self._market.candles(symbol, spec.timeframe, spec.lookback * FETCH_FACTOR)
+        closed = _closed(fetched, spec.timeframe, now)
+        if len(closed) < spec.lookback:
+            return StepResult(spec.name, symbol, "no_data", f"{len(closed)} closed candles")
+        outcome = self._with_exit_state(
+            strategy, symbol, combine([evaluate_signal(s, closed) for s in spec.signals]), closed
+        )
+        skip = self._skip_reason(strategy_id, symbol, outcome)
+        if skip is not None:
+            return StepResult(spec.name, symbol, *skip)
+        step = _Step(strategy, strategy_id, symbol, "", outcome, closed)
+        with self._oms.lock:
+            signal_id = self._oms.journal.record_signal(self._signal_record(step))
+        if signal_id is None:
+            return StepResult(spec.name, symbol, "duplicate", self._key(step))
+        step = replace(step, signal_id=signal_id)
+        if outcome.direction == "flat":
+            return self._exit(step)
+        if spec.decision_mode == "llm_full" and self._full_decider is not None:
+            detail = self._full_decider(strategy, symbol, outcome, signal_id)
+            return step.result("delegated", detail)
+        return self._enter(step)
+
+    def _with_exit_state(
+        self, strategy: Strategy, symbol: str, outcome: SignalOutcome, closed: list[Candle]
+    ) -> SignalOutcome:
+        """Saat memegang posisi, kondisi keluar yang masih berlaku menjadi sinyal flat."""
+        if outcome.direction == "flat":
+            return outcome
+        with self._oms.lock:
+            position = self._oms.journal.position(self._venue, symbol)
+        if position is None or position.qty <= 0:
+            return outcome
+        for spec in strategy.spec.signals:
+            reason = exit_holds(spec, closed)
+            if reason is not None:
+                return SignalOutcome("flat", reason)
+        return outcome
+
+    def _skip_reason(
+        self, strategy_id: str, symbol: str, outcome: SignalOutcome
+    ) -> tuple[StepStatus, str] | None:
+        if outcome.direction is None:
+            return "no_signal", outcome.rationale
+        with self._oms.lock:
+            position = self._oms.journal.position(self._venue, symbol)
+        holding = position is not None and position.qty > 0
+        if (outcome.direction == "long") == holding:
+            return "ignored", f"{outcome.direction}; holding={holding}"
+        if position is not None and holding and position.strategy_id != strategy_id:
+            # Strategi hanya menutup posisi miliknya sendiri, bukan milik operator/agent lain.
+            return "ignored", "position belongs to another owner"
+        return None
+
+    def _key(self, step: "_Step") -> str:
+        candle = step.closed[-1].open_time.isoformat()
+        spec = step.strategy.spec
+        # Nama, bukan id (nama+versi): menaikkan versi tidak boleh men-trade ulang candle yang sama.
+        return f"{spec.name}:{self._venue}:{step.symbol}:{spec.timeframe}:{candle}"
+
+    def _signal_record(self, step: "_Step") -> SignalRecord:
+        assert step.outcome.direction is not None  # noqa: S101 - dicek _skip_reason
+        return SignalRecord(
+            step.strategy_id,
+            step.symbol,
+            self._venue,
+            step.outcome.direction,
+            self._key(step),
+            rationale=f"{step.strategy.spec.name}: {step.outcome.rationale}",
+        )
+
+    def _exit(self, step: "_Step") -> StepResult:
+        result = self._oms.close_position(
+            self._venue,
+            step.symbol,
+            origin="agent",
+            reason=f"{step.strategy.spec.name}: {step.outcome.rationale}",
+            signal_id=step.signal_id,
+        )
+        if result is None:
+            return step.result("rejected", "close not possible now")
+        return step.result("submitted" if result.accepted else "rejected", result.reason)
+
+    def _enter(self, step: "_Step") -> StepResult:
+        candidate = self._candidate(step)
+        if isinstance(candidate, str):
+            return step.result("rejected", candidate)
+        if step.strategy.spec.decision_mode == "llm_filter" and self._reviewer is not None:
+            reviewed = _apply_review(candidate, self._review(candidate), self._lot(step.symbol))
+            if isinstance(reviewed, str):
+                return step.result("reviewed_out", reviewed)
+            candidate = reviewed
+        intent = OrderIntent(
+            venue=self._venue,
+            symbol=step.symbol,
+            side="buy",
+            type="market",
+            qty=candidate.qty,
+            attached_stop_loss=candidate.stop,
+            origin="agent",
+            strategy_id=step.strategy_id,
+            signal_id=step.signal_id,
+            rationale=candidate.rationale,
+        )
+        result = self._oms.submit(intent)
+        return step.result("submitted" if result.accepted else "rejected", result.reason)
+
+    def _candidate(self, step: "_Step") -> Candidate | str:
+        spec = step.strategy.spec
+        quote = self._market.quote(step.symbol)
+        if quote is None:
+            return "no price"
+        with self._oms.lock:
+            rules = self._oms.venue.market_rules(step.symbol)
+        entry = quote.ask
+        try:
+            raw_stop = stop_price(spec.stop, entry, step.closed)
+            stop = round_price(raw_stop, rules.tick_size, side="sell")
+            equity = self._oms.snapshot().equity
+            sized = position_size(spec.sizing, equity=equity, entry=entry, stop=stop)
+        except ValueError as exc:
+            return str(exc)
+        limits = self._oms.limits_for(step.strategy_id).config
+        cap = equity * limits.max_order_pct / _HUNDRED / entry * ORDER_CAP_MARGIN
+        qty = floor_to_step(min(sized, cap), rules.lot_size)
+        if qty <= 0:
+            return "size rounds to zero"
+        rationale = f"{spec.name}: {step.outcome.rationale}; stop {stop}; size {qty}"
+        return Candidate(spec.name, step.symbol, step.signal_id, entry, stop, qty, rationale)
+
+    def _lot(self, symbol: str) -> Decimal:
+        with self._oms.lock:
+            return self._oms.venue.market_rules(symbol).lot_size
+
+    def _review(self, candidate: Candidate) -> Review:
+        assert self._reviewer is not None  # noqa: S101 - dijamin _register
+        try:
+            return self._reviewer(candidate)
+        except Exception as exc:
+            # Reviewer gagal = tidak ada persetujuan (fail-closed).
+            _log.warning("review of %s failed: %s", candidate.signal_id, exc)
+            return Review("reject", reason=f"review failed: {type(exc).__name__}")
+
+
+def _closed(candles: list[Candle], timeframe: str, now: datetime | None) -> list[Candle]:
+    """Candle tertutup; dengan `now`, juga harus sudah lewat waktu tutup + margin.
+
+    Jam lokal yang lebih cepat dari bursa bisa membuat candle yang belum selesai ditandai tertutup.
+    """
+    if now is None:
+        return [c for c in candles if c.closed]
+    span = TIMEFRAMES[timeframe]
+    return [c for c in candles if c.closed and c.open_time + span + CLOSE_MARGIN <= now]
+
+
+def _apply_review(candidate: Candidate, review: Review, lot: Decimal) -> Candidate | str:
+    """LLM hanya boleh memperkecil ukuran dan mengetatkan stop (FR-SKL-05)."""
+    if review.action == "reject":
+        return f"reviewer rejected: {review.reason}"
+    if not Decimal(0) < review.factor <= 1:
+        return "reviewer factor must be in (0, 1]"
+    qty = floor_to_step(candidate.qty * review.factor, lot)
+    if qty <= 0:
+        return "reviewed size rounds to zero"
+    stop = candidate.stop
+    tighter = review.tighter_stop
+    if tighter is not None and candidate.stop < tighter < candidate.entry:
+        stop = tighter
+    reason = (
+        f"{candidate.rationale}; review: {review.reason}" if review.reason else candidate.rationale
+    )
+    return replace(candidate, qty=qty, stop=stop, rationale=reason)

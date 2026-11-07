@@ -1,0 +1,146 @@
+"""Pustaka sinyal, stop, dan sizing bawaan (F2-8). Fungsi murni atas candle TERTUTUP.
+
+Spot long-only: sinyal menghasilkan `long` (masuk), `flat` (keluar), atau None (tidak ada aksi).
+Keputusan hanya memakai candle yang sudah tertutup, sehingga backtest dan paper melihat data
+yang sama (FR-SKL-06).
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Literal
+
+from taos.domain.types import Candle
+from taos.marketdata import indicators as ind
+from taos.skills.schema import (
+    AtrStop,
+    Breakout,
+    EmaCross,
+    FixedPct,
+    PctStop,
+    RiskPerTrade,
+    RsiReversion,
+)
+
+Direction = Literal["long", "flat"]
+_HUNDRED = Decimal(100)
+
+
+@dataclass(frozen=True)
+class SignalOutcome:
+    direction: Direction | None
+    rationale: str
+
+
+def evaluate_signal(
+    spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]
+) -> SignalOutcome:
+    if isinstance(spec, EmaCross):
+        return _ema_cross(spec, candles)
+    if isinstance(spec, RsiReversion):
+        return _rsi_reversion(spec, candles)
+    return _breakout(spec, candles)
+
+
+def combine(outcomes: Sequence[SignalOutcome]) -> SignalOutcome:
+    """Masuk hanya jika SEMUA sinyal setuju long; satu sinyal flat cukup untuk keluar."""
+    reasons = "; ".join(o.rationale for o in outcomes if o.rationale)
+    if any(o.direction == "flat" for o in outcomes):
+        return SignalOutcome("flat", reasons)
+    if outcomes and all(o.direction == "long" for o in outcomes):
+        return SignalOutcome("long", reasons)
+    return SignalOutcome(None, reasons)
+
+
+def exit_holds(spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]) -> str | None:
+    """Kondisi keluar yang MASIH berlaku (bukan hanya di candle persilangan).
+
+    Masuk memakai event agar tidak membeli di tengah tren; keluar memakai keadaan agar exit yang
+    gagal sementara dicoba lagi di jadwal berikutnya (review silang #48).
+    """
+    closes = [c.close for c in candles]
+    if isinstance(spec, EmaCross):
+        fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
+        if slow and fast[-1] < slow[-1]:
+            return f"EMA{spec.fast} below EMA{spec.slow}"
+        return None
+    if isinstance(spec, RsiReversion):
+        series = ind.rsi(closes, spec.period)
+        return (
+            f"RSI{spec.period} above {_fmt(spec.high)}"
+            if series and series[-1] > spec.high
+            else None
+        )
+    if len(candles) < spec.lookback + 1:
+        return None
+    low = min(c.low for c in candles[-spec.lookback - 1 : -1])
+    return f"close below {spec.lookback}-bar low" if candles[-1].close < low else None
+
+
+def _ema_cross(spec: EmaCross, candles: Sequence[Candle]) -> SignalOutcome:
+    closes = [c.close for c in candles]
+    fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
+    if len(slow) < 2:  # dua titik untuk mendeteksi persilangan
+        return SignalOutcome(None, "not enough candles for ema_cross")
+    before, now = (fast[-2], slow[-2]), (fast[-1], slow[-1])
+    label = f"EMA{spec.fast}={_fmt(now[0])} EMA{spec.slow}={_fmt(now[1])}"
+    if before[0] <= before[1] and now[0] > now[1]:
+        return SignalOutcome("long", f"{label}: crossed up")
+    if before[0] >= before[1] and now[0] < now[1]:
+        return SignalOutcome("flat", f"{label}: crossed down")
+    return SignalOutcome(None, label)
+
+
+def _rsi_reversion(spec: RsiReversion, candles: Sequence[Candle]) -> SignalOutcome:
+    series = ind.rsi([c.close for c in candles], spec.period)
+    if not series:
+        return SignalOutcome(None, "not enough candles for rsi_reversion")
+    value = series[-1]
+    label = f"RSI{spec.period}={_fmt(value)}"
+    if value < spec.low:
+        return SignalOutcome("long", f"{label} < {_fmt(spec.low)}")
+    if value > spec.high:
+        return SignalOutcome("flat", f"{label} > {_fmt(spec.high)}")
+    return SignalOutcome(None, label)
+
+
+def _breakout(spec: Breakout, candles: Sequence[Candle]) -> SignalOutcome:
+    if len(candles) < spec.lookback + 1:
+        return SignalOutcome(None, "not enough candles for breakout")
+    window, last = candles[-spec.lookback - 1 : -1], candles[-1]
+    high = max(c.high for c in window)
+    low = min(c.low for c in window)
+    if last.close > high:
+        return SignalOutcome("long", f"close {_fmt(last.close)} > {spec.lookback}-bar high")
+    if last.close < low:
+        return SignalOutcome("flat", f"close {_fmt(last.close)} < {spec.lookback}-bar low")
+    return SignalOutcome(None, f"close inside {spec.lookback}-bar range")
+
+
+def stop_price(spec: AtrStop | PctStop, entry: Decimal, candles: Sequence[Candle]) -> Decimal:
+    """Harga stop untuk posisi long. ValueError jika data tidak cukup (fail-closed)."""
+    if isinstance(spec, PctStop):
+        return entry * (1 - spec.pct / _HUNDRED)
+    series = ind.atr(candles, spec.period)
+    if not series:
+        raise ValueError("not enough candles for atr_stop")
+    stop = entry - series[-1] * spec.mult
+    if stop <= 0:
+        raise ValueError("atr_stop is below zero; widen nothing, skip the trade")
+    return stop
+
+
+def position_size(
+    spec: RiskPerTrade | FixedPct, *, equity: Decimal, entry: Decimal, stop: Decimal
+) -> Decimal:
+    """Qty base asset sebelum pembulatan lot. Risk Engine tetap memeriksa R8/R19."""
+    if isinstance(spec, FixedPct):
+        return equity * spec.pct / _HUNDRED / entry
+    distance = entry - stop
+    if distance <= 0:
+        raise ValueError("stop must be below entry for a long position")
+    return equity * spec.pct / _HUNDRED / distance
+
+
+def _fmt(value: Decimal) -> str:
+    return format(value.quantize(Decimal("0.0001")).normalize(), "f")

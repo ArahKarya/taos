@@ -226,7 +226,7 @@ def _trading_runtime(
     with ExitStack() as stack:
         try:
             stack.enter_context(profile_lock(setup.paths))
-            runtime = build_paper_runtime(setup.paths.name, source=source)
+            runtime = build_paper_runtime(setup.paths.name, source=source, config=setup.config)
         except RuntimeConfigError as exc:
             raise ChatError(str(exc)) from None
         stack.callback(runtime.close)

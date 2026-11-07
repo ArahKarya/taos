@@ -74,6 +74,10 @@ class RiskEngine:
     def limits(self) -> RiskLimits:
         return self._limits
 
+    @property
+    def config_hash(self) -> str:
+        return self._config_hash
+
     def evaluate(self, intent: OrderIntent, snapshot: RiskSnapshot) -> RiskDecision:
         kind = classify(intent)
         context = CheckContext(intent=intent, snap=snapshot, limits=self._limits, kind=kind)

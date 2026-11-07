@@ -33,6 +33,7 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         trigger_price: str | None = None,
         rationale: str = "",
     ) -> dict[str, object]:
+        _one_entry_per_signal(ctx, side)
         intent = _build_intent(
             ctx,
             symbol=symbol,
@@ -66,6 +67,7 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
 
     def close_position(symbol: str, fraction: str = "1") -> dict[str, object]:
         ctx.require_symbol(symbol)
+        _require_ownership(ctx, symbol)
         share = to_decimal(fraction, "fraction")
         if share > 1:
             raise ValueError("fraction must be between 0 and 1")
@@ -136,9 +138,35 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
         trigger_price=trigger,
         attached_stop_loss=stop,
         origin="agent",  # dipaksa kode; model tidak bisa memilih origin (FR-SEC-07)
+        strategy_id=ctx.strategy_id,
+        signal_id=ctx.signal_id,
         rationale=rationale[:2000],
         session_id="" if session == NO_SESSION else session,
     )
+
+
+def _one_entry_per_signal(ctx: TradingContext, side: Side) -> None:
+    """Agent strategi: satu sinyal (satu candle) = paling banyak satu order pembuka disetujui."""
+    if ctx.signal_id is None or side != "buy":
+        return
+    with ctx.oms.lock:
+        row = ctx.oms.journal.connection.execute(
+            "SELECT 1 FROM order_intents i JOIN risk_decisions d ON d.intent_id = i.id"
+            " WHERE i.signal_id = ? AND i.side = 'buy' AND d.decision = 'approved' LIMIT 1",
+            (ctx.signal_id,),
+        ).fetchone()
+    if row is not None:
+        raise ValueError("an entry for this signal was already approved; one entry per signal")
+
+
+def _require_ownership(ctx: TradingContext, symbol: str) -> None:
+    """Agent strategi hanya boleh menutup posisi milik strategi itu."""
+    if not ctx.strategy_id:
+        return
+    with ctx.oms.lock:
+        position = ctx.oms.journal.position(ctx.venue, symbol)
+    if position is not None and position.strategy_id != ctx.strategy_id:
+        raise ValueError(f"the {symbol} position belongs to another owner")
 
 
 def _rules_for(ctx: TradingContext, symbol: str) -> MarketRules | None:
