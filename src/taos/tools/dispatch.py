@@ -4,6 +4,7 @@ Urutan: cari tool → cek ketersediaan → validasi argumen → hook pra (fail-c
 dengan timeout → hook pasca (audit) → amplop tersanitasi. Tidak ada exception yang lolos ke loop.
 """
 
+import contextvars
 import logging
 from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -94,7 +95,8 @@ class Dispatcher:
         # sendiri di latar belakang, hasilnya diabaikan.
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"tool-{entry.name}")
         try:
-            future = executor.submit(entry.handler, **kwargs)
+            # copy_context: handler melihat session_id dan konteks lain milik giliran ini.
+            future = executor.submit(contextvars.copy_context().run, entry.handler, **kwargs)
             data = future.result(timeout=entry.timeout_s)
         except FutureTimeout:
             return _failed(call, f"tool {call.name!r} timed out after {entry.timeout_s:g}s")

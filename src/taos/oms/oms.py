@@ -43,6 +43,14 @@ SYSTEM_ACTOR = "system"
 
 
 @dataclass(frozen=True)
+class MoveStopResult:
+    ok: bool
+    reason: str
+    old_stop: Decimal | None = None
+    new_stop: Decimal | None = None
+
+
+@dataclass(frozen=True)
 class SubmitResult:
     decision: RiskDecision
     order_id: str | None = None
@@ -317,6 +325,30 @@ class Oms:
             result = self.submit(intent, role="close")
             self.protect(venue, symbol)  # sisa posisi mendapat stop dengan ukuran baru
             return result
+
+    def move_stop(self, venue: str, symbol: str, new_stop: Decimal) -> MoveStopResult:
+        """Geser stop posisi long. Hanya boleh mengetatkan (B9, FR-TOOL-06)."""
+        with self._lock:
+            position = self.journal.position(venue, symbol)
+            if position is None or position.qty <= 0:
+                return MoveStopResult(False, "no open position")
+            rules = self.venue.market_rules(symbol)
+            target = round_price(new_stop, rules.tick_size, side="sell")
+            old = position.stop_price
+            if old is not None and target <= old:
+                return MoveStopResult(False, f"stop {target} would loosen the current {old}", old)
+            quote = self.builder.market_quote(symbol)
+            if quote is None or target >= quote.bid:
+                return MoveStopResult(False, "new stop must be below the bid (outside spread)", old)
+            with self.journal.transaction() as conn:
+                stop_id = self.journal.stop_order_id(venue, symbol)
+                self.journal.save_position(
+                    conn, replace(position, stop_price=target), stop_order_id=stop_id
+                )
+            if position.stop_mode != "guardian":
+                # Stop native lama dibatalkan dan dipasang ulang di harga baru.
+                self.protect(venue, symbol)
+            return MoveStopResult(True, "moved", old, target)
 
     # --- sinkronisasi fill -----------------------------------------------------------------
 

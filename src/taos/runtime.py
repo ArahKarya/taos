@@ -17,7 +17,7 @@ from decimal import Decimal
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
-from taos.domain.types import OrderBook, PriceQuote
+from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
@@ -77,6 +77,16 @@ class LiveMarket:
         except MarketDataError as exc:
             _log.warning("order book for %s unavailable: %s", symbol, exc)
             return None  # R7/R13 menolak tanpa book (fail-closed)
+
+    def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
+        """Untuk tool `market`: candle terbaru dari sumber; yang tertutup disimpan ke cache."""
+        try:
+            candles = self._source.candles(symbol, timeframe, limit=limit)
+        except MarketDataError as exc:
+            raise ValueError(f"candles for {symbol} unavailable: {exc}") from None
+        if self._cache is not None:
+            self._cache.upsert([c for c in candles if c.closed])
+        return candles
 
     def atr(self, symbol: str) -> Decimal | None:
         now = self._clock()
