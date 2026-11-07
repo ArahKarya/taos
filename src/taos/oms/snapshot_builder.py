@@ -57,6 +57,10 @@ class SnapshotBuilder:
     def market_quote(self, symbol: str) -> PriceQuote | None:
         return self._market.quote(symbol)
 
+    @property
+    def max_price_age_s(self) -> int:
+        return self._config.risk.max_price_age_s
+
     def symbols(self) -> tuple[str, ...]:
         return self._config.risk.allowlist.get(self._venue.name, ())
 

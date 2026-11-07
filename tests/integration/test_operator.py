@@ -2,6 +2,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -332,3 +333,27 @@ def test_profile_lock_blocks_second_owner() -> None:
         with pytest.raises(ProfileBusyError), profile_lock(paths):
             pass
     assert running_pid(paths) is None
+
+
+def test_live_market_candles_cache_closed_and_wrap_errors(tmp_path: Path) -> None:
+    from taos.marketdata.cache import MarketCache  # noqa: PLC0415
+    from taos.marketdata.source import MarketDataError  # noqa: PLC0415
+    from taos.runtime import LiveMarket  # noqa: PLC0415
+
+    source = FakeSource()
+    cache = MarketCache.open(tmp_path / "market.duckdb")
+    try:
+        market = LiveMarket(source, object(), cache=cache)  # type: ignore[arg-type]
+        rows = market.candles(SYMBOL, "1h", 5)
+        assert len(rows) == 5
+        window = cache.candles("binance", SYMBOL, "1h", rows[0].open_time, rows[-1].open_time)
+        assert len(window) == len([c for c in rows if c.closed]) - 1
+
+        def broken(*_args: object, **_kwargs: object) -> list[Candle]:
+            raise MarketDataError("down", transient=True)
+
+        source.candles = broken  # type: ignore[method-assign]
+        with pytest.raises(ValueError, match="unavailable"):
+            market.candles(SYMBOL, "1h", 5)
+    finally:
+        cache.close()

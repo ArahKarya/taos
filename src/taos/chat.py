@@ -3,7 +3,7 @@
 import logging
 import signal
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,9 +19,17 @@ from taos.core.session_store import SessionNotFoundError, SessionRecord, Session
 from taos.llm.client import LlmClient
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import ModelClient
+from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, session_context, shutdown_logging
 from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
+from taos.runtime import RuntimeConfigError, build_paper_runtime, profile_lock
 from taos.tools.builtin.debug import register_debug_tools
+from taos.tools.builtin.trading import (
+    TRADING_TOOLSETS,
+    register_trading_tools,
+    unread_order_checker,
+)
+from taos.tools.builtin.trading_context import TradingContext
 from taos.tools.dispatch import Dispatcher
 from taos.tools.registry import RegistryError, ToolRegistry, ToolView
 
@@ -49,13 +57,14 @@ class _Setup:
     secrets: Secrets
 
 
-def run_chat(
+def run_chat(  # noqa: PLR0913 - semua opsi injeksi bersifat keyword-only
     options: ChatOptions,
     *,
     model: ModelClient | None = None,
     read_line: Callable[[str], str] = input,
     write: Callable[[str], None] = print,
     on_agent: Callable[[Agent], None] | None = None,
+    market_source: MarketDataSource | None = None,
 ) -> int:
     try:
         setup = _load_profile(options.profile)
@@ -66,10 +75,14 @@ def run_chat(
     configure_logging(setup.paths.logs)
     store = SessionStore.open(setup.paths.state_db)
     try:
-        agent = _start_session(options, setup, store, client, write)
-        if on_agent is not None:
-            on_agent(agent)
-        _repl(agent, read_line, write)
+        with ExitStack() as stack:
+            record, trading = _open_with_runtime(
+                options, setup, store, write, stack=stack, source=market_source
+            )
+            agent = _start_session(record, setup, store, client, write=write, trading=trading)
+            if on_agent is not None:
+                on_agent(agent)
+            _repl(agent, read_line, write)
         _finish(store, agent.session_id, write)
         return 0
     except ChatError as exc:
@@ -105,17 +118,18 @@ def _model_client(options: ChatOptions, setup: _Setup) -> ModelClient:
         raise ChatError(f"{exc}. Fill it in {setup.paths.env} (permissions stay 600).") from None
 
 
-def _start_session(
-    options: ChatOptions,
+def _start_session(  # noqa: PLR0913 - titik perakitan sesi
+    record: SessionRecord,
     setup: _Setup,
     store: SessionStore,
     model: ModelClient,
+    *,
     write: Callable[[str], None],
+    trading: TradingContext | None,
 ) -> Agent:
-    record = _open_record(options, setup, store, write)
     # Prompt sesi diambil dari DB, bukan dirakit ulang: byte-identik walau config sudah berubah.
     prompt = SystemPrompt.of(record.system_prompt)
-    view = _tool_view(record.toolsets, setup.secrets)
+    view = _tool_view(record.toolsets, setup.secrets, trading)
     agent_config = setup.config.agent
     write(
         f"TAOS chat · session {record.id} · profile {setup.paths.name} · "
@@ -133,7 +147,27 @@ def _start_session(
             max_iterations=agent_config.max_iterations,
             max_output_tokens=agent_config.max_output_tokens,
         ),
+        stop_checkers=(unread_order_checker,) if trading is not None else (),
     )
+
+
+def _open_with_runtime(  # noqa: PLR0913 - titik perakitan sesi
+    options: ChatOptions,
+    setup: _Setup,
+    store: SessionStore,
+    write: Callable[[str], None],
+    *,
+    stack: ExitStack,
+    source: MarketDataSource | None,
+) -> tuple[SessionRecord, TradingContext | None]:
+    """Sesi baru: runtime trading dinyalakan (atau ditolak) sebelum sesi ditulis ke DB, agar
+    penolakan (mode live, profil sibuk) tidak meninggalkan sesi yatim."""
+    if options.resume is None:
+        toolsets = options.toolsets or setup.config.agent.toolsets
+        trading = stack.enter_context(_trading_runtime(setup, toolsets, source))
+        return _open_record(options, setup, store, write), trading
+    record = _open_record(options, setup, store, write)
+    return record, stack.enter_context(_trading_runtime(setup, record.toolsets, source))
 
 
 def _open_record(
@@ -148,7 +182,7 @@ def _open_record(
             write(f"Recovered interrupted tool calls: {', '.join(loaded.recovered_tool_calls)}")
         return loaded.record
     toolsets = options.toolsets or setup.config.agent.toolsets
-    _tool_view(toolsets, setup.secrets)  # validasi toolset sebelum sesi dibuat
+    _validate_toolsets(toolsets, setup.secrets)  # validasi toolset sebelum sesi dibuat
     inputs = inputs_from_config(
         setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date()
     )
@@ -161,13 +195,49 @@ def _open_record(
     )
 
 
-def _tool_view(toolsets: tuple[str, ...], secrets: Secrets) -> ToolView:
+def _tool_view(
+    toolsets: tuple[str, ...], secrets: Secrets, trading: TradingContext | None
+) -> ToolView:
     registry = ToolRegistry()
     register_debug_tools(registry)
+    if trading is not None:
+        register_trading_tools(registry, trading)
     try:
         return registry.view(toolsets, available_secrets=secrets.available())
     except RegistryError as exc:
         raise ChatError(str(exc)) from None
+
+
+def _validate_toolsets(toolsets: tuple[str, ...], secrets: Secrets) -> None:
+    # Toolset trading baru bisa dirakit setelah runtime menyala; di sini cukup dikenali namanya.
+    _tool_view(tuple(t for t in toolsets if t not in TRADING_TOOLSETS), secrets, None)
+
+
+@contextmanager
+def _trading_runtime(
+    setup: _Setup, toolsets: tuple[str, ...], source: MarketDataSource | None
+) -> Generator[TradingContext | None]:
+    """Sesi dengan toolset trading memiliki profil: lock, runtime paper, guardian, monitor."""
+    if not set(toolsets) & set(TRADING_TOOLSETS):
+        yield None
+        return
+    if setup.config.mode != "paper":
+        raise ChatError("trading tools in chat run on paper only until live venues ship (F3)")
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(profile_lock(setup.paths))
+            runtime = build_paper_runtime(setup.paths.name, source=source)
+        except RuntimeConfigError as exc:
+            raise ChatError(str(exc)) from None
+        stack.callback(runtime.close)
+        runtime.start()
+        venue = runtime.venue.name
+        yield TradingContext(
+            oms=runtime.oms,
+            market=runtime.market,
+            venue=venue,
+            symbols=tuple(setup.config.risk.allowlist.get(venue, ())),
+        )
 
 
 # --- REPL ----------------------------------------------------------------------------------

@@ -21,6 +21,7 @@ from taos.core.phases import (
 from taos.core.session_store import SessionRecord, SessionStore
 from taos.core.stop_gate import StopChecker
 from taos.llm.types import Message, ModelClient, ToolSpec
+from taos.obs.logging import session_context
 from taos.prompt.builder import SystemPrompt
 from taos.tools.dispatch import Dispatcher
 
@@ -61,6 +62,11 @@ class Agent:
         return self._session.id
 
     def run_turn(self, user_text: str) -> TurnResult:
+        # Tool (mis. propose_order) membaca session_id dari konteks untuk dicatat di intent.
+        with session_context(self.session_id):
+            return self._run_turn(user_text)
+
+    def _run_turn(self, user_text: str) -> TurnResult:
         self._store.append_message(self.session_id, Message(role="user", content=user_text))
         history = self._store.load_messages(self.session_id)
         state = LoopState(history=history, turn_start=len(history) - 1)

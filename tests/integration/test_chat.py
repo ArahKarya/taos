@@ -1,17 +1,21 @@
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from taos import chat
 from taos.chat import ChatOptions, run_chat
 from taos.cli import app
 from taos.config.profile import ProfilePaths, init_profile
 from taos.llm.scripted import ScriptedModelClient
-from taos.llm.types import NormalizedResponse, Usage
+from taos.llm.types import NormalizedResponse, ToolCall, Usage
 from taos.obs import logging as obs_logging
+from taos.runtime import profile_lock
+from tests.integration.test_operator import FakeSource
 
 runner = CliRunner()
 FAKE_KEY = "sk-ant-FAKE-chat-key-value-00000001"
@@ -155,11 +159,11 @@ def test_unknown_toolset_fails_clearly(tmp_path: Path) -> None:
     script = _script(tmp_path, [])
 
     result = runner.invoke(
-        app, ["chat", "-p", "demo", "--toolsets", "market", "--provider-script", str(script)]
+        app, ["chat", "-p", "demo", "--toolsets", "nonexistent", "--provider-script", str(script)]
     )
 
     assert result.exit_code == 1
-    assert "market" in result.output
+    assert "nonexistent" in result.output
 
 
 def test_model_error_is_reported_and_chat_continues(tmp_path: Path) -> None:
@@ -214,3 +218,75 @@ def test_interrupt_flag_is_cleared_between_turns() -> None:
     assert "a" in joined
     assert "b" in joined
     assert "interrupted" not in joined
+
+
+# --- toolset trading di chat (F2-7) --------------------------------------------------------
+
+
+def _trading_profile() -> ProfilePaths:
+    paths = _profile()
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n", encoding="utf-8"
+    )
+    return paths
+
+
+def test_chat_with_trading_toolsets_opens_paper_position() -> None:
+
+    paths = _trading_profile()
+    order = {"symbol": "BTC/USDT", "side": "buy", "type": "market", "qty": "0.05",
+             "stop_loss": "97", "rationale": "chat test"}  # fmt: skip
+    model = ScriptedModelClient([
+        NormalizedResponse("", (ToolCall("c1", "propose_order", order),), "tool_calls",
+                           Usage(1, 1), "m"),
+        NormalizedResponse("Bought.", (), "stop", Usage(1, 1), "m"),
+    ])  # fmt: skip
+    lines = iter(["buy a little BTC", "/exit"])
+    output: list[str] = []
+
+    code = run_chat(
+        ChatOptions("demo", toolsets=("market", "account", "trade", "journal")),
+        model=model,
+        read_line=lambda _prompt: next(lines),
+        write=output.append,
+        market_source=FakeSource(),  # type: ignore[arg-type]
+    )
+
+    assert code == 0, output
+    assert "  ⚙ propose_order: ok" in output
+    conn = sqlite3.connect(paths.trades_db)
+    try:
+        qty, stop = conn.execute("SELECT qty, stop_price FROM positions").fetchone()
+    finally:
+        conn.close()
+    assert (qty, stop) == ("0.04995", "97")
+    with profile_lock(paths):  # lock profil dilepas saat chat selesai
+        pass
+
+
+def test_chat_trading_refuses_when_profile_is_busy() -> None:
+
+    paths = _trading_profile()
+    output: list[str] = []
+
+    with profile_lock(paths):
+        code = run_chat(
+            ChatOptions("demo", toolsets=("market",)),
+            model=object(),  # type: ignore[arg-type]
+            read_line=lambda _prompt: "/exit",
+            write=output.append,
+        )
+
+    assert code == 1
+    assert any("in use by another process" in line for line in output)
+    assert _sessions(paths) == []  # penolakan tidak meninggalkan sesi yatim
+
+
+def test_trading_runtime_refused_outside_paper_mode() -> None:
+    _trading_profile()
+    setup = chat._load_profile("demo")  # pyright: ignore[reportPrivateUsage]
+    live = replace(setup, config=setup.config.model_copy(update={"mode": "live"}))
+
+    with pytest.raises(chat.ChatError, match="paper only"):  # noqa: SIM117
+        with chat._trading_runtime(live, ("trade",), FakeSource()):  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+            pass

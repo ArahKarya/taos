@@ -246,3 +246,12 @@ def test_unavailable_tool_is_an_error() -> None:
 
     assert result.status == "failed"
     assert "unavailable" in _payload(result)["error"]
+
+
+def test_handler_sees_session_context() -> None:
+    registry = _registry(who=_entry("who", obs_logging.current_session_id))
+
+    with obs_logging.session_context("sess-42"):
+        result = _dispatch(ToolCall(id="c1", name="who"), registry)
+
+    assert _payload(result)["data"] == "sess-42"
