@@ -14,6 +14,7 @@ from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile
 from taos.doctor import render_table, report_to_dict, run_doctor
+from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
 
 app = typer.Typer(
@@ -83,6 +84,14 @@ def doctor_command(
     else:
         typer.echo(render_table(report))
     raise typer.Exit(0 if report.ok else 1)
+
+
+@app.command("run")
+def run_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+) -> None:
+    """Jalankan strategi aktif di paper (foreground; Ctrl-C untuk berhenti)."""
+    raise typer.Exit(run_profile(RunOptions(profile=profile), write=typer.echo))
 
 
 @app.command("chat")

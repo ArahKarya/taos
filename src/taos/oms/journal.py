@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import cast
+from typing import Literal, cast
 
 from taos.domain.types import (
     Fill,
@@ -69,6 +69,18 @@ def position_id(venue: str, symbol: str) -> str:
     return f"{venue}:{symbol}"
 
 
+@dataclass(frozen=True)
+class SignalRecord:
+    strategy_id: str
+    symbol: str
+    venue: str
+    direction: Literal["long", "short", "flat"]
+    idempotency_key: str
+    rationale: str = ""
+    strength: Decimal | None = None
+    session_id: str = ""
+
+
 class OmsJournal:
     def __init__(
         self, connection: sqlite3.Connection, *, clock: Callable[[], datetime] = _utcnow
@@ -85,6 +97,47 @@ class OmsJournal:
             self.connection.execute("ROLLBACK")
             raise
         self.connection.execute("COMMIT")
+
+    # --- strategi dan sinyal (FR-JRN-02) ----------------------------------------------------
+
+    def ensure_strategy(self, name: str, version: str, *, created_by: str) -> str:
+        """Id baris `strategies` untuk (nama, versi); dibuat jika belum ada."""
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT id FROM strategies WHERE name = ? AND version = ?", (name, version)
+            ).fetchone()
+            if row is not None:
+                return str(row[0])
+            strategy_id = uuid.uuid4().hex
+            conn.execute(
+                "INSERT INTO strategies (id, name, version, status, created_by, created_at)"
+                " VALUES (?, ?, ?, 'active', ?, ?)",
+                (strategy_id, name, version, created_by, self._now()),
+            )
+            return strategy_id
+
+    def record_signal(self, signal: SignalRecord) -> str | None:
+        """Catat sinyal sebelum diproses. None jika idempotency key sudah ada (candle yang sama)."""
+        signal_id = uuid.uuid4().hex
+        with self.transaction() as conn:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO signals (id, strategy_id, symbol, venue, direction,"
+                " strength, rationale, source, session_id, message_id, idempotency_key, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 'scan', ?, '', ?, ?)",
+                (
+                    signal_id,
+                    signal.strategy_id,
+                    signal.symbol,
+                    signal.venue,
+                    signal.direction,
+                    to_db_optional(signal.strength),
+                    signal.rationale,
+                    signal.session_id,
+                    signal.idempotency_key,
+                    self._now(),
+                ),
+            )
+        return signal_id if cursor.rowcount == 1 else None
 
     # --- intent dan keputusan --------------------------------------------------------------
 

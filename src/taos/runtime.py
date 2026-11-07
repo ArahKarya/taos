@@ -148,16 +148,18 @@ def paper_venue_name(config: TaosConfig) -> str:
     return names[0]
 
 
-def build_paper_runtime(
+def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     profile: str,
     *,
     source: MarketDataSource | None = None,
     clock: Callable[[], datetime] = _utcnow,
     with_cache: bool = True,
     reconcile_on_start: bool = True,
+    config: TaosConfig | None = None,
 ) -> PaperRuntime:
     paths = profile_paths(profile)
-    config = load_config(paths.config)
+    # Pemanggil yang sudah memuat config meneruskannya: satu sumber kebenaran per proses.
+    config = config or load_config(paths.config)
     name = paper_venue_name(config)
     venue_config = config.venues[name]
     market_source = source or BinancePublicSource(

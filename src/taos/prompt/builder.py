@@ -39,10 +39,16 @@ class PromptInputs:
     risk: RiskConfig
     toolsets: tuple[str, ...]
     started_on: date
+    strategies: str = "none"
 
 
 def inputs_from_config(
-    profile: str, config: TaosConfig, *, toolsets: tuple[str, ...], started_on: date
+    profile: str,
+    config: TaosConfig,
+    *,
+    toolsets: tuple[str, ...],
+    started_on: date,
+    strategies: str = "none",
 ) -> PromptInputs:
     return PromptInputs(
         profile=profile,
@@ -52,6 +58,7 @@ def inputs_from_config(
         risk=config.risk,
         toolsets=toolsets,
         started_on=started_on,
+        strategies=strategies,
     )
 
 
@@ -112,7 +119,7 @@ def _session(inputs: PromptInputs) -> str:
         f"- Session started: {inputs.started_on.isoformat()} (UTC date; ask a tool for the time)",
         f"- Toolsets: {', '.join(inputs.toolsets) or 'none'}",
         # Slot untuk F2 (strategi) dan F5 (memori); diisi saat sesi dibuat, lalu beku.
-        "- Active strategies: none",
+        f"- Active strategies: {inputs.strategies}",
         "- Memory snapshot: empty",
     ]
     return "\n".join(lines)

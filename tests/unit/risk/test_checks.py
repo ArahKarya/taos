@@ -315,6 +315,24 @@ def test_strategy_overrides_only_tighten() -> None:
         limits.tightened({"allowlist": D(1)})
 
 
+def test_min_stop_atr_mult_tightens_upwards() -> None:
+    """Jarak stop minimum: nilai lebih BESAR lebih ketat; menurunkannya melonggarkan (B12)."""
+    limits = RiskLimits.from_config(f.config())
+    current = limits.config.min_stop_atr_mult
+
+    assert limits.tightened({"min_stop_atr_mult": current * 2}).config.min_stop_atr_mult == (
+        current * 2
+    )
+    with pytest.raises(ValueError, match="loosen"):
+        limits.tightened({"min_stop_atr_mult": current / 2})
+
+
+@pytest.mark.parametrize("name", ["max_price_age_s", "max_orders_per_day", "require_stop_loss"])
+def test_non_decimal_limits_cannot_be_overridden(name: str) -> None:
+    with pytest.raises(ValueError, match="not a numeric"):
+        RiskLimits.from_config(f.config()).tightened({name: D(1)})
+
+
 def test_decision_cooldown_flag() -> None:
     stale = _decide(snap=f.snapshot(quotes={"BTC/USDT": f.quote(age_s=60)}))
     policy = _decide(f.intent(symbol="DOGE/USDT"))

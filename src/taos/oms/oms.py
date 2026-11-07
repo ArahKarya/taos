@@ -8,7 +8,7 @@ tetap SUBMITTING sampai rekonsiliasi memastikan nasibnya; order tidak pernah dik
 
 import logging
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -32,7 +32,7 @@ from taos.risk.breakers import PolicyRejectionBreaker, VenueErrorBreaker
 from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
 from taos.risk.killswitch import KillSwitchStore
-from taos.risk.snapshot import RiskSnapshot
+from taos.risk.snapshot import RiskLimits, RiskSnapshot
 from taos.venues.base import OrderRequest, Venue, VenueError
 
 _log = logging.getLogger("taos.oms")
@@ -86,6 +86,7 @@ class Oms:
         self.builder = builder
         self.killswitch = killswitch
         self._engine = engine
+        self._strategy_engines: dict[str, RiskEngine] = {}
         self._clock = clock
         # RLock: proteksi stop memanggil submit dari dalam sync, di thread yang sama.
         self._lock = threading.RLock()
@@ -118,6 +119,23 @@ class Oms:
             final = current.status if current else status
             return SubmitResult(decision, order_id, cid, final, decision.reason)
 
+    def register_strategy(self, strategy_id: str, overrides: Mapping[str, Decimal]) -> None:
+        """Intent strategi ini dievaluasi dengan batas yang diperketat `risk_overrides`.
+
+        `tightened` menolak override yang melonggarkan, jadi engine strategi selalu sama ketat
+        atau lebih ketat dari engine profil.
+        """
+        limits = self._engine.limits.tightened(overrides)
+        engine_hash = f"{self._engine.config_hash}+{strategy_id}"
+        with self._lock:
+            self._strategy_engines[strategy_id] = RiskEngine(limits, config_hash=engine_hash)
+
+    def limits_for(self, strategy_id: str) -> RiskLimits:
+        return self._strategy_engines.get(strategy_id, self._engine).limits
+
+    def _engine_for(self, intent: OrderIntent) -> RiskEngine:
+        return self._strategy_engines.get(intent.strategy_id, self._engine)
+
     def _evaluate(self, intent: OrderIntent) -> tuple[RiskDecision, RiskSnapshot | None]:
         # Jaring pengaman terakhir: snapshot atau engine yang error berarti intent ditolak.
         try:
@@ -126,7 +144,7 @@ class Oms:
             _log.exception("building risk snapshot failed")
             return _rejected(intent, f"snapshot error: {type(exc).__name__}"), None
         try:
-            return self._engine.evaluate(intent, snapshot), snapshot
+            return self._engine_for(intent).evaluate(intent, snapshot), snapshot
         except Exception as exc:
             _log.exception("risk engine failed")
             return _rejected(intent, f"risk engine error: {type(exc).__name__}"), snapshot
@@ -258,7 +276,13 @@ class Oms:
                 self.cancel(record.client_order_id)
 
     def close_position(
-        self, venue: str, symbol: str, *, origin: Origin, reason: str
+        self,
+        venue: str,
+        symbol: str,
+        *,
+        origin: Origin,
+        reason: str,
+        signal_id: str | None = None,
     ) -> SubmitResult | None:
         with self._lock:
             self.sync()  # status order dan saldo terkini sebelum menghitung qty
@@ -284,6 +308,7 @@ class Oms:
                 reduce_only=True,
                 origin=origin,
                 strategy_id=position.strategy_id or "",
+                signal_id=signal_id,
                 rationale=reason,
             )
             result = self.submit(intent, role="close")
@@ -417,6 +442,9 @@ class Oms:
             position = update.position
             if record.role == "entry":
                 position = _with_entry_stop(position, record)
+                if position.strategy_id is None and record.strategy_id:
+                    # Posisi milik strategi yang membukanya (FR-JRN-02, keluar oleh strategi itu).
+                    position = replace(position, strategy_id=record.strategy_id)
             self.journal.update_fill_totals(
                 conn, record.id, qty=fill.qty, net=update.net_qty, price=fill.price
             )

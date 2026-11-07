@@ -130,3 +130,22 @@ def test_system_prompt_is_frozen() -> None:
 
     with pytest.raises(AttributeError):
         prompt.text = "x"  # type: ignore[misc]
+
+
+def test_active_strategies_slot_is_filled_at_session_start() -> None:
+    from datetime import date  # noqa: PLC0415
+
+    from taos.config.schema import TaosConfig  # noqa: PLC0415
+    from taos.prompt.builder import build_system_prompt, inputs_from_config  # noqa: PLC0415
+
+    inputs = inputs_from_config(
+        "demo",
+        TaosConfig(),
+        toolsets=("trade",),
+        started_on=date(2026, 11, 8),
+        strategies="ema-trend-4h (script, 4h, BTC/USDT)",
+    )
+
+    text = build_system_prompt(inputs).text
+
+    assert "- Active strategies: ema-trend-4h (script, 4h, BTC/USDT)" in text

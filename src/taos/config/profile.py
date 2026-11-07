@@ -8,6 +8,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from importlib import resources
 from pathlib import Path
 from typing import cast
 
@@ -59,6 +60,10 @@ class ProfilePaths:
     @property
     def logs(self) -> Path:
         return self.root / "logs"
+
+    @property
+    def skills(self) -> Path:
+        return self.root / "skills"
 
 
 @dataclass(frozen=True)
@@ -114,6 +119,7 @@ def init_profile(name: str, *, force: bool = False) -> InitResult:
 def _populate(paths: ProfilePaths) -> None:
     paths.root.chmod(_PRIVATE_DIR)
     paths.logs.mkdir(mode=_PRIVATE_DIR)
+    _copy_example_strategies(paths.skills)
     paths.config.write_text(render_default_config(), encoding="utf-8")
     _write_private(paths.env, _env_template())
     databases: tuple[tuple[Path, db.DatabaseKind], ...] = (
@@ -122,6 +128,18 @@ def _populate(paths: ProfilePaths) -> None:
     )
     for path, kind in databases:
         db.open_database(path, kind).close()
+
+
+def _copy_example_strategies(target: Path) -> None:
+    """Strategi contoh dari paket (status `draft`: tidak berjalan sampai operator mengaktifkan)."""
+    target.mkdir(mode=_PRIVATE_DIR)
+    examples = resources.files("taos.skills.examples")
+    for entry in examples.iterdir():
+        skill = entry.joinpath("SKILL.md")
+        if entry.is_dir() and skill.is_file():
+            folder = target / entry.name
+            folder.mkdir(mode=_PRIVATE_DIR)
+            (folder / "SKILL.md").write_text(skill.read_text("utf-8"), encoding="utf-8")
 
 
 def _backup(paths: ProfilePaths) -> Path:

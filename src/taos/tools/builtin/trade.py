@@ -136,6 +136,8 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
         trigger_price=trigger,
         attached_stop_loss=stop,
         origin="agent",  # dipaksa kode; model tidak bisa memilih origin (FR-SEC-07)
+        strategy_id=ctx.strategy_id,
+        signal_id=ctx.signal_id,
         rationale=rationale[:2000],
         session_id="" if session == NO_SESSION else session,
     )

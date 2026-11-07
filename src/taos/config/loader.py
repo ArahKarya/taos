@@ -63,11 +63,16 @@ _StrictSafeLoader.add_constructor("tag:yaml.org,2002:float", _float_as_text)
 _StrictSafeLoader.add_constructor("tag:yaml.org,2002:int", _plain_int)
 
 
-def parse_config(text: str) -> TaosConfig:
+def strict_yaml(text: str) -> object:
+    """YAML dengan aturan ketat config (dipakai juga frontmatter strategi)."""
     try:
-        data: object = yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506 - SafeLoader turunan
+        return yaml.load(text, Loader=_StrictSafeLoader)  # noqa: S506 - SafeLoader turunan
     except yaml.YAMLError as exc:
         raise ConfigError(f"invalid YAML: {exc}") from exc
+
+
+def parse_config(text: str) -> TaosConfig:
+    data = strict_yaml(text)
     if data is None:
         data = {}
     if not isinstance(data, dict):

@@ -93,6 +93,10 @@ class RiskSnapshot:
         return replace(self, active_orders=(*self.active_orders, order))
 
 
+# Batas yang makin ketat jika nilainya makin besar; batas lain makin ketat jika makin kecil.
+_HIGHER_IS_STRICTER = frozenset({"min_stop_atr_mult"})
+
+
 @dataclass(frozen=True)
 class RiskLimits:
     """Batas efektif: config profil, yang hanya boleh diperketat oleh strategi."""
@@ -116,7 +120,8 @@ class RiskLimits:
             current = getattr(self.config, name, None)
             if not isinstance(current, Decimal):
                 raise ValueError(f"risk override {name!r} is not a numeric risk limit")
-            if value > current:
+            looser = value < current if name in _HIGHER_IS_STRICTER else value > current
+            if looser:
                 raise ValueError(
                     f"risk override {name}={value} would loosen the profile limit {current}"
                 )
