@@ -13,6 +13,7 @@ from taos.core.session_store import SessionStore
 from taos.core.stop_gate import TurnView
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import NormalizedResponse, ToolCall, Usage
+from taos.marketdata.source import MarketDataError
 from taos.prompt.builder import SystemPrompt
 from taos.tools.builtin.trading import TRADING_TOOLSETS, unread_order_checker
 from taos.tools.dispatch import Dispatcher, ToolResult
@@ -131,24 +132,84 @@ def test_checker_passes_known_outcomes(status: str | None) -> None:
     assert unread_order_checker(_view(_order_result("propose_order", status))) is None
 
 
-@pytest.mark.parametrize("reader", ["get_open_orders", "get_trade", "get_positions"])
-def test_checker_clears_after_status_is_read(reader: str) -> None:
+def _read(name: str, content: str) -> ToolResult:
+    return ToolResult("c9", name, "succeeded", json.dumps({"ok": True, "data": content}))
+
+
+@pytest.mark.parametrize("reader", ["get_open_orders", "get_trade"])
+def test_checker_clears_only_after_that_order_is_read(reader: str) -> None:
     uncertain = _order_result("propose_order", "SUBMITTING")
-    read = ToolResult("c9", reader, "succeeded", json.dumps({"ok": True, "data": []}))
 
-    assert unread_order_checker(_view(uncertain, read)) is None
-    assert unread_order_checker(_view(read, uncertain)) is not None
+    assert unread_order_checker(_view(uncertain, _read(reader, "cid-1 SUBMITTING"))) is None
+    assert unread_order_checker(_view(uncertain, _read(reader, "cid-other"))) is not None
+    assert unread_order_checker(_view(_read(reader, "cid-1"), uncertain)) is not None
 
 
-def test_checker_ignores_other_tools_failures_and_garbage() -> None:
+def test_get_positions_does_not_clear_uncertain_order() -> None:
+    uncertain = _order_result("propose_order", "SUBMITTING")
+
+    assert unread_order_checker(_view(uncertain, _read("get_positions", "cid-1"))) is not None
+
+
+def _failed(name: str, error: str) -> ToolResult:
+    return ToolResult("c1", name, "failed", json.dumps({"ok": False, "error": error}))
+
+
+@pytest.mark.parametrize(
+    "error", ["tool 'propose_order' timed out after 30s", "RuntimeError: boom", ""]
+)
+def test_checker_nudges_after_timeout_or_unexpected_failure(error: str) -> None:
+    result = _failed("propose_order", error)
+
+    assert unread_order_checker(_view(result)) is not None
+    # Tanpa client_order_id, pembacaan status apa pun menyelesaikannya.
+    assert unread_order_checker(_view(result, _read("get_open_orders", "[]"))) is None
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        "invalid arguments at qty: 0.1 is not of type 'string'",
+        "ValueError: qty must be > 0",
+        "tool 'propose_order' is currently unavailable",
+    ],
+)
+def test_checker_ignores_failures_before_sending(error: str) -> None:
+    assert unread_order_checker(_view(_failed("close_position", error))) is None
+
+
+def test_checker_ignores_other_tools_and_garbage() -> None:
     garbage = ToolResult("c2", "propose_order", "succeeded", "not json")
     listed = ToolResult("c3", "propose_order", "succeeded", "[1, 2]")
 
     assert unread_order_checker(_view(_order_result("get_price", "SUBMITTING"))) is None
-    assert (
-        unread_order_checker(_view(_order_result("propose_order", "SUBMITTING", ok=False))) is None
-    )
     assert unread_order_checker(_view(garbage, listed)) is None
+
+
+def test_s7_with_production_like_source_is_journaled(harness: Harness) -> None:
+    """Sumber produksi melempar MarketDataError/ValueError untuk simbol tak dikenal (review B15)."""
+    asked: list[str] = []
+    original = harness.stack.book.market_rules
+
+    def strict_rules(symbol: str) -> object:
+        asked.append(symbol)
+        if symbol != SYMBOL:
+            raise MarketDataError(f"HTTP 400 for {symbol}", transient=False)
+        return original(symbol)
+
+    harness.stack.book.market_rules = strict_rules  # type: ignore[method-assign]
+    for symbol in ("SCAM/USDT", "SCAM"):
+        data = harness.data("propose_order", symbol=symbol, side="buy", type="market",
+                            qty="1000", stop_loss="0.5")  # fmt: skip
+        assert (data["approved"], data["category"]) == (False, "policy")
+
+    assert "SCAM/USDT" not in asked
+    assert "SCAM" not in asked
+    rows = harness.stack.conn.execute(
+        "SELECT i.symbol, d.failure_category FROM risk_decisions d"
+        " JOIN order_intents i ON i.id = d.intent_id ORDER BY d.decided_at"
+    ).fetchall()
+    assert [r[1] for r in rows] == ["policy", "policy"]
 
 
 def test_agent_is_nudged_after_uncertain_send(harness: Harness, store: SessionStore) -> None:

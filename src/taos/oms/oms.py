@@ -338,7 +338,12 @@ class Oms:
             if old is not None and target <= old:
                 return MoveStopResult(False, f"stop {target} would loosen the current {old}", old)
             quote = self.builder.market_quote(symbol)
-            if quote is None or target >= quote.bid:
+            if quote is None or (self._clock() - quote.source_ts).total_seconds() > (
+                self.builder.max_price_age_s
+            ):
+                # Bid basi bisa lebih tinggi dari pasar: stop baru langsung tersentuh (review B15).
+                return MoveStopResult(False, "no fresh price; stop not moved", old)
+            if target >= quote.bid:
                 return MoveStopResult(False, "new stop must be below the bid (outside spread)", old)
             with self.journal.transaction() as conn:
                 stop_id = self.journal.stop_order_id(venue, symbol)

@@ -1,11 +1,13 @@
 import json
 import sqlite3
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
 
+from taos import chat
 from taos.chat import ChatOptions, run_chat
 from taos.cli import app
 from taos.config.profile import ProfilePaths, init_profile
@@ -277,3 +279,14 @@ def test_chat_trading_refuses_when_profile_is_busy() -> None:
 
     assert code == 1
     assert any("in use by another process" in line for line in output)
+    assert _sessions(paths) == []  # penolakan tidak meninggalkan sesi yatim
+
+
+def test_trading_runtime_refused_outside_paper_mode() -> None:
+    _trading_profile()
+    setup = chat._load_profile("demo")  # pyright: ignore[reportPrivateUsage]
+    live = replace(setup, config=setup.config.model_copy(update={"mode": "live"}))
+
+    with pytest.raises(chat.ChatError, match="paper only"):  # noqa: SIM117
+        with chat._trading_runtime(live, ("trade",), FakeSource()):  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+            pass

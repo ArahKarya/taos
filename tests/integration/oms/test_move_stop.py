@@ -73,3 +73,35 @@ def test_guardian_mode_updates_price_only(tmp_path: Path) -> None:
         assert (position.stop_price, position.stop_mode) == (D(98), "guardian")
     finally:
         stack.conn.close()
+
+
+def test_stale_quote_refuses_move(stack: Stack) -> None:
+    stack.buy("0.1", stop="97.00")
+    stack.clock.advance(stack.config.risk.max_price_age_s + 1)  # tanpa refresh: harga basi
+
+    result = stack.oms.move_stop("paper", SYMBOL, D(98))
+
+    assert not result.ok
+    assert "fresh price" in result.reason
+    position = stack.journal.position("paper", SYMBOL)
+    assert position is not None
+    assert position.stop_price == D(97)
+
+
+def test_failed_native_replacement_never_leaves_position_unprotected(stack: Stack) -> None:
+    stack.buy("0.1", stop="97.00")
+    stack.venue.stop_failures = 10  # pemasangan ulang stop native selalu gagal
+
+    stack.oms.move_stop("paper", SYMBOL, D(98))
+
+    position = stack.journal.position("paper", SYMBOL)
+    stop_id = stack.journal.stop_order_id("paper", SYMBOL)
+    stop = stack.journal.order(stop_id) if stop_id else None
+    protected_natively = stop is not None and stop.status in ACTIVE
+    # Fail-closed: stop native aktif, atau guardian, atau posisi ditutup darurat.
+    assert (
+        position is None
+        or position.qty == 0
+        or protected_natively
+        or position.stop_mode == "guardian"
+    )

@@ -75,8 +75,10 @@ def run_chat(  # noqa: PLR0913 - semua opsi injeksi bersifat keyword-only
     configure_logging(setup.paths.logs)
     store = SessionStore.open(setup.paths.state_db)
     try:
-        record = _open_record(options, setup, store, write)
-        with _trading_runtime(setup, record.toolsets, market_source) as trading:
+        with ExitStack() as stack:
+            record, trading = _open_with_runtime(
+                options, setup, store, write, stack=stack, source=market_source
+            )
             agent = _start_session(record, setup, store, client, write=write, trading=trading)
             if on_agent is not None:
                 on_agent(agent)
@@ -147,6 +149,25 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         ),
         stop_checkers=(unread_order_checker,) if trading is not None else (),
     )
+
+
+def _open_with_runtime(  # noqa: PLR0913 - titik perakitan sesi
+    options: ChatOptions,
+    setup: _Setup,
+    store: SessionStore,
+    write: Callable[[str], None],
+    *,
+    stack: ExitStack,
+    source: MarketDataSource | None,
+) -> tuple[SessionRecord, TradingContext | None]:
+    """Sesi baru: runtime trading dinyalakan (atau ditolak) sebelum sesi ditulis ke DB, agar
+    penolakan (mode live, profil sibuk) tidak meninggalkan sesi yatim."""
+    if options.resume is None:
+        toolsets = options.toolsets or setup.config.agent.toolsets
+        trading = stack.enter_context(_trading_runtime(setup, toolsets, source))
+        return _open_record(options, setup, store, write), trading
+    record = _open_record(options, setup, store, write)
+    return record, stack.enter_context(_trading_runtime(setup, record.toolsets, source))
 
 
 def _open_record(

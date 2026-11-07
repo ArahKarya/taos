@@ -4,14 +4,17 @@ Semua order lewat `Oms.submit` (Risk Engine -> OMS). `origin` selalu `agent` dan
 skema tidak menerima origin, batas risiko, venue, atau config dari model (FR-SEC-07, FR-TOOL-07).
 """
 
+import logging
+
 from taos.domain.rounding import floor_to_step, round_price
-from taos.domain.types import OrderIntent, OrderType, Side
+from taos.domain.types import MarketRules, OrderIntent, OrderType, Side
 from taos.obs.logging import NO_SESSION, current_session_id
 from taos.oms.oms import Oms, SubmitResult
 from taos.tools.builtin.trading_context import DECIMAL_STRING, TradingContext, text, to_decimal
 from taos.tools.registry import ToolEntry, ToolRegistry
 
 TOOLSET = "trade"
+_log = logging.getLogger("taos.tools")
 _SYMBOL = {"type": "string"}
 _ORDER_TYPES: tuple[OrderType, ...] = ("market", "limit", "stop_market", "stop_limit")
 
@@ -44,7 +47,8 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         return _result(oms.submit(intent), oms)
 
     def cancel_order(client_order_id: str) -> dict[str, object]:
-        record = oms.journal.order_by_client_id(client_order_id)
+        with oms.lock:
+            record = oms.journal.order_by_client_id(client_order_id)
         if record is None or record.venue != ctx.venue:
             raise ValueError(f"unknown order {client_order_id}")
         if record.role == "protective_stop":
@@ -68,7 +72,8 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         if share == 1:
             result = oms.close_position(ctx.venue, symbol, origin="agent", reason="agent close")
         else:
-            position = oms.journal.position(ctx.venue, symbol)
+            with oms.lock:
+                position = oms.journal.position(ctx.venue, symbol)
             if position is None or position.qty <= 0:
                 raise ValueError(f"no open position in {symbol}")
             result = oms.reduce_position(
@@ -111,10 +116,7 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
     limit = to_decimal(limit_price, "limit_price") if limit_price else None
     trigger = to_decimal(trigger_price, "trigger_price") if trigger_price else None
     stop = to_decimal(stop_loss, "stop_loss") if stop_loss else None
-    try:
-        rules = ctx.oms.venue.market_rules(symbol)
-    except (KeyError, LookupError):
-        rules = None  # simbol tak dikenal: biarkan Risk Engine menolak dan mencatatnya (S7)
+    rules = _rules_for(ctx, symbol)
     if rules is not None:
         amount = floor_to_step(amount, rules.lot_size)
         limit = round_price(limit, rules.tick_size, side=side) if limit else None
@@ -139,6 +141,22 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
     )
 
 
+def _rules_for(ctx: TradingContext, symbol: str) -> MarketRules | None:
+    """Aturan lot/tick untuk pembulatan, atau None agar Risk Engine yang menolak dan mencatat.
+
+    Simbol di luar daftar tidak pernah ditanyakan ke venue (S7: simbol buatan model tidak boleh
+    memicu panggilan jaringan atau error sebelum keputusan risk tercatat).
+    """
+    if symbol not in ctx.symbols:
+        return None
+    try:
+        with ctx.oms.lock:
+            return ctx.oms.venue.market_rules(symbol)
+    except Exception as exc:  # fail-closed: Risk Engine menolak tanpa aturan
+        _log.warning("market rules for %s unavailable: %s", symbol, exc)
+        return None
+
+
 def _result(result: SubmitResult, oms: Oms) -> dict[str, object]:
     decision = result.decision
     failed = [
@@ -146,7 +164,8 @@ def _result(result: SubmitResult, oms: Oms) -> dict[str, object]:
         for c in decision.checks
         if not c.passed
     ]
-    record = oms.journal.order(result.order_id) if result.order_id else None
+    with oms.lock:
+        record = oms.journal.order(result.order_id) if result.order_id else None
     order = None
     if record is not None:
         order = {
