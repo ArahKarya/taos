@@ -322,6 +322,7 @@ class OmsJournal:
             " stop_price, stop_mode, stop_order_id, realized_pnl, unrealized_pnl, updated_at)"
             " VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, '0', ?)"
             " ON CONFLICT (id) DO UPDATE SET qty = excluded.qty, avg_entry = excluded.avg_entry,"
+            " strategy_id = excluded.strategy_id,"
             " stop_price = excluded.stop_price, stop_mode = excluded.stop_mode,"
             " stop_order_id = excluded.stop_order_id, realized_pnl = excluded.realized_pnl,"
             " updated_at = excluded.updated_at",

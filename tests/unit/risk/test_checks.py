@@ -333,6 +333,18 @@ def test_non_decimal_limits_cannot_be_overridden(name: str) -> None:
         RiskLimits.from_config(f.config()).tightened({name: D(1)})
 
 
+@pytest.mark.parametrize(
+    "name", ["emergency_slippage_pct", "max_book_share_pct", "daily_loss_pct", "max_drawdown_pct"]
+)
+def test_limits_that_affect_exits_or_the_kill_switch_cannot_be_overridden(name: str) -> None:
+    """Memperketatnya bisa mengunci strategi di posisinya atau mematikan seluruh profil."""
+    limits = RiskLimits.from_config(f.config())
+    current = getattr(limits.config, name)
+
+    with pytest.raises(ValueError, match="cannot be overridden"):
+        limits.tightened({name: current / 2})
+
+
 def test_decision_cooldown_flag() -> None:
     stale = _decide(snap=f.snapshot(quotes={"BTC/USDT": f.quote(age_s=60)}))
     policy = _decide(f.intent(symbol="DOGE/USDT"))

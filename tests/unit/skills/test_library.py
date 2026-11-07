@@ -8,6 +8,7 @@ from taos.skills.library import (
     SignalOutcome,
     combine,
     evaluate_signal,
+    exit_holds,
     position_size,
     stop_price,
 )
@@ -102,3 +103,18 @@ def test_sizing() -> None:
                          stop=D(96)) == D(1)  # fmt: skip
     with pytest.raises(ValueError, match="below entry"):
         position_size(risk, equity=D(1000), entry=D(100), stop=D(100))
+
+
+def test_exit_holds_is_state_not_event() -> None:
+    ema = EmaCross(type="ema_cross", fast=2, slow=4)
+    falling = [str(110 - i) for i in range(10)]
+
+    assert exit_holds(ema, candles(falling)) is not None  # sudah di bawah, tanpa persilangan baru
+    assert exit_holds(ema, candles([str(100 + i) for i in range(10)])) is None
+    rsi = RsiReversion(type="rsi_reversion", period=3)
+    assert exit_holds(rsi, candles(["6", "7", "8", "9", "10"])) is not None
+    assert exit_holds(rsi, candles(["10", "9", "8", "7", "6"])) is None
+    breakout = Breakout(type="breakout", lookback=3)
+    assert exit_holds(breakout, candles(["100", "100", "100", "95"])) is not None
+    assert exit_holds(breakout, candles(["100", "100", "100", "100"])) is None
+    assert exit_holds(breakout, candles(["100"])) is None

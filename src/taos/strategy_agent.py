@@ -58,10 +58,16 @@ class StrategyAgents:
         self, strategy: Strategy, symbol: str, outcome: SignalOutcome, signal_id: str
     ) -> str:
         spec = strategy.spec
-        strategy_id = self.trading.oms.journal.ensure_strategy(
-            spec.name, spec.version, created_by=spec.created_by
+        oms = self.trading.oms
+        with oms.lock:  # koneksi journal dibagi dengan thread guardian
+            strategy_id = oms.journal.ensure_strategy(
+                spec.name, spec.version, created_by=spec.created_by
+            )
+        # Agent hanya melihat simbol strategi ini, bukan seluruh allowlist (review silang #48).
+        symbols = tuple(s for s in spec.symbols if s in self.trading.symbols)
+        context = replace(
+            self.trading, strategy_id=strategy_id, signal_id=signal_id, symbols=symbols
         )
-        context = replace(self.trading, strategy_id=strategy_id, signal_id=signal_id)
         registry = ToolRegistry()
         register_trading_tools(registry, context)
         agent = self._agent(TRADING_TOOLSETS, registry, (unread_order_checker,))

@@ -88,3 +88,43 @@ def test_position_inherits_strategy_and_close_links_signal(tmp_path: Path) -> No
         assert row == (signal_id, strategy_id)
     finally:
         stack.conn.close()
+
+
+# --- review silang #48: kepemilikan posisi berpindah setelah flat ---------------------------
+
+
+def _flatten(stack: object) -> None:
+    stack.set_price("90", "90.02")  # type: ignore[attr-defined]
+    stack.tick()  # type: ignore[attr-defined]
+    stack.set_price("99.99", "100.01")  # type: ignore[attr-defined]
+
+
+def test_owner_resets_when_flat_then_operator_reopens(tmp_path: Path) -> None:
+    stack = make_stack(tmp_path)
+    try:
+        strategy_id = stack.journal.ensure_strategy("a", "1.0.0", created_by="operator")
+        stack.buy("0.1", strategy_id=strategy_id)
+        _flatten(stack)  # stop tersentuh
+        stack.buy("0.1")  # operator membuka posisi baru
+
+        position = stack.journal.position("paper", "BTC/USDT")
+        assert position is not None
+        assert position.qty > 0
+        assert position.strategy_id is None
+    finally:
+        stack.conn.close()
+
+
+def test_strategy_owns_position_reopened_after_operator(tmp_path: Path) -> None:
+    stack = make_stack(tmp_path)
+    try:
+        stack.buy("0.1")
+        _flatten(stack)
+        strategy_id = stack.journal.ensure_strategy("a", "1.0.0", created_by="operator")
+        stack.buy("0.1", strategy_id=strategy_id)
+
+        position = stack.journal.position("paper", "BTC/USDT")
+        assert position is not None
+        assert position.strategy_id == strategy_id
+    finally:
+        stack.conn.close()

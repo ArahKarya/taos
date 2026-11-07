@@ -52,6 +52,31 @@ def combine(outcomes: Sequence[SignalOutcome]) -> SignalOutcome:
     return SignalOutcome(None, reasons)
 
 
+def exit_holds(spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]) -> str | None:
+    """Kondisi keluar yang MASIH berlaku (bukan hanya di candle persilangan).
+
+    Masuk memakai event agar tidak membeli di tengah tren; keluar memakai keadaan agar exit yang
+    gagal sementara dicoba lagi di jadwal berikutnya (review silang #48).
+    """
+    closes = [c.close for c in candles]
+    if isinstance(spec, EmaCross):
+        fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
+        if slow and fast[-1] < slow[-1]:
+            return f"EMA{spec.fast} below EMA{spec.slow}"
+        return None
+    if isinstance(spec, RsiReversion):
+        series = ind.rsi(closes, spec.period)
+        return (
+            f"RSI{spec.period} above {_fmt(spec.high)}"
+            if series and series[-1] > spec.high
+            else None
+        )
+    if len(candles) < spec.lookback + 1:
+        return None
+    low = min(c.low for c in candles[-spec.lookback - 1 : -1])
+    return f"close below {spec.lookback}-bar low" if candles[-1].close < low else None
+
+
 def _ema_cross(spec: EmaCross, candles: Sequence[Candle]) -> SignalOutcome:
     closes = [c.close for c in candles]
     fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)

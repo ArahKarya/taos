@@ -290,3 +290,112 @@ def test_symbol_error_is_contained(stack: Stack) -> None:
     [step] = _run(_runner(stack, strategy, Broken(stack)), strategy)
 
     assert (step.status, step.detail) == ("error", "RuntimeError")  # type: ignore[attr-defined]
+
+
+# --- review silang #48 -----------------------------------------------------------------------
+
+
+def test_failed_exit_is_retried_on_next_run(stack: Stack) -> None:
+    """Exit memakai keadaan: candle berikutnya masih 'EMA cepat di bawah' -> coba tutup lagi."""
+    strategy = example()
+    market = ScriptedMarket(stack)
+    runner = _runner(stack, strategy, market)
+    _run(runner, strategy)
+    stack.market.quotes.clear()  # tidak ada harga: penutupan ditolak sementara
+
+    market.closes = list(CROSS_DOWN)
+    [failed] = _run(runner, strategy)
+    assert failed.status == "rejected", failed  # type: ignore[attr-defined]
+    assert stack.journal.position("paper", SYMBOL).qty > 0  # type: ignore[union-attr]
+
+    # Candle berikutnya datang 4 jam kemudian: cooldown transien sudah lama lewat.
+    stack.clock.advance(stack.config.risk.transient_cooldown_s + 1)
+    stack.refresh()
+    market.closes = [*CROSS_DOWN, D(96)]  # candle baru, tanpa persilangan baru
+    [retried] = _run(runner, strategy)
+
+    assert retried.status == "submitted", retried  # type: ignore[attr-defined]
+    assert stack.journal.position("paper", SYMBOL).qty == 0  # type: ignore[union-attr]
+
+
+def test_errored_schedule_is_retried_next_minute(stack: Stack) -> None:
+    calls = {"n": 0}
+
+    class Flaky(ScriptedMarket):
+        def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("feed blip")
+            return super().candles(symbol, timeframe, limit)
+
+    strategy = example()
+    runner = _runner(stack, strategy, Flaky(stack))
+    due = datetime(2026, 11, 2, 4, 5, tzinfo=UTC)
+
+    assert [r.status for r in runner.tick(due)] == ["error"]
+    assert runner.tick(due + timedelta(seconds=20)) == []  # sekali per menit
+    assert [r.status for r in runner.tick(due + timedelta(minutes=1))] == ["submitted"]
+    assert runner.tick(due + timedelta(minutes=2)) == []  # sukses: tidak diulang
+
+
+def test_slow_tick_catches_up_missed_schedule(stack: Stack) -> None:
+    strategy = example()
+    runner = _runner(stack, strategy, ScriptedMarket(stack))
+    before = datetime(2026, 11, 2, 4, 3, tzinfo=UTC)
+
+    assert runner.tick(before) == []
+    # Tick berikutnya baru datang pukul 04:09 (mis. sesi LLM lama); jadwal 04:05 terlewat.
+    assert [r.status for r in runner.tick(before + timedelta(minutes=6))] == ["submitted"]
+
+
+def test_unfinished_candle_is_not_used_even_if_marked_closed(stack: Stack) -> None:
+    strategy = example()
+    market = ScriptedMarket(stack)
+    runner = _runner(stack, strategy, market)
+    last_open = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(hours=4 * (len(CROSS_UP) - 1))
+
+    early = runner.run_strategy(strategy, runner.strategy_ids["ema-trend-4h"],
+                                now=last_open + timedelta(hours=4, seconds=5))  # fmt: skip
+    late = runner.run_strategy(strategy, runner.strategy_ids["ema-trend-4h"],
+                               now=last_open + timedelta(hours=4, minutes=5))  # fmt: skip
+
+    assert early[0].status == "no_signal"  # candle persilangan belum lewat margin tutup
+    assert late[0].status == "submitted"
+
+
+def test_version_bump_does_not_retrade_candle(stack: Stack) -> None:
+    v1 = example()
+    runner = _runner(stack, v1, ScriptedMarket(stack))
+    _run(runner, v1)
+    stack.set_price("90", "90.02")
+    stack.tick()
+    stack.set_price("99.99", "100.01")
+
+    v2 = example(version="1.1.0")
+    runner2 = _runner(stack, v2, ScriptedMarket(stack))
+    [step] = _run(runner2, v2)
+
+    assert step.status == "duplicate"  # type: ignore[attr-defined]
+
+
+def test_journal_writes_wait_for_the_oms_lock(stack: Stack) -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    strategy = example()
+    runner = _runner(stack, strategy, ScriptedMarket(stack))
+    held = threading.Event()
+
+    def guardian_like() -> None:
+        with stack.oms.lock:
+            held.set()
+            time.sleep(0.3)
+
+    thread = threading.Thread(target=guardian_like)
+    thread.start()
+    held.wait()
+    started = time.monotonic()
+    _run(runner, strategy)
+    thread.join()
+
+    assert time.monotonic() - started >= 0.25  # menunggu, bukan menulis bersamaan

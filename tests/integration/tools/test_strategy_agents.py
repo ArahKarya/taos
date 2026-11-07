@@ -125,3 +125,39 @@ def test_llm_full_order_is_linked_to_signal(harness: Harness, store: SessionStor
         ("playbook says go",),
     ).fetchone()
     assert row == (strategy_id, signal_id, "agent")
+
+
+def test_llm_full_scope_one_entry_and_ownership(harness: Harness, store: SessionStore) -> None:
+    strategy = example(decision_mode="llm_full")
+    journal = harness.stack.journal
+    strategy_id = journal.ensure_strategy("ema-trend-4h", "1.0.0", created_by="operator")
+    signal_id = journal.record_signal(SignalRecord(strategy_id, SYMBOL, "paper", "long", "k2"))
+    assert signal_id is not None
+    order = {"symbol": SYMBOL, "side": "buy", "type": "market", "qty": "0.05", "stop_loss": "97"}
+    agents = _agents(
+        harness, store,
+        use("propose_order", **order),
+        use("propose_order", **order),  # entry kedua untuk sinyal yang sama
+        say("done"),
+    )  # fmt: skip
+
+    agents.decide(strategy, SYMBOL, SignalOutcome("long", "cross"), signal_id)
+
+    entries = harness.stack.conn.execute(
+        "SELECT COUNT(*) FROM order_intents WHERE signal_id = ? AND side = 'buy'", (signal_id,)
+    ).fetchone()[0]
+    assert entries == 1
+
+
+def test_llm_full_cannot_close_foreign_position(harness: Harness, store: SessionStore) -> None:
+    harness.stack.buy("0.1")  # posisi operator
+    strategy = example(decision_mode="llm_full")
+    journal = harness.stack.journal
+    strategy_id = journal.ensure_strategy("ema-trend-4h", "1.0.0", created_by="operator")
+    signal_id = journal.record_signal(SignalRecord(strategy_id, SYMBOL, "paper", "flat", "k3"))
+    assert signal_id is not None
+    agents = _agents(harness, store, use("close_position", symbol=SYMBOL), say("closed"))
+
+    agents.decide(strategy, SYMBOL, SignalOutcome("flat", "cross down"), signal_id)
+
+    assert harness.stack.journal.position("paper", SYMBOL).qty > 0  # type: ignore[union-attr]

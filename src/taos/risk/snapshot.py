@@ -95,6 +95,19 @@ class RiskSnapshot:
 
 # Batas yang makin ketat jika nilainya makin besar; batas lain makin ketat jika makin kecil.
 _HIGHER_IS_STRICTER = frozenset({"min_stop_atr_mult"})
+# Hanya batas yang berlaku untuk order PEMBUKA boleh di-override strategi. Batas yang juga
+# berlaku saat keluar (R7 emergency slippage, R13 book share) bisa mengunci strategi di posisinya;
+# R15/R16 memicu kill switch seluruh profil (review silang #48).
+OVERRIDABLE_LIMITS = frozenset(
+    {
+        "max_order_pct",
+        "max_asset_exposure_pct",
+        "max_gross_exposure_pct",
+        "max_risk_per_trade_pct",
+        "max_price_deviation_pct",
+        "min_stop_atr_mult",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -118,6 +131,8 @@ class RiskLimits:
         updates: dict[str, Decimal] = {}
         for name, value in overrides.items():
             current = getattr(self.config, name, None)
+            if isinstance(current, Decimal) and name not in OVERRIDABLE_LIMITS:
+                raise ValueError(f"risk override {name!r} cannot be overridden by a strategy")
             if not isinstance(current, Decimal):
                 raise ValueError(f"risk override {name!r} is not a numeric risk limit")
             looser = value < current if name in _HIGHER_IS_STRICTER else value > current
