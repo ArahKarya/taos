@@ -317,6 +317,7 @@ class OmsJournal:
         position: Position,
         *,
         dust_qty: Decimal = _ZERO,
+        dust_cost: Decimal = _ZERO,
         stop_order_id: str | None = None,
     ) -> None:
         conn.execute(
@@ -343,8 +344,8 @@ class OmsJournal:
             ),
         )
         if dust_qty > 0:
-            # Dust diakumulasi terpisah dan tidak pernah dianggap bagian dari posisi.
-            self._add_dust(conn, position, dust_qty)
+            # Dust diakumulasi terpisah sampai entry berikutnya menggabungkannya (#50).
+            self._add_dust(conn, position, dust_qty, dust_cost)
 
     def track_trade(
         self,
@@ -411,6 +412,12 @@ class OmsJournal:
                 "UPDATE trades SET closed_at = ?, realized_pnl = ? WHERE id = ?",
                 (at.isoformat(), to_db(pnl), row[0]),
             )
+
+    def dust_cost(self, venue: str, symbol: str) -> Decimal:
+        row = self.connection.execute(
+            "SELECT dust_cost FROM positions WHERE venue = ? AND symbol = ?", (venue, symbol)
+        ).fetchone()
+        return from_db(row[0]) if row else _ZERO
 
     def dust_qty(self, venue: str, symbol: str) -> Decimal:
         row = self.connection.execute(
@@ -537,16 +544,37 @@ class OmsJournal:
         ).fetchone()
         return from_db(row[0]), from_db(row[1]), from_db_optional(row[2])
 
-    def _add_dust(self, conn: sqlite3.Connection, position: Position, dust: Decimal) -> None:
+    def _add_dust(
+        self, conn: sqlite3.Connection, position: Position, dust: Decimal, cost: Decimal
+    ) -> None:
+        key = position_id(position.venue, position.symbol)
         row = conn.execute(
-            "SELECT dust_qty FROM positions WHERE id = ?",
-            (position_id(position.venue, position.symbol),),
+            "SELECT dust_qty, dust_cost FROM positions WHERE id = ?", (key,)
         ).fetchone()
-        total = from_db(row[0]) + dust if row else dust
+        old_qty = from_db(row[0]) if row else _ZERO
+        old_cost = from_db(row[1]) if row else _ZERO
+        if old_qty > 0 and old_cost <= 0 and dust > 0:
+            # Dust warisan tanpa biaya (sebelum migrasi 0005): dinilai di harga rata-rata dust baru.
+            old_cost = old_qty * cost / dust
+        qty = old_qty + dust
+        total_cost = old_cost + cost
         conn.execute(
-            "UPDATE positions SET dust_qty = ? WHERE id = ?",
-            (to_db(total), position_id(position.venue, position.symbol)),
+            "UPDATE positions SET dust_qty = ?, dust_cost = ? WHERE id = ?",
+            (to_db(qty), to_db(total_cost), key),
         )
+
+    def take_dust(
+        self, conn: sqlite3.Connection, venue: str, symbol: str
+    ) -> tuple[Decimal, Decimal]:
+        """Ambil (qty, biaya) dust dan nolkan; dipakai saat entry baru menggabungkannya (#50)."""
+        key = position_id(venue, symbol)
+        row = conn.execute(
+            "SELECT dust_qty, dust_cost FROM positions WHERE id = ?", (key,)
+        ).fetchone()
+        if row is None:
+            return _ZERO, _ZERO
+        conn.execute("UPDATE positions SET dust_qty = '0', dust_cost = '0' WHERE id = ?", (key,))
+        return from_db(row[0]), from_db(row[1])
 
     def _orders(self, where: str, params: tuple[object, ...]) -> list[OrderRecord]:
         rows = self.connection.execute(_ORDER_QUERIES[where], params).fetchall()

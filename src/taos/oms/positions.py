@@ -22,6 +22,7 @@ class PositionUpdate:
     realized_delta: Decimal
     net_qty: Decimal
     dust_qty: Decimal
+    dust_cost: Decimal = _ZERO  # biaya perolehan dust (qty x harga rata-rata saat terbentuk)
 
 
 def apply_fill(
@@ -74,7 +75,7 @@ def _sell(position: Position, fill: Fill, rules: MarketRules) -> PositionUpdate:
         # Posisi flat tidak punya pemilik; pembuka berikutnya menjadi pemiliknya (review #48).
         strategy_id=position.strategy_id if remaining > 0 else None,
     )
-    return PositionUpdate(updated, realized, fill.qty, dust)
+    return PositionUpdate(updated, realized, fill.qty, dust, dust * position.avg_entry)
 
 
 def _is_dust(qty: Decimal, price: Decimal, rules: MarketRules) -> bool:

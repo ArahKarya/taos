@@ -7,6 +7,7 @@ tetap SUBMITTING sampai rekonsiliasi memastikan nasibnya; order tidak pernah dik
 """
 
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -41,6 +42,8 @@ STOP_RETRIES = 3
 FILL_LOOKBACK = timedelta(seconds=5)
 # Snapshot PnL lebih tua dari ini dicatat ulang sebelum evaluasi (PnlRecorder: tiap 60 detik).
 PNL_STALE_AFTER = timedelta(minutes=3)
+# Dust hanya digabung bila nilainya <= faktor ini x max(min_notional, satu lot) (#50).
+MAX_DUST_MERGE_FACTOR = Decimal(2)
 SYSTEM_ACTOR = "system"
 
 
@@ -445,7 +448,8 @@ class Oms:
             if not self.journal.record_fill(conn, record.id, fill):
                 return False
             current = self.journal.position(record.venue, record.symbol)
-            update = apply_fill(current, fill, rules, venue=record.venue)
+            base = self._with_dust(conn, record, current, fill)
+            update = apply_fill(base, fill, rules, venue=record.venue)
             position = update.position
             if record.role == "entry":
                 position = _with_entry_stop(position, record)
@@ -461,9 +465,50 @@ class Oms:
                 conn,
                 position,
                 dust_qty=update.dust_qty,
+                dust_cost=update.dust_cost,
                 stop_order_id=stop_id if position.qty > 0 else None,
             )
         return True
+
+    def _with_dust(
+        self, conn: sqlite3.Connection, record: OrderRecord, current: Position | None, fill: Fill
+    ) -> Position | None:
+        """Entry saat flat menggabungkan dust ke posisi baru, dengan biaya asalnya (#50).
+
+        Tanpa ini dust tertinggal setiap trade (fee beli dipotong dalam base asset, penjualan
+        dibulatkan ke lot) dan menumpuk tanpa batas di luar stop proteksi. Batas (review B15):
+        - hanya yang benar-benar ada di venue (dust yang sudah dikonversi/ditarik dibuang);
+        - hanya bila nilainya kecil; dust besar (warisan) dibiarkan tercatat seperti sebelumnya,
+          karena penggabungan melewati Risk Engine (R9/R10);
+        - dust bisa berasal dari strategi lain; biayanya ikut, sehingga total PnL tetap kekal.
+        """
+        flat = current is None or current.qty <= 0
+        if fill.side != "buy" or record.role != "entry" or not flat:
+            return current
+        rules = self.venue.market_rules(record.symbol)
+        recorded = self.journal.dust_qty(record.venue, record.symbol)
+        cap = max(rules.min_notional, rules.lot_size * fill.price) * MAX_DUST_MERGE_FACTOR
+        if recorded <= 0 or recorded * fill.price > cap:
+            return current
+        dust, cost = self.journal.take_dust(conn, record.venue, record.symbol)
+        held = self._base_total(rules.base) - (fill.qty - _base_fee(fill, rules.base))
+        merged = min(dust, max(held, _ZERO))
+        if merged < dust:
+            _log.warning(
+                "dust %s for %s not at venue; dropped %s", dust, record.symbol, dust - merged
+            )
+        if merged <= 0:
+            return current
+        cost = (cost if cost > 0 else dust * fill.price) * merged / dust
+        base = current or Position(record.venue, record.symbol, _ZERO, _ZERO)
+        return replace(base, qty=merged, avg_entry=cost / merged)
+
+    def _base_total(self, asset: str) -> Decimal:
+        try:
+            balance = self.venue.balances().get(asset)
+        except VenueError:
+            return _ZERO  # saldo tak terbaca: jangan menggabungkan apa pun (fail-closed)
+        return balance.total if balance else _ZERO
 
     def _refresh_statuses(self) -> None:
         for record in self.journal.active_orders(self.venue.name):
@@ -623,6 +668,10 @@ class Oms:
 
 
 # --- fungsi bantu --------------------------------------------------------------------------
+
+
+def _base_fee(fill: Fill, base: str) -> Decimal:
+    return fill.fee if fill.fee_asset == base else _ZERO
 
 
 def _same_day(first: datetime, second: datetime) -> bool:
