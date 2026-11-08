@@ -103,6 +103,13 @@ class VenueConfig(BaseModel):
     )
 
     @model_validator(mode="after")
+    def _testnet_without_override(self) -> Self:
+        # Testnet dengan base URL lain bisa diam-diam mengirim order ke produksi (review #60).
+        if self.testnet and self.base_url is not None:
+            raise ValueError("testnet and base_url cannot be combined")
+        return self
+
+    @model_validator(mode="after")
     def _ccxt_needs_exchange(self) -> Self:
         if self.type == "ccxt" and self.exchange is None:
             raise ValueError("exchange is required when type is 'ccxt'")

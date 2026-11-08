@@ -54,6 +54,7 @@ def test_market_buy_fill_with_base_fee() -> None:
     ack = venue.place(_buy())
     [fill] = venue.fetch_fills(datetime(2020, 1, 1, tzinfo=UTC))
 
+    assert fill.venue_fill_id == "BTCUSDT:1"  # id trade Binance hanya unik per simbol
     assert ack.accepted
     assert ack.status == "FILLED"
     assert fill.client_order_id == "taos-aa-bb-e1"
@@ -114,7 +115,11 @@ def test_insufficient_funds_is_a_clean_rejection_without_the_signed_url() -> Non
         (ccxt.RequestTimeout("binance timeout"), True),
         (ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}'), True),
         (ccxt.ExchangeNotAvailable("binance 503"), True),
-        (ccxt.InvalidNonce('binance {"code":-1021,"msg":"Timestamp outside recvWindow"}'), True),
+        # -1006/-1000: Binance tidak tahu apakah order dieksekusi -> tidak pasti, bukan ditolak.
+        (ccxt.OperationFailed('binance {"code":-1006,"msg":"Execution status unknown"}'), True),
+        (ccxt.OperationFailed('binance {"code":-1000,"msg":"An unknown error occurred"}'), True),
+        (ccxt.BadResponse("binance returned malformed json"), True),
+        (ccxt.ExchangeError('binance {"code":-9999,"msg":"something new"}'), True),
         (ccxt.AuthenticationError('binance {"code":-2015,"msg":"Invalid API-key"}'), False),
     ],
 )
@@ -225,3 +230,103 @@ def test_unexpected_library_errors_are_transient_venue_errors() -> None:
     with pytest.raises(VenueError) as caught:
         _venue(fake).balances()
     assert caught.value.transient
+
+
+def test_timestamp_rejection_resyncs_the_clock_and_retries_once() -> None:
+    fake = FakeBinance()
+    fake.fail_next = ccxt.InvalidNonce('binance {"code":-1021,"msg":"Timestamp ahead"}')
+
+    ack = _venue(fake).place(_buy())
+
+    assert ack.accepted
+    assert fake.resyncs == 1
+    assert len(fake.trades) == 1  # tepat satu order
+
+
+def test_unknown_status_is_never_reported_as_alive() -> None:
+    fake = FakeBinance()
+    venue = _venue(fake)
+    venue.place(_buy())
+    fake.orders["taos-aa-bb-e1"]["status"] = "SOMETHING_NEW"
+
+    with pytest.raises(VenueError) as caught:
+        venue.get_order("taos-aa-bb-e1")
+    assert caught.value.transient
+
+
+def test_fills_are_paginated_past_one_page() -> None:
+    from taos.venues import binance  # noqa: PLC0415
+
+    fake = FakeBinance(usdt="100000")
+    venue = _venue(fake)
+    for i in range(5):
+        venue.place(_buy(cid=f"taos-aa-bb-e{i}", qty="0.01"))
+    original = binance.PAGE
+    binance.PAGE = 2
+    try:
+        fills = venue.fetch_fills(datetime(2020, 1, 1, tzinfo=UTC))
+    finally:
+        binance.PAGE = original
+    assert len(fills) == 5
+    assert len({f.venue_fill_id for f in fills}) == 5
+
+
+def test_transient_error_while_mapping_a_fill_fails_the_sync() -> None:
+    fake = FakeBinance()
+    _venue(fake).place(_buy())
+    fresh = _venue(fake)  # setelah restart: orderId belum dipetakan
+    original = fake.private_get_order
+
+    def flaky(params):  # type: ignore[no-untyped-def]
+        raise ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}')
+
+    fake.private_get_order = flaky  # type: ignore[method-assign]
+    with pytest.raises(VenueError) as caught:
+        fresh.fetch_fills(datetime(2020, 1, 1, tzinfo=UTC))
+    assert caught.value.transient
+    fake.private_get_order = original  # type: ignore[method-assign]
+    assert len(fresh.fetch_fills(datetime(2020, 1, 1, tzinfo=UTC))) == 1
+
+
+def test_capabilities_degrade_to_guardian_when_rules_fail() -> None:
+    fake = FakeBinance()
+    fake.fail_next = ccxt.ExchangeNotAvailable("binance 503")
+
+    assert _venue(fake).capabilities().native_stop is False
+
+
+def test_market_rules_refresh_after_ttl_and_stale_status_fails_closed() -> None:
+    from datetime import timedelta  # noqa: PLC0415
+
+    class Clock:
+        now = datetime(2026, 11, 8, tzinfo=UTC)
+
+        def __call__(self) -> datetime:
+            return self.now
+
+    clock = Clock()
+    fake = FakeBinance()
+    venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
+    assert venue.is_tradable(SYMBOL)
+    clock.now += timedelta(minutes=11)
+    fake.fail_next = ccxt.ExchangeNotAvailable("binance 503")
+    assert not venue.is_tradable(SYMBOL)  # status basi tidak dipercaya
+    assert venue.market_rules(SYMBOL).lot_size == D("0.00001")  # aturan basi tetap dipakai
+
+
+def test_withdraw_check_does_not_hide_transient_errors() -> None:
+    fake = FakeBinance()
+    fake.fail_next = ccxt.RequestTimeout("binance timeout")
+    with pytest.raises(VenueError):
+        _venue(fake).withdrawals_enabled()
+
+
+def test_errors_carry_no_exception_chain() -> None:
+    fake = FakeBinance()
+    fake.fail_next = ccxt.ExchangeNotAvailable(
+        "binance GET " + "https://api.binance.com/x?signature=s"
+    )
+    with pytest.raises(VenueError) as caught:
+        _venue(fake).balances()
+    assert caught.value.__context__ is None
+    assert caught.value.__cause__ is None

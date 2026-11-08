@@ -44,6 +44,11 @@ class FakeBinance:
         self.fail_next: Exception | None = None
         self.withdrawals: bool | None = False
         self.skew_ms = 0
+        self.trade_calls = 0
+        self.resyncs = 0
+        import time  # noqa: PLC0415
+
+        self.now_ms = int(time.time() * 1000) - 60_000
 
     def _maybe_fail(self) -> None:
         if self.fail_next is not None:
@@ -71,7 +76,8 @@ class FakeBinance:
 
     def sapi_get_account_apirestrictions(self, params: Mapping[str, object]) -> object:
         if self.withdrawals is None:
-            raise ccxt.BadRequest('binance {"code":-1,"msg":"not on testnet"}')
+            raise ccxt.NotSupported("binance sapi is not available on the testnet")
+        self._maybe_fail()
         return {"enableWithdrawals": self.withdrawals, "enableSpotAndMarginTrading": True}
 
     # --- order -----------------------------------------------------------------------------
@@ -111,7 +117,7 @@ class FakeBinance:
             "symbol": order["symbol"], "id": len(self.trades) + 1, "orderId": order["orderId"],
             "price": f"{price:f}", "qty": f"{qty:f}", "commission": f"{commission:f}",
             "commissionAsset": "BTC" if buy else "USDT",
-            "time": 1_762_560_000_000 + len(self.trades),
+            "time": self.now_ms + len(self.trades),
             "isBuyer": buy,
         })  # fmt: skip
 
@@ -147,8 +153,16 @@ class FakeBinance:
     def private_get_mytrades(self, params: Mapping[str, object]) -> object:
         self._maybe_fail()
         start = int(str(params.get("startTime", "0")))
-        return [
+        end = int(str(params.get("endTime", str(2**62))))
+        limit = int(str(params.get("limit", "500")))
+        self.trade_calls += 1
+        rows = [
             t
             for t in self.trades
-            if t["symbol"] == params["symbol"] and int(str(t["time"])) >= start
+            if t["symbol"] == params["symbol"] and start <= int(str(t["time"])) <= end
         ]
+        return rows[:limit]
+
+    def load_time_difference(self) -> object:
+        self.resyncs += 1
+        return 0

@@ -18,7 +18,8 @@ from taos.venues.binance import BinanceVenue, RawBinance
 
 API_KEY = "BINANCE_API_KEY"
 API_SECRET = "BINANCE_API_SECRET"  # noqa: S105 - nama rahasia, bukan nilainya
-MAX_CLOCK_SKEW_MS = 1000
+_MAIN_HOST = "https://api.binance.com"
+MAX_CLOCK_SKEW_MS = 500  # Binance menolak timestamp > 1000 ms di depan server
 CheckStatus = Literal["ok", "warn", "fail"]
 
 
@@ -46,10 +47,13 @@ def build_client(config: VenueConfig, secrets: Secrets) -> RawBinance:
     if config.testnet:
         client.set_sandbox_mode(True)
     if config.base_url:
+        # Semua endpoint (api, sapi, v1) ke host pengganti, bukan hanya public/private (review #60).
         urls = cast("dict[str, object]", client.urls)  # pyright: ignore[reportUnknownMemberType]
         api = cast("dict[str, object]", urls["api"])
-        for key in ("public", "private"):
-            api[key] = f"{config.base_url.rstrip('/')}/api/v3"
+        root = config.base_url.rstrip("/")
+        for key, value in list(api.items()):
+            if isinstance(value, str) and value.startswith(_MAIN_HOST):
+                api[key] = root + value[len(_MAIN_HOST) :]
     return cast("RawBinance", client)
 
 
@@ -81,6 +85,10 @@ def live_checks(
     checks = [_clock(client)]
     if checks[0].status == "fail":
         return checks
+    try:
+        venue.sync_clock()
+    except VenueError as exc:
+        checks.append(LiveCheck("venue_clock_sync", "fail", str(exc)))
     checks.append(_account(venue))
     try:
         checks.append(
@@ -103,8 +111,11 @@ def _clock(client: RawBinance) -> LiveCheck:
         )  # fmt: skip
     server = int(str(body.get("serverTime", "0")))
     skew = abs(server - int(datetime.now(UTC).timestamp() * 1000))
-    status: CheckStatus = "ok" if skew <= MAX_CLOCK_SKEW_MS else "warn"
-    return LiveCheck("venue_clock", status, f"reachable; clock skew {skew} ms")
+    if skew <= MAX_CLOCK_SKEW_MS:
+        return LiveCheck("venue_clock", "ok", f"reachable; clock skew {skew} ms")
+    # Sinkron otomatis menutup selisih kecil; selisih besar berarti NTP Pi bermasalah.
+    status: CheckStatus = "warn" if skew <= MAX_CLOCK_SKEW_MS * 10 else "fail"
+    return LiveCheck("venue_clock", status, f"clock skew {skew} ms; check NTP on this machine")
 
 
 def _account(venue: BinanceVenue) -> LiveCheck:
