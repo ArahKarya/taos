@@ -551,8 +551,13 @@ class OmsJournal:
         row = conn.execute(
             "SELECT dust_qty, dust_cost FROM positions WHERE id = ?", (key,)
         ).fetchone()
-        qty = from_db(row[0]) + dust if row else dust
-        total_cost = from_db(row[1]) + cost if row else cost
+        old_qty = from_db(row[0]) if row else _ZERO
+        old_cost = from_db(row[1]) if row else _ZERO
+        if old_qty > 0 and old_cost <= 0 and dust > 0:
+            # Dust warisan tanpa biaya (sebelum migrasi 0005): dinilai di harga rata-rata dust baru.
+            old_cost = old_qty * cost / dust
+        qty = old_qty + dust
+        total_cost = old_cost + cost
         conn.execute(
             "UPDATE positions SET dust_qty = ?, dust_cost = ? WHERE id = ?",
             (to_db(qty), to_db(total_cost), key),
