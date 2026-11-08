@@ -24,6 +24,9 @@ dari log ini.
 | B16 | 2026-11-03 | Penomoran fase | **F0 dipecah**: F0-A Perancangan (brainstorming, selesai) dan F0-B Fondasi (kode pertama) | Nomor F1–F8 tidak berubah |
 | B17 | 2026-11-03 | Riset pasar | **Toolset `research` dibangun clean-room dari konsep Agent-Reach (MIT)**, bukan memasang CLI-nya. Hanya saluran tanpa login: pencarian + baca web, GitHub, metadata + subtitle YouTube | Spesifikasi `06-spesifikasi-cleanroom-research.md` (R1–R21). Tanpa penyalinan cookie browser. yt-dlp tanpa ekstra default (mutagen GPL); klien Bilibili dilewati (GPL/LGPL). Semua hasil ditandai untrusted (NFR-10). Dikerjakan di F2 |
 | B18 | 2026-11-04 | Arsitektur F2 | **Sinkron + thread** (lock profil `threading.Lock`); **data pasar REST publik Binance** via httpx (CCXT di F3); **cache OHLCV DuckDB** (`DECIMAL(38,18)`, ekspor Parquet) untuk jangka panjang; **pustaka sinyal bawaan** (nama + parameter), tanpa eksekusi `scripts/*.py` dari folder skill | Detail di `docs/specs/F2-trading-paper.md`. DuckDB satu penulis per proses (cocok dengan P18); skrip kustom ditinjau ulang di F5 |
+| B19 | 2026-11-08 | Lokasi shadow/live (F3) | **Raspberry Pi 5 di rumah**, bukan VPS | `api.binance.com` diblokir DNS di Indonesia: jalur jaringan diatur operator di level Pi; TAOS hanya menyediakan base URL yang bisa diatur dan cek konektivitas, tanpa mengakali blokir di kode. Kepatuhan regulasi tanggung jawab operator. Stop native Binance tetap aktif saat Pi mati |
+| B20 | 2026-11-08 | Uji F3 | **Binance Spot Testnet dulu** (kunci dibuat operator) | Uji stop ≤ 10 detik dan S6 di testnet sebelum shadow di akun asli |
+| B21 | 2026-11-08 | Dead-man notification | **Ditunda ke F4** (Telegram) | Selama F3 pemantauan manual; mitigasi stop native wajib dan systemd `Restart=on-failure` |
 
 ## Topik terbuka (didiskusikan terpisah)
 
