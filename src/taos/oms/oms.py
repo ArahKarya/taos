@@ -7,6 +7,7 @@ tetap SUBMITTING sampai rekonsiliasi memastikan nasibnya; order tidak pernah dik
 """
 
 import logging
+import sqlite3
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
@@ -445,7 +446,8 @@ class Oms:
             if not self.journal.record_fill(conn, record.id, fill):
                 return False
             current = self.journal.position(record.venue, record.symbol)
-            update = apply_fill(current, fill, rules, venue=record.venue)
+            base = self._with_dust(conn, record, current, fill)
+            update = apply_fill(base, fill, rules, venue=record.venue)
             position = update.position
             if record.role == "entry":
                 position = _with_entry_stop(position, record)
@@ -461,9 +463,28 @@ class Oms:
                 conn,
                 position,
                 dust_qty=update.dust_qty,
+                dust_cost=update.dust_cost,
                 stop_order_id=stop_id if position.qty > 0 else None,
             )
         return True
+
+    def _with_dust(
+        self, conn: sqlite3.Connection, record: OrderRecord, current: Position | None, fill: Fill
+    ) -> Position | None:
+        """Beli saat flat menggabungkan dust ke posisi baru, dengan biaya asalnya (#50).
+
+        Tanpa ini dust tertinggal setiap trade (fee beli dipotong dalam base asset, penjualan
+        dibulatkan ke lot) dan menumpuk tanpa batas di luar stop proteksi.
+        """
+        if fill.side != "buy" or (current is not None and current.qty > 0):
+            return current
+        dust, cost = self.journal.take_dust(conn, record.venue, record.symbol)
+        if dust <= 0:
+            return current
+        if cost <= 0:
+            cost = dust * fill.price  # dust lama tanpa biaya tercatat (sebelum migrasi 0005)
+        base = current or Position(record.venue, record.symbol, _ZERO, _ZERO)
+        return replace(base, qty=dust, avg_entry=cost / dust)
 
     def _refresh_statuses(self) -> None:
         for record in self.journal.active_orders(self.venue.name):
