@@ -65,6 +65,8 @@ _STATUS: dict[str, OrderStatus] = {
 _REJECTED = (ccxt.InsufficientFunds, ccxt.BadRequest, ccxt.OperationRejected, ccxt.InvalidOrder)
 _PERMANENT = (ccxt.AuthenticationError, ccxt.NotSupported)
 MARKET_TTL = timedelta(minutes=10)
+STALE_STATUS_OK = timedelta(hours=1)
+FILL_OVERLAP = timedelta(minutes=2)
 FILL_WINDOW = timedelta(hours=24)  # batas Binance untuk startTime..endTime myTrades
 MAX_FILL_LOOKBACK = timedelta(days=30)
 PAGE = 1000
@@ -128,6 +130,7 @@ class BinanceVenue:
         self._markets: dict[str, _Market] = {}
         self._known: dict[str, str] = {}  # cid -> simbol
         self._order_cids: dict[str, str | None] = {}  # "<simbol>:<orderId>" -> cid; None = luar
+        self._scanned: dict[str, datetime] = {}  # simbol -> akhir pemindaian fill yang sukses
         self._lock = threading.Lock()
 
     # --- aturan pasar dan kemampuan -------------------------------------------------------
@@ -146,16 +149,25 @@ class BinanceVenue:
         return self._market(symbol).rules
 
     def is_tradable(self, symbol: str) -> bool:
+        """Hanya dipakai jalur PENUTUPAN (OMS.close_position): False hanya bila data yang cukup
+        baru menyatakan simbol tidak TRADING. Tanpa data, penutupan tetap dicoba; jual yang
+        ditolak venue tidak berbahaya, sedangkan exit darurat yang dilewati berbahaya (#60)."""
         try:
-            return self._market(symbol, strict=True).trading
-        except (KeyError, LookupError, VenueError):
-            return False  # status basi atau tak terbaca = tidak bisa ditradingkan (fail-closed)
+            return self._market(symbol).trading
+        except (KeyError, LookupError):
+            return False  # simbol memang tidak ada
+        except VenueError:
+            with self._lock:
+                cached = self._markets.get(symbol)
+            if cached is not None and self._clock() - cached.loaded_at < STALE_STATUS_OK:
+                return cached.trading
+            return True
 
     def stop_types(self, symbol: str) -> frozenset[str]:
         """Tipe stop yang diizinkan simbol (untuk `taos doctor`)."""
         return self._market(symbol).order_types & _STOP_TYPES
 
-    def _market(self, symbol: str, *, strict: bool = False) -> _Market:
+    def _market(self, symbol: str) -> _Market:
         with self._lock:
             cached = self._markets.get(symbol)
         if cached is not None and self._clock() - cached.loaded_at < MARKET_TTL:
@@ -163,7 +175,7 @@ class BinanceVenue:
         try:
             market = self._load_market(symbol)
         except (VenueError, KeyError):
-            if cached is None or strict:
+            if cached is None:
                 raise
             return cached  # aturan jarang berubah: aturan basi lebih baik daripada tidak ada
         with self._lock:
@@ -171,7 +183,16 @@ class BinanceVenue:
         return market
 
     def _load_market(self, symbol: str) -> _Market:
-        body = self._call(self._client.public_get_exchangeinfo, {"symbol": to_venue_symbol(symbol)})
+        error: VenueError | None = None
+        body: object = {}
+        try:
+            body = self._client.public_get_exchangeinfo({"symbol": to_venue_symbol(symbol)})
+        except ccxt.BadSymbol:
+            body = {}  # simbol memang tidak ada di Binance
+        except Exception as exc:
+            error = _venue_error(exc)
+        if error is not None:
+            raise error
         symbols = _list(_obj(body).get("symbols"))
         if not symbols:
             raise KeyError(symbol)
@@ -218,7 +239,7 @@ class BinanceVenue:
         venue_id = str(outcome.get("orderId", ""))
         with self._lock:
             self._order_cids[f"{order.symbol}:{venue_id}"] = order.client_order_id
-        status = _status(outcome.get("status"))
+        status = _status(outcome.get("status"), after_write=True)
         accepted = status != "VENUE_REJECTED"
         return VenueAck(order.client_order_id, accepted, status, venue_id if accepted else None)
 
@@ -295,22 +316,16 @@ class BinanceVenue:
         if symbol is None:
             return VenueAck(client_order_id, False, "VENUE_REJECTED", None, "unknown order")
         params = {"symbol": to_venue_symbol(symbol), "origClientOrderId": client_order_id}
-        body: Json | None = None
-        failure: VenueError | None = None
-        try:
-            body = _obj(self._client.private_delete_order(params))
-        except ccxt.OrderNotFound:
-            body = None
-        except Exception as exc:
-            failure = _venue_error(exc)
-        if failure is not None:
-            raise failure
+        body = self._optional(self._client.private_delete_order, params)
         if body is None:
             current = self.get_order(client_order_id)
             status = current.status if current else "EXPIRED"
             return VenueAck(client_order_id, False, status, None, "order is no longer open")
         return VenueAck(
-            client_order_id, True, _status(body.get("status")), str(body.get("orderId", ""))
+            client_order_id,
+            True,
+            _status(body.get("status"), after_write=True),
+            str(body.get("orderId", "")),
         )
 
     def get_order(self, client_order_id: str) -> VenueOrder | None:
@@ -328,14 +343,16 @@ class BinanceVenue:
 
     def _lookup(self, params: Json) -> Json | None:
         """GET /order: None hanya bila order pasti tidak ada; error lain diteruskan."""
-        failure: VenueError | None = None
+        return self._optional(self._client.private_get_order, params)
+
+    def _optional(
+        self, method: Callable[[Mapping[str, object]], object], params: Mapping[str, object]
+    ) -> Json | None:
+        """Seperti `_call` (termasuk sinkron jam pada -1021), tetapi OrderNotFound -> None."""
         try:
-            return _obj(self._client.private_get_order(params))
-        except ccxt.OrderNotFound:
+            return _obj(self._call(method, params, missing_ok=True))
+        except _OrderMissingError:
             return None
-        except Exception as exc:
-            failure = _venue_error(exc)
-        raise failure
 
     def open_orders(self) -> tuple[VenueOrder, ...]:
         orders: list[VenueOrder] = []
@@ -349,34 +366,89 @@ class BinanceVenue:
     # --- fill ------------------------------------------------------------------------------
 
     def fetch_fills(self, since: datetime) -> tuple[Fill, ...]:
+        """Fill per simbol dari kursor pemindaian terakhir (bukan memindai ulang sejak `since`
+        setiap sync), dengan isolasi per simbol: satu simbol yang error tidak menahan yang lain."""
         now = self._clock()
-        start = max(since, now - MAX_FILL_LOOKBACK)
-        if start > since:
-            _log.warning("fills before %s are not fetched (lookback cap)", start.isoformat())
         fills: list[Fill] = []
+        errors: list[VenueError] = []
         for symbol in self._symbols:
-            fills.extend(self._fills_for(symbol, start, now))
+            start = self._scan_start(symbol, since, now)
+            try:
+                fills.extend(self._fills_for(symbol, start, now))
+            except VenueError as exc:
+                _log.warning("fills for %s unavailable: %s", symbol, exc)
+                errors.append(exc)
+                with self._lock:  # dipindai ulang dari titik yang sama di sync berikutnya
+                    self._scanned.setdefault(symbol, start)
+                continue
+            with self._lock:
+                self._scanned[symbol] = now
+        if errors and len(errors) == len(self._symbols):
+            raise errors[0]
         return tuple(sorted(fills, key=lambda f: (f.at, f.venue_fill_id)))
 
+    def _scan_start(self, symbol: str, since: datetime, now: datetime) -> datetime:
+        with self._lock:
+            cursor = self._scanned.get(symbol)
+        # Kursor per simbol menang atas `since` journal: simbol yang gagal dipindai ulang dari
+        # titiknya sendiri walau simbol lain sudah memajukan fill terakhir di journal.
+        start = since if cursor is None else cursor - FILL_OVERLAP
+        floor = now - MAX_FILL_LOOKBACK
+        if start < floor:
+            if cursor is None and since.year > 2000:  # since nyata (ada fill), bukan epoch awal
+                _log.warning("fills before %s are not fetched (lookback cap)", floor.isoformat())
+            start = floor
+        return start
+
     def _fills_for(self, symbol: str, start: datetime, end: datetime) -> list[Fill]:
-        """Jendela 24 jam (batas Binance); jendela penuh dipaginasi dengan startTime maju."""
-        fills: list[Fill] = []
+        """Jendela 24 jam (batas Binance). Halaman penuh berlanjut dari waktu trade terakhir
+        (bukan +1 ms: satu order market bisa menghasilkan banyak trade di milidetik yang sama);
+        duplikat disaring lewat id trade."""
+        seen: dict[str, Fill] = {}
         window_start = start
         while window_start < end:
             window_end = min(window_start + FILL_WINDOW, end)
-            cursor = _ms(window_start)
-            while True:
-                params: Json = {
-                    "symbol": to_venue_symbol(symbol), "startTime": str(cursor),
-                    "endTime": str(_ms(window_end)), "limit": str(PAGE),
-                }  # fmt: skip
-                rows = _list(self._call(self._client.private_get_mytrades, params))
-                fills.extend(f for r in rows if (f := self._fill(symbol, _obj(r))) is not None)
-                if len(rows) < PAGE:
-                    break
-                cursor = int(str(_obj(rows[-1]).get("time", cursor))) + 1
+            self._window(symbol, _ms(window_start), _ms(window_end), seen)
             window_start = window_end
-        return fills
+        return list(seen.values())
+
+    def _window(self, symbol: str, start_ms: int, end_ms: int, seen: dict[str, Fill]) -> None:
+        cursor = start_ms
+        venue_symbol = to_venue_symbol(symbol)
+        while True:
+            params: Json = {
+                "symbol": venue_symbol, "startTime": str(cursor), "endTime": str(end_ms),
+                "limit": str(PAGE),
+            }  # fmt: skip
+            rows = [_obj(r) for r in _list(self._call(self._client.private_get_mytrades, params))]
+            self._collect(symbol, rows, seen)
+            if len(rows) < PAGE:
+                return
+            last = int(str(rows[-1].get("time", cursor)))
+            if last <= cursor:
+                # Satu halaman penuh di milidetik yang sama: lanjut dengan fromId tanpa batas waktu.
+                self._by_id(symbol, rows, end_ms, seen)
+                return
+            cursor = last
+
+    def _by_id(self, symbol: str, rows: list[Json], end_ms: int, seen: dict[str, Fill]) -> None:
+        last_id = int(str(rows[-1].get("id", "0")))
+        while True:
+            params: Json = {
+                "symbol": to_venue_symbol(symbol), "fromId": str(last_id + 1), "limit": str(PAGE),
+            }  # fmt: skip
+            page = [_obj(r) for r in _list(self._call(self._client.private_get_mytrades, params))]
+            inside = [r for r in page if int(str(r.get("time", "0"))) <= end_ms]
+            self._collect(symbol, inside, seen)
+            if len(page) < PAGE or len(inside) < len(page):
+                return
+            last_id = int(str(page[-1].get("id", last_id)))
+
+    def _collect(self, symbol: str, rows: list[Json], seen: dict[str, Fill]) -> None:
+        for row in rows:
+            fill = self._fill(symbol, row)
+            if fill is not None:
+                seen[fill.venue_fill_id] = fill
 
     def _fill(self, symbol: str, row: Json) -> Fill | None:
         cid = self._cid_for(symbol, str(row.get("orderId", "")))
@@ -451,10 +523,18 @@ class BinanceVenue:
             return False
         return True
 
-    def _call(self, method: Callable[[Mapping[str, object]], object], params: Json) -> object:
+    def _call(
+        self,
+        method: Callable[[Mapping[str, object]], object],
+        params: Mapping[str, object],
+        *,
+        missing_ok: bool = False,
+    ) -> object:
         for attempt in range(2):
             try:
                 return method(params)
+            except ccxt.OrderNotFound as exc:
+                error = _OrderMissingError() if missing_ok else _venue_error(exc)
             except ccxt.InvalidNonce as exc:
                 if attempt == 0 and self._resync():
                     continue
@@ -463,6 +543,10 @@ class BinanceVenue:
                 error = _venue_error(exc)
             raise error
         raise VenueError("binance clock sync did not help", transient=True)
+
+
+class _OrderMissingError(Exception):
+    """Penanda internal: order pasti tidak ada di venue."""
 
 
 def _parse_market(symbol: str, info: Json, now: datetime) -> _Market:
@@ -479,8 +563,13 @@ def _parse_market(symbol: str, info: Json, now: datetime) -> _Market:
     return _Market(rules, types, str(info.get("status")) == "TRADING", now)
 
 
-def _status(raw: object) -> OrderStatus:
+def _status(raw: object, *, after_write: bool = False) -> OrderStatus:
     status = _STATUS.get(str(raw))
+    if status is None and after_write:
+        # POST/DELETE sudah diterima venue: anggap aktif lalu diverifikasi lewat get_order;
+        # raise di sini membuat order SUBMITTING selamanya dan bisa memicu stop ganda.
+        _log.warning("binance returned unknown order status %r after a write", raw)
+        return "SUBMITTED"
     if status is None:
         # Status tak dikenal tidak boleh tampak "hidup dan sehat" (review #60): tidak pasti.
         raise VenueError(f"binance returned unknown order status {raw!r}", transient=True)

@@ -295,7 +295,7 @@ def test_capabilities_degrade_to_guardian_when_rules_fail() -> None:
     assert _venue(fake).capabilities().native_stop is False
 
 
-def test_market_rules_refresh_after_ttl_and_stale_status_fails_closed() -> None:
+def test_tradable_status_never_blocks_an_exit_because_of_an_outage() -> None:
     from datetime import timedelta  # noqa: PLC0415
 
     class Clock:
@@ -310,8 +310,72 @@ def test_market_rules_refresh_after_ttl_and_stale_status_fails_closed() -> None:
     assert venue.is_tradable(SYMBOL)
     clock.now += timedelta(minutes=11)
     fake.fail_next = ccxt.ExchangeNotAvailable("binance 503")
-    assert not venue.is_tradable(SYMBOL)  # status basi tidak dipercaya
-    assert venue.market_rules(SYMBOL).lot_size == D("0.00001")  # aturan basi tetap dipakai
+    assert venue.is_tradable(SYMBOL)  # status basi < 1 jam masih dipakai
+    assert venue.market_rules(SYMBOL).lot_size == D("0.00001")
+    clock.now += timedelta(hours=2)
+    fake.fail_next = ccxt.ExchangeNotAvailable("binance 503")
+    assert venue.is_tradable(SYMBOL)  # tanpa data: penutupan tetap dicoba (jual ditolak = aman)
+
+
+def test_symbol_marked_not_trading_blocks_closes() -> None:
+    fake = FakeBinance()
+    original = fake.public_get_exchangeinfo
+
+    def halted(params):  # type: ignore[no-untyped-def]
+        info = original(params)
+        info["symbols"][0]["status"] = "BREAK"  # type: ignore[index]
+        return info
+
+    fake.public_get_exchangeinfo = halted  # type: ignore[method-assign]
+    assert not _venue(fake).is_tradable(SYMBOL)
+
+
+def test_fills_resume_from_the_scan_cursor_and_isolate_symbols() -> None:
+    fake = FakeBinance()
+    venue = BinanceVenue("binance", fake, (SYMBOL, "ETH/USDT"))
+    venue.place(_buy())
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+
+    first = venue.fetch_fills(epoch)
+    calls = fake.trade_calls
+    second = venue.fetch_fills(epoch)
+
+    assert len(first) == len(second) == 1
+    assert fake.trade_calls - calls <= 2  # satu jendela per simbol, bukan 30 hari lagi
+
+
+def test_same_millisecond_trades_across_a_page_boundary_are_kept() -> None:
+    from taos.venues import binance  # noqa: PLC0415
+
+    fake = FakeBinance(usdt="100000")
+    venue = _venue(fake)
+    for i in range(5):
+        venue.place(_buy(cid=f"taos-aa-bb-e{i}", qty="0.01"))
+    for trade in fake.trades:
+        trade["time"] = fake.trades[0]["time"]  # satu sweep, satu milidetik
+
+    original = binance.PAGE
+    binance.PAGE = 2
+    try:
+        fills = venue.fetch_fills(datetime(2020, 1, 1, tzinfo=UTC))
+    finally:
+        binance.PAGE = original
+    assert len(fills) == 5
+
+
+def test_unknown_status_after_an_accepted_post_is_treated_as_live() -> None:
+    fake = FakeBinance()
+    original = fake.private_post_order
+
+    def odd(params):  # type: ignore[no-untyped-def]
+        body = original(params)
+        body["status"] = "NEW_STATUS_FROM_THE_FUTURE"  # type: ignore[index]
+        return body
+
+    fake.private_post_order = odd  # type: ignore[method-assign]
+    ack = _venue(fake).place(_buy())
+    assert ack.accepted
+    assert ack.status == "SUBMITTED"
 
 
 def test_withdraw_check_does_not_hide_transient_errors() -> None:

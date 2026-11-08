@@ -152,6 +152,11 @@ class FakeBinance:
 
     def private_get_mytrades(self, params: Mapping[str, object]) -> object:
         self._maybe_fail()
+        if "fromId" in params:
+            from_id = int(str(params["fromId"]))
+            symbol = params["symbol"]
+            rows = [t for t in self.trades if t["symbol"] == symbol and int(str(t["id"])) >= from_id]
+            return rows[: int(str(params.get("limit", "500")))]
         start = int(str(params.get("startTime", "0")))
         end = int(str(params.get("endTime", str(2**62))))
         limit = int(str(params.get("limit", "500")))
