@@ -27,7 +27,7 @@ class PnlRecorder:
         *,
         interval_s: int = PNL_INTERVAL_S,
         clock: Callable[[], datetime] = _utcnow,
-        check_interval_s: float = 1,
+        check_interval_s: int = 1,
     ) -> None:
         self._oms = oms
         self._interval = timedelta(seconds=interval_s)
