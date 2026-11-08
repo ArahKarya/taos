@@ -4,23 +4,61 @@ Framework Python untuk agent AI (LLM) yang men-trading aset crypto secara otonom
 deterministik yang tidak bisa dilewati agent. Arsitektur agent-nya dibangun ulang secara
 **clean-room** dari pola desain Hermes Agent (Nous Research). Repo ini tidak memuat kode Hermes.
 
-**Status: F1 Agent core selesai. Berikutnya F2 Trading paper** ([issues](../../issues), [milestones](../../milestones)).
+**Status: F2 Trading paper selesai (2026-11-08).** Berikutnya F3 CEX live (Binance spot, shadow,
+live_micro). Lihat [issues](../../issues) dan [milestones](../../milestones).
 
 ## Menjalankan
 
-Butuh Python ≥ 3.12 dan [uv](https://docs.astral.sh/uv/).
+Butuh Python ≥ 3.12 dan [uv](https://docs.astral.sh/uv/). Data pasar memakai REST publik Binance
+(`data-api.binance.vision`), tanpa kunci.
 
 ```bash
-uv sync                          # pasang dependensi
-uv run taos init demo            # buat profil di ~/.taos/profiles/demo (atau $TAOS_HOME)
-# isi ANTHROPIC_API_KEY di ~/.taos/profiles/demo/.env (izin file tetap 600),
-# dan (opsional) harga model di llm.pricing pada config.yaml
-uv run taos doctor --profile demo
-uv run taos chat --profile demo  # sesi agent interaktif; /exit untuk keluar
+uv sync                                   # dependensi (+ --extra youtube untuk saluran YouTube)
+uv run taos init demo                     # profil di ~/.taos/profiles/demo (atau $TAOS_HOME)
+uv run taos doctor --profile demo         # pemeriksaan offline, termasuk status saluran riset
+```
+
+Di `config.yaml` profil, isi `equity_allocation` dan `risk.allowlist` (mis. `paper: [BTC/USDT]`).
+Rahasia ada di `.env` profil (izin 600): `ANTHROPIC_API_KEY` untuk agent; `GITHUB_TOKEN` dan
+`BRAVE_API_KEY` opsional untuk riset.
+
+### Strategi di paper
+
+```bash
+# Uji dulu atas data historis (strategi berstatus draft pun boleh)
+uv run taos backtest ema-trend-4h --profile demo --from 2025-01-01 --to 2025-07-01 [--json]
+
+# Aktifkan: ubah `status: draft` menjadi `status: active` di skills/ema-trend-4h/SKILL.md profil
+uv run taos run --profile demo            # foreground; Ctrl-C berhenti, stop proteksi tetap aktif
+
+uv run taos report --profile demo [--strategy ema-trend-4h] [--since 2026-11-01] [--json]
+```
+
+Strategi ditulis sebagai `skills/<nama>/SKILL.md` dari pustaka sinyal bawaan (`ema_cross`,
+`rsi_reversion`, `breakout`), stop (`atr_stop`, `pct_stop`), dan sizing (`risk_per_trade`,
+`fixed_pct`), dengan `decision_mode` `script`, `llm_filter` (LLM hanya boleh menyetujui, menolak,
+mengecilkan, atau mengetatkan stop), atau `llm_full`. Setiap order lewat Risk Engine R1–R19 dan OMS.
+
+### Kendali darurat
+
+```bash
+uv run taos status --profile demo         # kill switch, posisi, order terbuka
+uv run taos kill   --profile demo         # tolak order baru; stop tetap aktif
+uv run taos panic  --profile demo         # batalkan semua order dan tutup semua posisi
+uv run taos resume --profile demo         # hanya operator
+```
+
+### Agent interaktif
+
+```bash
+uv run taos chat --profile demo --toolsets market,account,trade,journal   # trading paper
+uv run taos chat --profile demo --toolsets research,market                # riset hanya-baca
 uv run taos chat --profile demo --resume <session_id>
 ```
 
-Saat ini agent hanya punya toolset `debug` (`echo`, `utc_now`); tool pasar dan trading datang di F2.
+Toolset `research` (web, GitHub, YouTube) hanya membaca sumber publik. Hasilnya ditandai untrusted,
+dan toolset ini tidak bisa digabung dengan `trade`, `account`, atau `journal` dalam satu sesi.
+Pencarian web bebas mati secara default (`research.web_search: true` + `BRAVE_API_KEY`).
 Provider OpenAI-compatible: set `llm.provider: openai_compat` (+ `llm.base_url` bila perlu) dan
 `OPENAI_API_KEY` di `.env`.
 
@@ -43,4 +81,4 @@ Urutan prioritas jika ada konflik: `04-keputusan-brainstorm.md` (terbaru) → `P
 ## Aturan clean-room
 
 Kode TAOS ditulis hanya dari dokumen di `docs/`. Jangan membuka, menyalin, atau mem-parafrase kode
-Hermes Agent ke repo ini.
+proyek rujukan yang dikarantina ke repo ini (lihat `docs/03-catatan-provenance.md`).
