@@ -33,6 +33,12 @@ FINANCE_MODULES = (
     "src/taos/oms/panic.py",
     "src/taos/operator.py",
     "src/taos/runtime.py",
+    "src/taos/eval/metrics.py",
+    "src/taos/backtest/market.py",
+    "src/taos/backtest/engine.py",
+    "src/taos/backtest/trades.py",
+    "src/taos/backtest/results.py",
+    "src/taos/skills/library.py",
 )
 
 

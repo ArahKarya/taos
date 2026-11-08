@@ -4,6 +4,7 @@
   (docs/specs/F2-trading-paper.md).
 - `core/` dan `tools/` hanya memakai `taos.llm.types`, tidak pernah transport konkret
   (docs/specs/F1-agent-core.md).
+- `backtest/` tidak menyentuh LLM; `eval/` murni (tanpa OMS, venue, atau LLM).
 """
 
 import ast
@@ -24,6 +25,11 @@ RULES = (
     ("taos.core", "taos.venues"),
     ("taos.skills", "taos.venues"),
     ("taos.risk", "taos.oms"),
+    # Backtest hanya menjalankan bagian script (FR-SKL-06); metrik adalah fungsi murni.
+    ("taos.backtest", "taos.llm"),
+    ("taos.eval", "taos.llm"),
+    ("taos.eval", "taos.oms"),
+    ("taos.eval", "taos.venues"),
 )
 
 

@@ -63,6 +63,13 @@ class MarketCache:
             connection.execute(_SCHEMA)
         return cls(connection)
 
+    @classmethod
+    def in_memory(cls) -> "MarketCache":
+        """Cache sementara (mis. saat `market.duckdb` dipegang proses lain)."""
+        connection = duckdb.connect(":memory:")
+        connection.execute(_SCHEMA)
+        return cls(connection)
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

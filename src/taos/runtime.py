@@ -167,7 +167,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     )
     symbols = config.risk.allowlist.get(name, ())
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
-    capabilities = VenueCapabilities(native_stop=_paper_native_stop(venue_config.exchange))
+    capabilities = VenueCapabilities(native_stop=paper_native_stop(venue_config.exchange))
     venue = PaperVenue(
         name,
         market_source,
@@ -231,7 +231,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     return runtime
 
 
-def _paper_native_stop(exchange: str | None) -> bool:
+def paper_native_stop(exchange: str | None) -> bool:
     # Paper meniru venue target: Binance spot punya stop native; venue lain dianggap tidak.
     return exchange in {None, "paper", "binance"}
 
