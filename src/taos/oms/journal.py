@@ -363,7 +363,7 @@ class OmsJournal:
         conn.execute("SAVEPOINT track_trade")
         try:
             self._track_trade(conn, before, after, order_id=order_id, at=at.astimezone(UTC))
-        except sqlite3.Error:
+        except (sqlite3.Error, ArithmeticError, ValueError):
             _log.exception("trade ledger update failed for %s %s", after.venue, after.symbol)
             conn.execute("ROLLBACK TO track_trade")
         conn.execute("RELEASE track_trade")

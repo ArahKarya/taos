@@ -82,3 +82,28 @@ def test_missing_quote_snapshot_is_skipped_and_never_trips_kill(stack: Stack) ->
     assert not result.accepted
     assert not result.decision.kill_triggers
     assert stack.killswitch.state().global_mode is None
+
+
+def test_corrupt_pnl_snapshot_never_blocks_an_exit(stack: Stack) -> None:
+    assert stack.buy().accepted
+    stack.conn.execute("DROP INDEX idx_pnl_snapshots_equity")
+    stack.conn.execute(
+        "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
+        " VALUES ('bad', 'demo', '1', '0', '0', '0', 'not-a-time')"
+    )
+
+    closed = stack.oms.close_position("paper", SYMBOL, origin="operator", reason="exit")
+
+    assert closed is not None
+
+
+def test_corrupt_trade_row_never_blocks_fill_booking(stack: Stack) -> None:
+    stack.buy()
+    stack.conn.execute("PRAGMA ignore_check_constraints = ON")
+    stack.conn.execute("UPDATE trades SET realized_at_open = 'x'")
+
+    closed = stack.oms.close_position("paper", SYMBOL, origin="operator", reason="exit")
+
+    assert closed is not None
+    assert closed.accepted
+    assert stack.journal.position("paper", SYMBOL).qty == 0  # type: ignore[union-attr]

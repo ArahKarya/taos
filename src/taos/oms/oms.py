@@ -611,11 +611,12 @@ class Oms:
     def _ensure_day_snapshot(self) -> None:
         """R15/R16 tidak bergantung pada thread PnlRecorder: snapshot yang hilang atau basi
         dicatat di sini sebelum evaluasi (review #51)."""
-        latest = self.journal.latest_pnl_at()
-        now = self._clock()
-        if latest is not None and now - latest <= PNL_STALE_AFTER and _same_day(latest, now):
-            return
+        # Seluruhnya di dalam try: kegagalan di sini tidak boleh membuat submit (juga exit) raise.
         try:
+            latest = self.journal.latest_pnl_at()
+            now = self._clock()
+            if latest is not None and now - latest <= PNL_STALE_AFTER and _same_day(latest, now):
+                return
             self.record_pnl()
         except Exception:
             _log.exception("recording pnl snapshot before evaluation failed")
