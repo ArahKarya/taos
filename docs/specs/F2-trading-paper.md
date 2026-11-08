@@ -281,15 +281,24 @@ Mengikuti `docs/06-spesifikasi-cleanroom-research.md` dan B17. Dikerjakan setela
 
 ## Kriteria penerimaan F2
 
-- [ ] CI hijau: ruff, pyright strict, pytest, test arsitektur (lapisan, no-float risk/oms, origin,
+Status per 2026-11-08 (semua issue milestone F2 ditutup):
+
+- [x] CI hijau: ruff, pyright strict, pytest, test arsitektur (lapisan, no-float risk/oms, origin,
       satu jalur ke venue, lisensi).
-- [ ] Coverage `src/taos` ≥ 80%; `risk/` dan `oms/` ≥ 95%.
-- [ ] Invarian 8.4 nomor 1–8 lulus property/simulation test.
-- [ ] Strategi contoh berjalan end-to-end di paper (E2E dengan data berskrip, plus uji manual dengan
-      data live).
-- [ ] `taos kill` ≤ 5 detik dan stop tetap aktif; `taos panic` berhasil dengan feed macet; S8 lulus
-      tanpa stop native.
-- [ ] Tidak ada test yang memanggil jaringan sungguhan atau menulis ke `~/.taos`.
+- [x] Coverage `src/taos` ≥ 80% (96%); `risk/` (98%) dan `oms/` (95%) ≥ 95%.
+- [x] Invarian 8.4 nomor 1–8 lulus property/simulation test (`tests/unit/risk/test_invariants.py`,
+      `tests/integration/oms/test_scenarios.py`).
+- [x] Strategi contoh berjalan end-to-end di paper: E2E berskrip (`tests/integration/test_run.py`),
+      uji manual `taos run` dengan data live Binance, dan backtest data nyata.
+- [x] `taos kill` ≤ 5 detik dan stop tetap aktif; `taos panic` berhasil dengan feed macet; S8 lulus
+      tanpa stop native (`tests/integration/oms/test_panic.py`, `test_scenarios.py`).
+- [x] Tidak ada test yang memanggil jaringan sungguhan atau menulis ke `~/.taos`.
+
+Catatan terbuka untuk fase berikutnya:
+- #50: dust spot menumpuk dan tidak ikut dijual (perlu review silang B15).
+- Thread tool yang timeout bisa hidup melewati `runtime.close`; posisi milik strategi yang
+  diarsipkan dievaluasi dengan batas profil.
+- Baseline "versi script" memakai backtest periode yang sama, bukan shadow run berdampingan.
 
 ## Keputusan tambahan yang diambil saat menulis spesifikasi ini
 
