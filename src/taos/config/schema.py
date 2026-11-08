@@ -91,6 +91,23 @@ class VenueConfig(BaseModel):
     min_notional: Money | None = Field(
         default=None, gt=0, description="notional minimum order di venue, dalam mata uang dasar"
     )
+    testnet: bool = Field(
+        default=False, description="pakai testnet venue (mis. Binance Spot Testnet)"
+    )
+    base_url: str | None = Field(
+        default=None, pattern=r"^https://\S+$", description="ganti base URL REST venue (opsional)"
+    )
+    withdraw_permission_acknowledged: bool = Field(
+        default=False,
+        description="operator mengonfirmasi kunci tanpa izin withdraw bila venue tak bisa dicek",
+    )
+
+    @model_validator(mode="after")
+    def _testnet_without_override(self) -> Self:
+        # Testnet dengan base URL lain bisa diam-diam mengirim order ke produksi (review #60).
+        if self.testnet and self.base_url is not None:
+            raise ValueError("testnet and base_url cannot be combined")
+        return self
 
     @model_validator(mode="after")
     def _ccxt_needs_exchange(self) -> Self:

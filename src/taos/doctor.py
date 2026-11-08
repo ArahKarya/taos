@@ -8,16 +8,19 @@ import contextlib
 import sqlite3
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
-from taos.config.schema import TaosConfig
-from taos.config.secrets import SecretsError, load_secrets, required_secrets
+from taos.config.schema import TaosConfig, VenueConfig
+from taos.config.secrets import Secrets, SecretsError, load_secrets, required_secrets
 from taos.journal import db
 from taos.research.health import channel_statuses
+from taos.venues.binance import BinanceVenue, RawBinance
+from taos.venues.binance_setup import API_KEY, API_SECRET, build_client, live_checks
 
 Status = Literal["ok", "warn", "fail"]
 MIN_PYTHON = (3, 12)
@@ -41,7 +44,16 @@ class DoctorReport:
         return all(check.status != "fail" for check in self.checks)
 
 
-def run_doctor(profile: str, *, python_version: tuple[int, int, int] | None = None) -> DoctorReport:
+ClientFactory = Callable[[VenueConfig, Secrets], RawBinance]
+
+
+def run_doctor(
+    profile: str,
+    *,
+    python_version: tuple[int, int, int] | None = None,
+    live: bool = False,
+    client_factory: ClientFactory = build_client,
+) -> DoctorReport:
     try:
         paths = profile_paths(profile)
     except ProfileError as exc:
@@ -59,7 +71,37 @@ def run_doctor(profile: str, *, python_version: tuple[int, int, int] | None = No
         _check_logs(paths),
         _check_research(paths, config),
     )
+    if live and config is not None:
+        checks = (*checks, *_check_venues_live(paths, config, client_factory))
     return DoctorReport(profile, checks)
+
+
+def _check_venues_live(
+    paths: ProfilePaths, config: TaosConfig, client_factory: ClientFactory
+) -> tuple[CheckResult, ...]:
+    """`--live`: jaringan, jam, kunci, izin withdraw, dan stop per simbol (F3-1, FR-CLI-01)."""
+    venues = {
+        n: v for n, v in config.venues.items() if v.type == "ccxt" and v.exchange == "binance"
+    }
+    if not venues:
+        return (CheckResult("venue_live", "ok", "no live venue configured (paper only)"),)
+    try:
+        secrets = load_secrets(paths.env)
+    except SecretsError as exc:
+        return (CheckResult("venue_live", "fail", str(exc)),)
+    results: list[CheckResult] = []
+    for name, venue_config in venues.items():
+        if not {API_KEY, API_SECRET} <= secrets.available():
+            results.append(CheckResult(f"{name}:keys", "fail", f"missing {API_KEY}/{API_SECRET}",
+                                       f"add them to {paths.env}"))  # fmt: skip
+            continue
+        client = client_factory(venue_config, secrets)
+        symbols = tuple(config.risk.allowlist.get(name, ()))
+        venue = BinanceVenue(name, client, symbols)
+        label = f"{name}{' (testnet)' if venue_config.testnet else ''}"
+        for check in live_checks(venue, client, venue_config, symbols):
+            results.append(CheckResult(f"{label}:{check.name}", check.status, check.detail))
+    return tuple(results)
 
 
 def _check_python(version: tuple[int, int, int]) -> CheckResult:

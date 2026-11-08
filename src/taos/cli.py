@@ -81,9 +81,12 @@ def init_command(
 def doctor_command(
     profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil yang diperiksa.")],
     as_json: Annotated[bool, typer.Option("--json", help="Output JSON untuk mesin.")] = False,
+    live: Annotated[
+        bool, typer.Option("--live", help="Juga cek venue live: jaringan, jam, kunci, izin, stop.")
+    ] = False,
 ) -> None:
-    """Periksa profil secara offline. Exit 0 jika semua lulus, 1 jika ada yang gagal."""
-    report = run_doctor(profile)
+    """Periksa profil (offline; --live juga menghubungi venue). Exit 1 jika ada yang gagal."""
+    report = run_doctor(profile, live=live)
     if as_json:
         typer.echo(json.dumps(report_to_dict(report), ensure_ascii=False, indent=2))
     else:

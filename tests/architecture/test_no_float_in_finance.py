@@ -44,6 +44,8 @@ FINANCE_MODULES = (
     "src/taos/oms/pnl.py",
     "src/taos/report.py",
     "src/taos/cost_tracking.py",
+    "src/taos/venues/binance.py",
+    "src/taos/venues/binance_setup.py",
 )
 
 
