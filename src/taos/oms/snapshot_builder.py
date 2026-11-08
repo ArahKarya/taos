@@ -3,6 +3,7 @@
 Hanya kode yang mengisi snapshot; tidak ada nilai yang berasal dari LLM.
 """
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -17,6 +18,7 @@ from taos.risk.snapshot import ActiveOrder, RiskSnapshot, VenueKind
 from taos.venues.base import Venue
 
 _ZERO = Decimal(0)
+_log = logging.getLogger("taos.oms")
 LlmCostSource = Callable[[], tuple[Decimal, bool]]
 
 
@@ -28,6 +30,7 @@ def _no_llm_cost() -> tuple[Decimal, bool]:
 class Valuation:
     equity: Decimal
     realized: Decimal
+    complete: bool = True  # setiap posisi terbuka dinilai dengan quote segar
 
 
 class SnapshotBuilder:
@@ -72,14 +75,22 @@ class SnapshotBuilder:
         for asset, balance in self._venue.balances().items():
             equity += self._value(asset, balance, quote_asset, positions)
         realized = sum((p.realized_pnl for p in positions.values()), _ZERO)
-        return Valuation(equity=equity, realized=realized)
+        complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty > 0)
+        return Valuation(equity=equity, realized=realized, complete=complete)
+
+    def _fresh(self, symbol: str) -> bool:
+        quote = self._market.quote(symbol)
+        if quote is None:
+            return False
+        age = (self._clock() - quote.source_ts).total_seconds()
+        return age <= self._config.risk.max_price_age_s
 
     def build(self, *, cooldown_until: datetime | None) -> RiskSnapshot:
         now = self._clock()
         name = self._venue.name
         valuation = self.valuation()
         day_start, peak = self._journal.day_start_and_peak(now)
-        llm_cost, unpriced = self._llm_cost()
+        llm_cost, unpriced, unknown = self._read_llm_cost()
         return RiskSnapshot(
             now=now,
             mode=self._config.mode,
@@ -100,6 +111,8 @@ class SnapshotBuilder:
             orders_today=self._journal.count_opening_orders_since(now - timedelta(days=1)),
             llm_cost_today=llm_cost,
             llm_unpriced_today=unpriced,
+            llm_cost_unknown=unknown,
+            equity_complete=valuation.complete,
             fee_rate=self._fee_rate,
             kill=self._killswitch.state(),
             cooldown_until=cooldown_until,
@@ -107,6 +120,15 @@ class SnapshotBuilder:
             if name in self._config.venues
             else {},
         )
+
+    def _read_llm_cost(self) -> tuple[Decimal, bool, bool]:
+        # Ledger yang error hanya boleh memblokir order pembuka (R17), bukan exit (review #51).
+        try:
+            cost, unpriced = self._llm_cost()
+        except Exception:
+            _log.exception("reading LLM cost ledger failed")
+            return _ZERO, False, True
+        return cost, unpriced, False
 
     def _value(
         self, asset: str, balance: Balance, quote_asset: str, positions: dict[str, Position]

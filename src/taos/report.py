@@ -13,6 +13,8 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import duckdb
+
 from taos.backtest.command import BacktestSource, load_data, open_cache
 from taos.backtest.data import load_history
 from taos.backtest.engine import BacktestError, run_backtest
@@ -86,12 +88,18 @@ def build_report(request: ReportRequest, *, source: BacktestSource | None, now: 
     paths, config = _load(request.profile)
     if not paths.trades_db.exists():
         raise ReportError(f"profile '{paths.name}' has no trading journal yet")
-    conn = sqlite3.connect(f"file:{paths.trades_db}?mode=ro", uri=True)
+    # as_uri: path dengan spasi, '?', '#', atau '%' tetap utuh di URI read-only (review #51).
+    conn = sqlite3.connect(f"{paths.trades_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
         since = request.since or ej.first_activity(conn)
         if since is None:
             raise ReportError("no trading activity recorded yet; run: taos run --profile …")
         report = _from_journal(conn, config, request, since=since, until=now)
+    except sqlite3.Error as exc:
+        raise ReportError(
+            f"cannot read the trading journal ({exc}); if TAOS was just upgraded, start"
+            f" `taos run --profile {paths.name}` once to migrate it"
+        ) from None
     finally:
         conn.close()
     if not request.baselines:
@@ -138,7 +146,14 @@ def _from_journal(
         fees=ej.fees(conn, since=since, strategy=name),
         llm_cost=cost,
     )
-    notes = [] if snapshots or name else ["no pnl snapshots in the period; equity from trades"]
+    notes: list[str] = []
+    if name is not None:
+        notes.append(
+            "strategy equity curve is built from closed trades only (drawdown and Sharpe are"
+            " approximate; return is relative to the whole account)"
+        )
+    elif not snapshots:
+        notes.append("no pnl snapshots in the period; equity from trades")
     return Report(
         profile=request.profile,
         strategy=name,
@@ -157,7 +172,8 @@ def _from_journal(
 # --- baseline (FR-EVAL-01) -------------------------------------------------------------------
 
 _BASELINE_ERRORS = (
-    MarketDataError, LookupError, ValueError, OSError, BacktestError, RuntimeConfigError,
+    MarketDataError, LookupError, ValueError, ArithmeticError, OSError, BacktestError,
+    RuntimeConfigError, duckdb.Error,
 )  # fmt: skip
 
 
@@ -167,10 +183,13 @@ def _with_baselines(
     market = source or BinancePublicSource(
         base_url=config.marketdata.base_url or "https://data-api.binance.vision"
     )
-    strategy = _strategy(paths, report.strategy) if report.strategy else None
     try:
+        strategy = _strategy(paths, report.strategy) if report.strategy else None
         if strategy is not None:
             return _script_baseline(report, paths, config, market, strategy)
+        if report.strategy is not None:
+            note = f"strategy files for {report.strategy} not found; script baseline skipped"
+            report = replace(report, notes=(*report.notes, note))
         return _hold_baseline(report, paths, config, market)
     except _BASELINE_ERRORS as exc:
         note = f"baselines unavailable: {type(exc).__name__}: {exc}"

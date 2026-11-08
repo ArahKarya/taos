@@ -140,7 +140,8 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
     )
     if trading is not None:
         # Sesi yang bisa men-trade: biayanya masuk llm_costs, sumber R17 (anggaran LLM harian).
-        model = CostRecordingModel(model, LlmCostLedger.for_oms(trading.oms), record.id)
+        ledger = LlmCostLedger.for_oms(trading.oms, clock=trading.clock)
+        model = CostRecordingModel(model, ledger, record.id)
     return Agent(
         session=record,
         prompt=prompt,

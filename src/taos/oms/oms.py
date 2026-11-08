@@ -24,7 +24,7 @@ from taos.domain.types import (
     VenueAck,
 )
 from taos.oms.ids import client_order_id
-from taos.oms.journal import OmsJournal, OrderRecord
+from taos.oms.journal import WIB, OmsJournal, OrderRecord
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
@@ -39,6 +39,8 @@ _log = logging.getLogger("taos.oms")
 _ZERO = Decimal(0)
 STOP_RETRIES = 3
 FILL_LOOKBACK = timedelta(seconds=5)
+# Snapshot PnL lebih tua dari ini dicatat ulang sebelum evaluasi (PnlRecorder: tiap 60 detik).
+PNL_STALE_AFTER = timedelta(minutes=3)
 SYSTEM_ACTOR = "system"
 
 
@@ -100,7 +102,11 @@ class Oms:
 
     @property
     def lock(self) -> threading.RLock:
-        """Lock profil: semua akses ke journal dan venue lewat lock ini (satu penulis)."""
+        """Lock profil: semua akses ke journal dan venue lewat lock ini (satu penulis).
+
+        Jangan pernah memegangnya selama panggilan model (`run_turn`, review): pencatat biaya LLM
+        mengambil lock ini dari thread model, sehingga itu akan deadlock (review #51).
+        """
         return self._lock
 
     # --- submit ----------------------------------------------------------------------------
@@ -138,6 +144,7 @@ class Oms:
 
     def _evaluate(self, intent: OrderIntent) -> tuple[RiskDecision, RiskSnapshot | None]:
         # Jaring pengaman terakhir: snapshot atau engine yang error berarti intent ditolak.
+        self._ensure_day_snapshot()
         try:
             snapshot = self.builder.build(cooldown_until=self._cooldown_until)
         except Exception as exc:
@@ -591,13 +598,34 @@ class Oms:
         with self._lock:
             return self.builder.build(cooldown_until=self._cooldown_until)
 
-    def record_pnl(self) -> None:
+    def record_pnl(self) -> bool:
+        """Catat snapshot ekuitas; dilewati jika ada posisi yang tidak bisa dinilai (review #51)."""
         with self._lock:
             valuation = self.builder.valuation()
+            if not valuation.complete:
+                _log.warning("pnl snapshot skipped: an open position has no fresh quote")
+                return False
             self.journal.record_pnl(self.profile, valuation.equity, valuation.realized)
+            return True
+
+    def _ensure_day_snapshot(self) -> None:
+        """R15/R16 tidak bergantung pada thread PnlRecorder: snapshot yang hilang atau basi
+        dicatat di sini sebelum evaluasi (review #51)."""
+        latest = self.journal.latest_pnl_at()
+        now = self._clock()
+        if latest is not None and now - latest <= PNL_STALE_AFTER and _same_day(latest, now):
+            return
+        try:
+            self.record_pnl()
+        except Exception:
+            _log.exception("recording pnl snapshot before evaluation failed")
 
 
 # --- fungsi bantu --------------------------------------------------------------------------
+
+
+def _same_day(first: datetime, second: datetime) -> bool:
+    return (first + WIB).date() == (second + WIB).date()
 
 
 def _default_role(intent: OrderIntent) -> OrderRole:

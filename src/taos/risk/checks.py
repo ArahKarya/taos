@@ -446,6 +446,10 @@ def _kill_limit(
     ctx: CheckContext, name: str, value: Decimal, limit: Decimal, what: str
 ) -> CheckResult:
     shown, cap = _fmt(value), _fmt(limit)
+    if not ctx.snap.equity_complete:
+        if ctx.kind != "opening":
+            return _skip(name, "policy", "equity incomplete; risk-reducing order allowed")
+        return _fail(name, "policy", "equity cannot be valued (missing or stale quote)")
     if value < limit:
         return _ok(name, "policy", value=shown, limit=cap)
     # "Tersentuh" (PRD 8.3): batas yang dicapai tepat juga memicu kill switch. Order pengurang
@@ -474,6 +478,8 @@ def check_r17_llm_budget(ctx: CheckContext) -> CheckResult:
         return _skip("R17", "policy", "not applied to risk-reducing orders")
     snap = ctx.snap
     budget = ctx.limits.llm_budget(snap.mode, snap.equity)
+    if snap.llm_cost_unknown:
+        return _fail("R17", "policy", "LLM cost ledger unreadable", limit=_fmt(budget))
     if snap.llm_unpriced_today and snap.mode != "paper":
         return _fail(
             "R17", "policy", "LLM usage without pricing today; set llm.pricing", limit=_fmt(budget)

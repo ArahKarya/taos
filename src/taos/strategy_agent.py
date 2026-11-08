@@ -109,7 +109,7 @@ class StrategyAgents:
         # Setiap panggilan model dicatat ke llm_costs dengan strategi dan sinyalnya (FR-EVAL-03).
         model = CostRecordingModel(
             self.model,
-            LlmCostLedger.for_oms(self.trading.oms),
+            LlmCostLedger.for_oms(self.trading.oms, clock=self.trading.clock),
             record.id,
             strategy_id=owner[0],
             signal_id=owner[1],

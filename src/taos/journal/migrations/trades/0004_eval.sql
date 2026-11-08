@@ -20,3 +20,6 @@ CREATE INDEX idx_trades_closed ON trades (closed_at);
 -- R17 membedakan biaya yang dihargai dan yang tidak (keputusan spesifikasi nomor 2).
 ALTER TABLE llm_costs ADD COLUMN priced INTEGER NOT NULL DEFAULT 1 CHECK (priced IN (0, 1));
 CREATE INDEX idx_llm_costs_at ON llm_costs (at);
+
+-- Puncak ekuitas untuk R16 dibaca di setiap evaluasi: indeks ekspresi agar tidak memindai tabel.
+CREATE INDEX idx_pnl_snapshots_equity ON pnl_snapshots (CAST(equity AS REAL));

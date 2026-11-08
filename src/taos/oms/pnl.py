@@ -41,8 +41,9 @@ class PnlRecorder:
         now = self._clock()
         if self._last is not None and now - self._last < self._interval:
             return
-        self._oms.record_pnl()
+        # Dicatat sebelum mencoba: kegagalan berulang dicoba lagi per interval, bukan tiap detik.
         self._last = now
+        self._oms.record_pnl()
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():

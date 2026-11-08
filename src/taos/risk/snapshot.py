@@ -71,6 +71,11 @@ class RiskSnapshot:
     orders_today: int = 0
     llm_cost_today: Decimal = Decimal(0)
     llm_unpriced_today: bool = False
+    # Ledger biaya tidak terbaca: R17 menolak order pembuka (fail-closed), exit tetap jalan.
+    llm_cost_unknown: bool = False
+    # Ada posisi yang tidak bisa dinilai (quote hilang/basi): ekuitas tidak bisa dipercaya untuk
+    # R15/R16, jadi order pembuka ditolak tanpa memicu kill switch palsu.
+    equity_complete: bool = True
     fee_rate: Decimal = Decimal("0.001")
     kill: KillState = field(default_factory=KillState)
     cooldown_until: datetime | None = None

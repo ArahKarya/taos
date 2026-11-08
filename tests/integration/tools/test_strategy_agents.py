@@ -201,3 +201,13 @@ def test_full_decision_costs_are_allocated(harness: Harness, store: SessionStore
     [(strategy_id, signal_id, _tokens)] = _costs(harness)
     assert strategy_id is not None
     assert signal_id == signal
+
+
+def test_cost_with_unknown_owner_is_still_counted(harness: Harness, store: SessionStore) -> None:
+    candidate = Candidate("ema-trend-4h", SYMBOL, "missing-signal", D("100.01"), D("97.5"),
+                          D("0.19"), "cross", strategy_id="missing-strategy")  # fmt: skip
+    agents = _agents(harness, store, say("No decision."))
+
+    agents.review(candidate)
+
+    assert _costs(harness) == [(None, None, 1)]

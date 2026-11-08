@@ -1,10 +1,13 @@
 """`taos report` (F2-10): metrik dari journal dicocokkan dengan kasus kecil yang dihitung manual."""
 
 import json
+import sqlite3
 from dataclasses import replace
 from datetime import datetime
 from decimal import Decimal
+from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from taos.backtest.engine import run_backtest
@@ -227,3 +230,37 @@ def _strategies():  # type: ignore[no-untyped-def]
     return [
         s for s in load_strategies(_paths().skills).strategies if s.spec.name == "tiny-breakout"
     ]
+
+
+def test_journal_without_migration_0004_is_a_clear_error() -> None:
+    _journal()
+    conn = sqlite3.connect(_paths().trades_db)
+    conn.execute("DROP TABLE trades")  # journal versi lama: belum ada ledger trade
+    conn.close()
+    lines: list[str] = []
+
+    assert report_profile(ReportRequest("demo", baselines=False), write=lines.append) == 1
+    assert "taos run" in lines[0]
+
+
+def test_profile_path_with_uri_characters(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    home = tmp_path / "a b?c#d%41"
+    home.mkdir()
+    monkeypatch.setenv("TAOS_HOME", str(home))
+    _journal()
+
+    assert _report().metrics.trades == 2
+
+
+def test_missing_strategy_files_are_noted() -> None:
+    _journal()
+    rows = [sc.bar(i, "100", "101", "99", "100") for i in range(24)]
+
+    report = build_report(
+        ReportRequest("demo", strategy="retired-strategy", since=sc.T0),
+        source=ScenarioSource(rows), now=sc.T0 + sc.HOUR * 24,
+    )  # fmt: skip
+
+    assert report.script_return_pct is None
+    assert report.buy_and_hold_pct is not None
+    assert any("not found" in n for n in report.notes)
