@@ -264,3 +264,38 @@ def test_inverted_period_is_an_error(tmp_path: Path) -> None:
 
     with pytest.raises(BacktestError, match="before"):
         run_backtest(sc.strategy(tmp_path), sc.config(), _data(sc.stop_case()), options)
+
+
+def test_profile_without_paper_venue_is_a_backtest_error(tmp_path: Path) -> None:
+    config = sc.config().model_copy(update={"venues": {}})
+    candles = sc.stop_case()
+
+    with pytest.raises(BacktestError, match="paper venue"):
+        run_backtest(sc.strategy(tmp_path), config, _data(candles), _options(candles))
+
+
+def test_short_history_is_flagged(tmp_path: Path) -> None:
+    candles = sc.stop_case()
+    options = BacktestOptions(start=sc.START, end=sc.T0 + sc.HOUR * 40, slippage_bps=D(0))
+
+    result = run_backtest(sc.strategy(tmp_path), sc.config(), _data(candles), options)
+
+    assert any("4 of 20 candles" in note for note in result.notes)
+
+
+def test_open_trades_do_not_count_in_win_rate(tmp_path: Path) -> None:
+    result = _run(tmp_path, sc.stop_case()[:22])
+
+    assert result.metrics.trades == 0
+    assert result.metrics.win_rate_pct is None
+    assert len(result.trades) == 1
+
+
+def test_forced_close_by_risk_is_not_labelled_stop(tmp_path: Path) -> None:
+    from taos.backtest.trades import exit_reason  # noqa: PLC0415
+
+    assert exit_reason("protective_stop", "guardian") == "stop"
+    assert exit_reason("close", "guardian") == "stop"  # stop guardian / penutupan darurat
+    assert exit_reason("close", "agent") == "signal"
+    assert exit_reason("close", "operator") == "forced"  # kill switch / panic
+    del tmp_path

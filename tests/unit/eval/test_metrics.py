@@ -69,3 +69,10 @@ def test_metrics_without_trades_or_variance_have_no_ratios() -> None:
 def test_metrics_need_a_curve() -> None:
     with pytest.raises(ValueError, match="equity curve"):
         compute_metrics([], [], fees=D(0))
+
+
+def test_points_stamped_at_midnight_close_belong_to_the_day_before() -> None:
+    # Candle 1h yang tutup tepat 00:00 adalah bagian hari sebelumnya, bukan hari baru (review #49).
+    hourly = [EquityPoint(DAY + timedelta(hours=h), D(1000 + h)) for h in range(49)]
+
+    assert len(daily_returns(hourly)) == 2

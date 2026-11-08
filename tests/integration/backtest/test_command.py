@@ -202,3 +202,16 @@ def test_cli_rejects_bad_fee() -> None:
 
     assert result.exit_code == 1
     assert "--fee-bps must be a number" in result.output
+
+
+def test_start_in_the_future_has_a_clear_error() -> None:
+    _profile()
+    lines: list[str] = []
+
+    code = backtest_profile(
+        _request(), source=ScenarioSource(sc.stop_case()), write=lines.append,
+        now=lambda: sc.START - timedelta(hours=1),
+    )  # fmt: skip
+
+    assert code == 1
+    assert "in the future" in "\n".join(lines)

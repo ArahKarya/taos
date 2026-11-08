@@ -34,7 +34,7 @@ from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits
-from taos.runtime import paper_native_stop, paper_venue_name
+from taos.runtime import RuntimeConfigError, paper_native_stop, paper_venue_name
 from taos.skills.loader import Strategy
 from taos.skills.runner import CLOSE_MARGIN, StrategyRunner
 from taos.venues.base import VenueCapabilities
@@ -62,7 +62,7 @@ def run_backtest(
     conn = db.open_database(Path(":memory:"), "trades")
     try:
         return _Simulation(script, config, data, options, conn).run(notes)
-    except ValueError as exc:  # mis. strategi tidak untuk venue ini, override melonggarkan
+    except (ValueError, RuntimeConfigError) as exc:  # venue/override tidak cocok dengan profil
         raise BacktestError(str(exc)) from None
     finally:
         conn.close()
@@ -187,7 +187,7 @@ class _Simulation:
             self._signals += 1
             if step.status in {"rejected", "error"}:
                 self._rejections.append(Rejection(self._clock(), step.symbol, step.detail))
-        self._tracker.observe("signal")
+        self._tracker.observe()
 
     def _intrabar(self, open_time: datetime, bars: dict[str, Candle]) -> None:
         self._clock.now = open_time + self._span - _INTRABAR
@@ -210,11 +210,11 @@ class _Simulation:
         return EquityPoint(self._clock(), self._oms.builder.valuation().equity)
 
     def _settle(self) -> None:
-        """Order terbuka diperiksa di harga sekarang; penutupan di fase ini adalah stop."""
+        """Order terbuka diperiksa di harga sekarang: trigger stop, fill, proteksi, guardian."""
         self._venue.process_market()
         self._oms.sync()
         self._guardian.tick()
-        self._tracker.observe("stop")
+        self._tracker.observe()
 
     def _stop_level(self, symbol: str) -> Decimal | None:
         journal = self._oms.journal
@@ -237,7 +237,9 @@ class _Simulation:
     ) -> BacktestResult:
         spec = self._strategy.spec
         trades = self._tracker.trades(self._market.price)
-        metrics = compute_metrics(equity, [t.pnl for t in trades], fees=self._tracker.fees())
+        # Trade yang masih terbuka tampil di daftar, tetapi tidak dihitung menang/kalah.
+        closed = [t.pnl for t in trades if t.exit_reason != "open"]
+        metrics = compute_metrics(equity, closed, fees=self._tracker.fees())
         return BacktestResult(
             strategy=spec.name,
             version=spec.version,
@@ -250,7 +252,7 @@ class _Simulation:
             equity=tuple(equity),
             rejections=tuple(self._rejections),
             signals=self._signals,
-            notes=tuple(notes + self._warnings()),
+            notes=tuple(notes + self._coverage(timeline) + self._warnings()),
         )
 
     def _buy_and_hold(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> Decimal | None:
@@ -265,6 +267,19 @@ class _Simulation:
             sold = bars[-1].close * (1 - self._slip)
             returns.append((sold / bought * (1 - fee) * (1 - fee) - 1) * _HUNDRED)
         return sum(returns, Decimal(0)) / len(returns) if returns else None
+
+    def _coverage(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> list[str]:
+        """Riwayat yang bolong atau lebih pendek dari periode tidak boleh lolos diam-diam."""
+        expected = int((self._options.end - self._options.start) / self._span)
+        notes: list[str] = []
+        for symbol in self._strategy.spec.symbols:
+            present = sum(1 for _, bars in timeline if symbol in bars)
+            if present < expected:
+                notes.append(
+                    f"{symbol}: {present} of {expected} candles in the period have data;"
+                    " results cover those candles only"
+                )
+        return notes
 
     def _warnings(self) -> list[str]:
         warnings: list[str] = []

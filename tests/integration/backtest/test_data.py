@@ -100,3 +100,16 @@ def test_source_error_is_reported(cache: MarketCache) -> None:
 
     with pytest.raises(MarketDataError):
         load_history(cache, source, "BTC/USDT", "1h", start=T0, end=T0 + HOUR * 5)
+
+
+def test_unaligned_start_still_uses_the_cache(cache: MarketCache) -> None:
+    source = HistorySource(50)
+    load_history(cache, source, "BTC/USDT", "1h", start=T0, end=T0 + HOUR * 40)
+    source.calls.clear()
+
+    rows = load_history(
+        cache, source, "BTC/USDT", "1h", start=T0 + timedelta(minutes=30), end=T0 + HOUR * 40
+    )
+
+    assert source.calls == []
+    assert rows[0].open_time == T0 + HOUR  # candle 00:00 dibuka sebelum start

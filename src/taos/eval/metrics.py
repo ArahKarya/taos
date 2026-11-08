@@ -7,13 +7,14 @@ yang sama, tanpa galat float.
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
 # Crypto diperdagangkan setiap hari, jadi Sharpe tahunan memakai 365 hari, bukan 252.
 DAYS_PER_YEAR = Decimal(365)
+_TICK = timedelta(microseconds=1)
 
 
 @dataclass(frozen=True)
@@ -55,7 +56,8 @@ def daily_returns(curve: Sequence[EquityPoint]) -> list[Decimal]:
         return []
     closes: dict[object, Decimal] = {}
     for point in curve[1:]:
-        closes[point.at.date()] = point.equity
+        # Titik dicap di waktu tutup candle: yang tutup tepat 00:00 milik hari sebelumnya.
+        closes[(point.at - _TICK).date()] = point.equity
     returns: list[Decimal] = []
     previous = curve[0].equity
     for equity in closes.values():

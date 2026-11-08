@@ -136,6 +136,8 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     source: BacktestSource,
     now: datetime,
 ) -> BacktestResult:
+    if request.start >= now:
+        raise BacktestError("--from is in the future; there is no history to replay yet")
     end = min(request.end, now)
     options = BacktestOptions(
         start=request.start, end=end, fee_bps=request.fee_bps, slippage_bps=request.slippage_bps

@@ -4,6 +4,9 @@ Satu objek melayani semua peran yang di live dipegang feed, book, dan market dat
 untuk Risk Engine dan paper venue, ATR untuk R18, candle untuk strategi, dan feed stop guardian.
 Candle hanya terlihat setelah waktu tutupnya lewat, sehingga strategi tidak bisa melihat masa
 depan (FR-SKL-06).
+
+Harga simulasi selalu segar dan book selalu dalam: jalur data basi, feed guardian macet, dan
+likuiditas tipis (R6/R13) tidak teruji di backtest; itu tugas test paper dan simulasi OMS.
 """
 
 import bisect

@@ -8,7 +8,7 @@ from decimal import Decimal
 from taos.domain.types import Candle, MarketRules
 from taos.eval.metrics import EquityPoint, Metrics
 
-TradeExit = str  # "stop", "signal", atau "open" (masih terbuka di akhir periode)
+TradeExit = str  # "stop", "signal", "forced" (kill/panic), atau "open" (masih terbuka)
 
 
 @dataclass(frozen=True)
@@ -85,6 +85,7 @@ class BacktestResult:
                 "llm_cost": _s(m.llm_cost),
             },
             "buy_and_hold_pct": _s(self.buy_and_hold_pct),
+            "buy_and_hold_basis": "fully invested, equal weight per symbol",
             "signals": self.signals,
             "trades": [_trade(t) for t in self.trades],
             "rejections": [

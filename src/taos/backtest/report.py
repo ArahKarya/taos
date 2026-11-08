@@ -16,7 +16,8 @@ def render(result: BacktestResult, quote: str) -> list[str]:
         f"Backtest {result.strategy} {result.version} · {result.timeframe} · "
         f"{', '.join(result.symbols)} · {_when(o.start)} → {_when(o.end)}",
         f"fee {o.fee_bps} bps · slippage {o.slippage_bps} bps · script part only",
-        f"Return {_pct(m.net_return_pct)} (buy & hold {_pct(result.buy_and_hold_pct)}) · "
+        f"Return {_pct(m.net_return_pct)} "
+        f"(buy & hold, fully invested: {_pct(result.buy_and_hold_pct)}) · "
         f"max drawdown {_pct(m.max_drawdown_pct)} · Sharpe {_num(m.sharpe)}",
         f"Equity {_q(m.start_equity)} → {_q(m.end_equity)} {quote} · fees {_q(m.fees)} {quote}",
         f"Trades: {m.trades} · win rate {_pct(m.win_rate_pct)} · "
