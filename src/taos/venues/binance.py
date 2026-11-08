@@ -9,7 +9,9 @@ Aturan yang ditegakkan (termasuk dari review #60):
 - Hanya penolakan yang PASTI (saldo kurang, order/filter tidak valid, simbol salah) yang final.
   Error lain, termasuk "status eksekusi tidak diketahui" (-1006/-1000), dianggap tidak pasti
   sehingga OMS menanyakan order lewat `client_order_id`, tidak pernah menganggapnya ditolak.
-- `newClientOrderId` = `client_order_id` OMS, jadi order ganda tidak pernah dieksekusi dua kali.
+- Idempotensi: Binance hanya menolak `newClientOrderId` ganda di antara order yang MASIH terbuka;
+  order market yang sudah terisi bisa dikirim ulang dengan id yang sama dan tereksekusi lagi
+  (ditemukan di uji testnet). Karena itu `place` selalu menanyakan id itu ke venue lebih dulu.
 - Timestamp ditolak (-1021): jam disinkronkan ulang lalu dicoba sekali (order pasti tidak diproses).
 - ID fill = `<simbol>:<id>` (id trade Binance hanya unik per simbol); fill dibaca per jendela
   24 jam dengan paginasi; error sementara saat memetakan fill diteruskan agar sync diulang.
@@ -233,6 +235,12 @@ class BinanceVenue:
             return params
         with self._lock:
             self._known[order.client_order_id] = order.symbol
+        existing = self.get_order(order.client_order_id)
+        if existing is not None:
+            # Sudah pernah dikirim (restart, retry pemanggil): jangan pernah eksekusi dua kali.
+            _log.warning("order %s already exists at Binance; not resent", order.client_order_id)
+            return VenueAck(order.client_order_id, existing.status != "VENUE_REJECTED",
+                            existing.status, existing.venue_order_id)  # fmt: skip
         outcome = self._post(params)
         if isinstance(outcome, str):
             return self._rejected(order, outcome)

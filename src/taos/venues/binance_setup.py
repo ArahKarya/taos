@@ -89,7 +89,7 @@ def live_checks(
         venue.sync_clock()
     except VenueError as exc:
         checks.append(LiveCheck("venue_clock_sync", "fail", str(exc)))
-    checks.append(_account(venue))
+    checks.append(_account(venue, symbols))
     try:
         checks.append(
             LiveCheck("withdraw_permission", "ok", ensure_withdrawals_disabled(venue, config))
@@ -118,13 +118,17 @@ def _clock(client: RawBinance) -> LiveCheck:
     return LiveCheck("venue_clock", status, f"clock skew {skew} ms; check NTP on this machine")
 
 
-def _account(venue: BinanceVenue) -> LiveCheck:
+def _account(venue: BinanceVenue, symbols: tuple[str, ...]) -> LiveCheck:
     try:
         balances = venue.balances()
     except VenueError as exc:
         return LiveCheck("venue_keys", "fail", str(exc))
-    held = ", ".join(sorted(balances)) or "no balances"
-    return LiveCheck("venue_keys", "ok", f"keys accepted; assets: {held}")
+    relevant = sorted({part for s in symbols for part in s.split("/")})
+    shown = ", ".join(f"{a} {balances[a].total.normalize():f}" for a in relevant if a in balances)
+    return LiveCheck(
+        "venue_keys", "ok",
+        f"keys accepted; {shown or 'no allowlisted assets held'} ({len(balances)} assets total)",
+    )  # fmt: skip
 
 
 def _stops(venue: BinanceVenue, symbol: str) -> LiveCheck:
