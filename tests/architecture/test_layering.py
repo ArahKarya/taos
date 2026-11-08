@@ -30,6 +30,12 @@ RULES = (
     ("taos.eval", "taos.llm"),
     ("taos.eval", "taos.oms"),
     ("taos.eval", "taos.venues"),
+    # Riset hanya baca (#24, docs/06 R18): tidak menyentuh pasar, risk, LLM, atau tool trading.
+    ("taos.research", "taos.oms"),
+    ("taos.research", "taos.venues"),
+    ("taos.research", "taos.risk"),
+    ("taos.research", "taos.llm"),
+    ("taos.research", "taos.tools"),
 )
 
 

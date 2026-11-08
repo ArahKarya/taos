@@ -32,6 +32,8 @@ def test_known_secret_names() -> None:
         "BINANCE_API_KEY",
         "BINANCE_API_SECRET",
         "TELEGRAM_BOT_TOKEN",
+        "GITHUB_TOKEN",
+        "BRAVE_API_KEY",
     }
 
 

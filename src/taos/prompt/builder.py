@@ -62,8 +62,13 @@ def inputs_from_config(
     )
 
 
+RESEARCH_TOOLSET = "research"
+
+
 def build_system_prompt(inputs: PromptInputs) -> SystemPrompt:
     sections = [_identity(), _risk_rules(inputs), _session(inputs)]
+    if RESEARCH_TOOLSET in inputs.toolsets:
+        sections.insert(2, _template("research.md"))
     text = "\n\n".join(section.strip("\n") for section in sections) + "\n"
     # Tidak ada rahasia yang boleh sampai ke provider, bahkan lewat nama profil.
     return SystemPrompt.of(_normalise(redact(text)))
@@ -75,7 +80,11 @@ def verify_prompt(text: str, expected_sha256: str) -> None:
 
 
 def _identity() -> str:
-    return resources.files("taos.prompt.templates").joinpath("identity.md").read_text("utf-8")
+    return _template("identity.md")
+
+
+def _template(name: str) -> str:
+    return resources.files("taos.prompt.templates").joinpath(name).read_text("utf-8")
 
 
 def _risk_rules(inputs: PromptInputs) -> str:

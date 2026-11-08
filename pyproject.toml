@@ -14,6 +14,10 @@ dependencies = [
     "duckdb>=2.0,<3",
 ]
 
+[project.optional-dependencies]
+# Saluran riset YouTube (#24). yt-dlp TANPA ekstra "default": ekstra itu menarik mutagen (GPL).
+youtube = ["yt-dlp>=2025.1"]
+
 [project.scripts]
 taos = "taos.cli:main"
 
