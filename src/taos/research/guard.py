@@ -4,6 +4,7 @@ rahasia ke penyedia pihak ketiga.
 
 import re
 from collections.abc import Callable, Iterable, Mapping
+from urllib.parse import unquote
 
 from taos.research.errors import ResearchError
 
@@ -36,7 +37,8 @@ class QueryGuard:
         if not texts:
             return
         private = tuple(s for s in self._sensitive() if len(s) >= _MIN_SENSITIVE)
-        for name, value in texts:
+        for name, raw in texts:
+            value = unquote(raw) if name in url_params else raw
             if any(secret in value for secret in self._secrets):
                 raise _leak(name, "a secret")
             if name in url_params:
@@ -50,6 +52,7 @@ class QueryGuard:
 
 
 def _check_url(name: str, value: str) -> None:
+    value = unquote(value)  # percent-encoding tidak boleh menyembunyikan isi (review #52)
     query = value.split("?", 1)[1] if "?" in value else ""
     if len(query) > MAX_URL_QUERY:
         raise _leak(name, f"a query string longer than {MAX_URL_QUERY} characters")

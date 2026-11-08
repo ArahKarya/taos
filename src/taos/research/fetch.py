@@ -60,7 +60,13 @@ class Fetcher:
         resolver: Resolver | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._client = client or httpx.Client(follow_redirects=False, trust_env=False)
+        # Tanpa keep-alive: koneksi dipin per IP, jadi koneksi yang diverifikasi untuk host A tidak
+        # boleh dipakai ulang untuk host B di IP yang sama (review #52).
+        self._client = client or httpx.Client(
+            follow_redirects=False,
+            trust_env=False,
+            limits=httpx.Limits(max_keepalive_connections=0),
+        )
         self._resolver = resolver
         self._clock = clock
 

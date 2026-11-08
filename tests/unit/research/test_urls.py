@@ -85,3 +85,7 @@ def test_embedded_private_ipv4_and_odd_ports_are_rejected(url: str) -> None:
 
 def test_standard_port_is_accepted() -> None:
     assert normalize_public_url("https://news.example.com:443/a") == "https://news.example.com/a"
+
+
+def test_international_domain_names_become_punycode() -> None:
+    assert normalize_public_url("https://bücher.example/a") == "https://xn--bcher-kva.example/a"

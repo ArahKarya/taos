@@ -57,12 +57,22 @@ def normalize_public_url(url: str) -> str:
         # Port lain bisa menjangkau layanan host sendiri lewat IP publiknya (review #52).
         raise _bad("only the standard http/https ports are allowed")
     port = None
-    host = (parts.hostname or "").rstrip(".").lower()
+    host = _ascii_host((parts.hostname or "").rstrip(".").lower())
     _check_host(host)
     netloc = host if port is None else f"{host}:{port}"
     if ":" in host:
         netloc = f"[{host}]" if port is None else f"[{host}]:{port}"
     return urlunsplit((parts.scheme.lower(), netloc, parts.path or "/", parts.query, ""))
+
+
+def _ascii_host(host: str) -> str:
+    """Nama domain internasional (IDN) ke bentuk punycode agar Host/SNI bisa dikirim."""
+    if host.isascii():
+        return host
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError:
+        raise _bad("invalid international domain name") from None
 
 
 def _check_host(host: str) -> None:

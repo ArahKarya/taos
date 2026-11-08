@@ -326,3 +326,9 @@ def test_urls_cannot_carry_session_data_out(url: str) -> None:
 
     assert data["error"]["code"] == "invalid_input"  # type: ignore[index]
     assert hits == []
+
+
+def test_percent_encoding_cannot_hide_a_position_size() -> None:
+    service = make_service(web, sensitive=("0.0999",))
+    data = _data(service.run("web", "read", {"url": "https://news.example.com/?x=0%2E0999"}))
+    assert data["error"]["code"] == "invalid_input"  # type: ignore[index]
