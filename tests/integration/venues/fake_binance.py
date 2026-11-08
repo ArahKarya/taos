@@ -155,7 +155,9 @@ class FakeBinance:
         if "fromId" in params:
             from_id = int(str(params["fromId"]))
             symbol = params["symbol"]
-            rows = [t for t in self.trades if t["symbol"] == symbol and int(str(t["id"])) >= from_id]
+            rows = [
+                t for t in self.trades if t["symbol"] == symbol and int(str(t["id"])) >= from_id
+            ]
             return rows[: int(str(params.get("limit", "500")))]
         start = int(str(params.get("startTime", "0")))
         end = int(str(params.get("endTime", str(2**62))))
