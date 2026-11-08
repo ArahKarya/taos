@@ -86,7 +86,8 @@ class FakeBinance:
         self._maybe_fail()
         self.posted.append(dict(params))
         cid = str(params["newClientOrderId"])
-        if cid in self.orders:
+        # Seperti Binance asli: id ganda hanya ditolak bila order lama masih terbuka.
+        if cid in self.orders and self.orders[cid]["status"] == "NEW":
             raise ccxt.InvalidOrder('binance {"code":-2010,"msg":"Duplicate order sent."}')
         qty = D(str(params["quantity"]))
         if params["side"] == "BUY" and qty * self.price > self.balances["USDT"]:
