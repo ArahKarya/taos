@@ -12,7 +12,9 @@ from taos.config.schema import TaosConfig
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.core.stop_gate import StopChecker
+from taos.cost_tracking import CostRecordingModel
 from taos.llm.types import ModelClient
+from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.skills.library import SignalOutcome
 from taos.skills.loader import Strategy
@@ -46,7 +48,8 @@ class StrategyAgents:
         registry = ToolRegistry()
         register_review_tool(registry, box)
         register_market_tools(registry, self.trading)
-        agent = self._agent(REVIEW_TOOLSETS, registry, ())
+        owner = (candidate.strategy_id or None, candidate.signal_id or None)
+        agent = self._agent(REVIEW_TOOLSETS, registry, (), owner=owner)
         try:
             result = agent.run_turn(_candidate_text(candidate))
             _log.info("review of %s: %s", candidate.signal_id, result.status)
@@ -70,7 +73,9 @@ class StrategyAgents:
         )
         registry = ToolRegistry()
         register_trading_tools(registry, context)
-        agent = self._agent(TRADING_TOOLSETS, registry, (unread_order_checker,))
+        agent = self._agent(
+            TRADING_TOOLSETS, registry, (unread_order_checker,), owner=(strategy_id, signal_id)
+        )
         try:
             result = agent.run_turn(_decision_text(strategy, symbol, outcome))
         finally:
@@ -78,7 +83,12 @@ class StrategyAgents:
         return f"{result.status}: {result.text[:200]}"
 
     def _agent(
-        self, toolsets: tuple[str, ...], registry: ToolRegistry, checkers: tuple[StopChecker, ...]
+        self,
+        toolsets: tuple[str, ...],
+        registry: ToolRegistry,
+        checkers: tuple[StopChecker, ...],
+        *,
+        owner: tuple[str | None, str | None],
     ) -> Agent:
         inputs = inputs_from_config(
             self.profile,
@@ -96,11 +106,19 @@ class StrategyAgents:
         )
         view = registry.view(toolsets)
         agent_config = self.config.agent
+        # Setiap panggilan model dicatat ke llm_costs dengan strategi dan sinyalnya (FR-EVAL-03).
+        model = CostRecordingModel(
+            self.model,
+            LlmCostLedger.for_oms(self.trading.oms),
+            record.id,
+            strategy_id=owner[0],
+            signal_id=owner[1],
+        )
         return Agent(
             session=record,
             prompt=prompt,
             store=self.store,
-            model=self.model,
+            model=model,
             dispatcher=Dispatcher(view),
             tools=view.specs(),
             settings=AgentSettings(

@@ -16,6 +16,7 @@ from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile
 from taos.doctor import render_table, report_to_dict, run_doctor
+from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
 
@@ -138,6 +139,30 @@ def _non_negative(value: str, option: str) -> Decimal:
     if not number.is_finite() or number < 0 or number >= _MAX_BPS:
         raise ValueError(f"{option} must be between 0 and {_MAX_BPS}")
     return number
+
+
+@app.command("report")
+def report_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+    strategy: Annotated[
+        str | None, typer.Option("--strategy", help="Hanya strategi ini (semua versinya).")
+    ] = None,
+    since: Annotated[
+        str | None, typer.Option("--since", help="Mulai periode, YYYY-MM-DD (UTC).")
+    ] = None,
+    baselines: Annotated[
+        bool, typer.Option("--baselines/--no-baselines", help="Hitung baseline (data pasar).")
+    ] = True,
+    as_json: Annotated[bool, typer.Option("--json", help="Keluaran JSON.")] = False,
+) -> None:
+    """Metrik evaluasi dari journal: return, drawdown, Sharpe, biaya LLM, baseline."""
+    try:
+        start = parse_day(since) if since else None
+    except ValueError as exc:
+        typer.echo(f"Error: --since: {exc}")
+        raise typer.Exit(1) from None
+    request = ReportRequest(profile=profile, strategy=strategy, since=start, baselines=baselines)
+    raise typer.Exit(report_profile(request, write=typer.echo, as_json=as_json))
 
 
 @app.command("chat")

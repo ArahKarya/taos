@@ -344,6 +344,45 @@ class OmsJournal:
             # Dust diakumulasi terpisah dan tidak pernah dianggap bagian dari posisi.
             self._add_dust(conn, position, dust_qty)
 
+    def track_trade(
+        self,
+        conn: sqlite3.Connection,
+        before: Position | None,
+        after: Position,
+        *,
+        order_id: str,
+        at: datetime,
+    ) -> None:
+        """Catat siklus trade (F2-10): buka saat 0 -> long, tutup saat long -> flat."""
+        held = before is not None and before.qty > 0
+        if not held and after.qty > 0:
+            conn.execute(
+                "INSERT INTO trades (id, venue, symbol, strategy_id, entry_order_id, opened_at,"
+                " realized_at_open) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    uuid.uuid4().hex,
+                    after.venue,
+                    after.symbol,
+                    after.strategy_id,
+                    order_id,
+                    at.isoformat(),
+                    to_db(after.realized_pnl),
+                ),
+            )
+        elif held and after.qty <= 0:
+            row = conn.execute(
+                "SELECT id, realized_at_open FROM trades WHERE venue = ? AND symbol = ?"
+                " AND closed_at IS NULL",
+                (after.venue, after.symbol),
+            ).fetchone()
+            if row is None:
+                return  # posisi dibuka sebelum ledger trade ada (migrasi 0004)
+            pnl = after.realized_pnl - from_db(row[1])
+            conn.execute(
+                "UPDATE trades SET closed_at = ?, realized_pnl = ? WHERE id = ?",
+                (at.isoformat(), to_db(pnl), row[0]),
+            )
+
     def dust_qty(self, venue: str, symbol: str) -> Decimal:
         row = self.connection.execute(
             "SELECT dust_qty FROM positions WHERE venue = ? AND symbol = ?", (venue, symbol)

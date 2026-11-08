@@ -142,9 +142,9 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     options = BacktestOptions(
         start=request.start, end=end, fee_bps=request.fee_bps, slippage_bps=request.slippage_bps
     )
-    cache, note = _open_cache(paths)
+    cache, note = open_cache(paths)
     try:
-        data = _load(cache, source, strategy, options)
+        data = load_data(cache, source, strategy, options)
     except (MarketDataError, LookupError, ValueError) as exc:
         raise BacktestError(f"market data unavailable: {exc}") from None
     finally:
@@ -153,7 +153,7 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     return replace(result, notes=(*result.notes, note)) if note else result
 
 
-def _open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
+def open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
     try:
         return MarketCache.open(paths.market_db), None
     except duckdb.IOException:
@@ -162,7 +162,7 @@ def _open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
         return MarketCache.in_memory(), note
 
 
-def _load(
+def load_data(
     cache: MarketCache, source: BacktestSource, strategy: Strategy, options: BacktestOptions
 ) -> BacktestData:
     spec = strategy.spec

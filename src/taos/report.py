@@ -1,0 +1,311 @@
+"""`taos report --profile <p> [--strategy s] [--since] [--json]` (F2-10, FR-EVAL-01..03).
+
+Metrik dari journal: trade selesai (`trades`), fee (`fills`), biaya LLM (`llm_costs`), dan kurva
+ekuitas (`pnl_snapshots`). Baseline butuh data pasar: buy & hold atas simbol dan periode yang sama,
+serta versi `script` dari strategi yang sama lewat backtest (pendekatan atas "berdampingan di
+paper"). Tanpa data pasar, baseline ditandai n/a; laporan tetap jadi.
+"""
+
+import json
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from taos.backtest.command import BacktestSource, load_data, open_cache
+from taos.backtest.data import load_history
+from taos.backtest.engine import BacktestError, run_backtest
+from taos.backtest.results import BacktestOptions
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfileError, ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.eval import journal as ej
+from taos.eval.metrics import EquityPoint, Metrics, buy_and_hold_pct, compute_metrics
+from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.source import MarketDataError
+from taos.runtime import PAPER_FEE_BPS, RuntimeConfigError, paper_venue_name
+from taos.skills.loader import Strategy, load_strategies
+
+_BPS = Decimal(10_000)
+
+
+class ReportError(Exception):
+    """Laporan tidak bisa dibuat (profil/journal tidak ada)."""
+
+
+@dataclass(frozen=True)
+class ReportRequest:
+    profile: str
+    strategy: str | None = None
+    since: datetime | None = None
+    baselines: bool = True
+
+
+@dataclass(frozen=True)
+class Report:
+    profile: str
+    strategy: str | None
+    since: datetime
+    until: datetime
+    metrics: Metrics
+    open_trades: int
+    unpriced_llm_calls: int
+    buy_and_hold_pct: Decimal | None
+    script_return_pct: Decimal | None
+    by_strategy: tuple[ej.CostLine, ...]
+    notes: tuple[str, ...]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def report_profile(
+    request: ReportRequest,
+    *,
+    write: Callable[[str], None] = print,
+    as_json: bool = False,
+    source: BacktestSource | None = None,
+    now: Callable[[], datetime] = _utcnow,
+) -> int:
+    try:
+        report = build_report(request, source=source, now=now())
+    except ReportError as exc:
+        write(f"Error: {exc}")
+        return 1
+    if as_json:
+        write(json.dumps(report_to_dict(report), ensure_ascii=False, indent=2))
+    else:
+        for line in render_report(report):
+            write(line)
+    return 0
+
+
+def build_report(request: ReportRequest, *, source: BacktestSource | None, now: datetime) -> Report:
+    paths, config = _load(request.profile)
+    if not paths.trades_db.exists():
+        raise ReportError(f"profile '{paths.name}' has no trading journal yet")
+    conn = sqlite3.connect(f"file:{paths.trades_db}?mode=ro", uri=True)
+    try:
+        since = request.since or ej.first_activity(conn)
+        if since is None:
+            raise ReportError("no trading activity recorded yet; run: taos run --profile …")
+        report = _from_journal(conn, config, request, since=since, until=now)
+    finally:
+        conn.close()
+    if not request.baselines:
+        return report
+    return _with_baselines(report, paths, config, source)
+
+
+def _load(profile: str) -> tuple[ProfilePaths, TaosConfig]:
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        raise ReportError(str(exc)) from None
+    if not paths.config.exists():
+        raise ReportError(f"profile '{profile}' not found")
+    try:
+        return paths, load_config(paths.config)
+    except ConfigError as exc:
+        raise ReportError(str(exc)) from None
+
+
+def _from_journal(
+    conn: sqlite3.Connection,
+    config: TaosConfig,
+    request: ReportRequest,
+    *,
+    since: datetime,
+    until: datetime,
+) -> Report:
+    name = request.strategy
+    trades = ej.closed_trades(conn, since=since, strategy=name)
+    snapshots = ej.equity_curve(conn, since=since)
+    start = snapshots[0].equity if snapshots else config.equity_allocation
+    if name is None and snapshots:
+        curve = snapshots
+    else:
+        # Kurva per strategi: ekuitas awal ditambah PnL trade strategi itu saat ditutup.
+        curve = [EquityPoint(since, start)]
+        for trade in trades:
+            curve.append(EquityPoint(trade.closed_at, curve[-1].equity + trade.pnl))
+    cost, unpriced = ej.llm_cost(conn, since=since, strategy=name)
+    metrics = compute_metrics(
+        curve,
+        [t.pnl for t in trades],
+        fees=ej.fees(conn, since=since, strategy=name),
+        llm_cost=cost,
+    )
+    notes = [] if snapshots or name else ["no pnl snapshots in the period; equity from trades"]
+    return Report(
+        profile=request.profile,
+        strategy=name,
+        since=since,
+        until=until,
+        metrics=metrics,
+        open_trades=ej.open_trade_count(conn, strategy=name),
+        unpriced_llm_calls=unpriced,
+        buy_and_hold_pct=None,
+        script_return_pct=None,
+        by_strategy=tuple(ej.by_strategy(conn, since=since)) if name is None else (),
+        notes=tuple(notes),
+    )
+
+
+# --- baseline (FR-EVAL-01) -------------------------------------------------------------------
+
+_BASELINE_ERRORS = (
+    MarketDataError, LookupError, ValueError, OSError, BacktestError, RuntimeConfigError,
+)  # fmt: skip
+
+
+def _with_baselines(
+    report: Report, paths: ProfilePaths, config: TaosConfig, source: BacktestSource | None
+) -> Report:
+    market = source or BinancePublicSource(
+        base_url=config.marketdata.base_url or "https://data-api.binance.vision"
+    )
+    strategy = _strategy(paths, report.strategy) if report.strategy else None
+    try:
+        if strategy is not None:
+            return _script_baseline(report, paths, config, market, strategy)
+        return _hold_baseline(report, paths, config, market)
+    except _BASELINE_ERRORS as exc:
+        note = f"baselines unavailable: {type(exc).__name__}: {exc}"
+        return replace(report, notes=(*report.notes, note))
+
+
+def _strategy(paths: ProfilePaths, name: str) -> Strategy | None:
+    return next((s for s in load_strategies(paths.skills).strategies if s.spec.name == name), None)
+
+
+def _options(report: Report) -> BacktestOptions:
+    return BacktestOptions(start=report.since, end=report.until, fee_bps=PAPER_FEE_BPS)
+
+
+def _script_baseline(
+    report: Report,
+    paths: ProfilePaths,
+    config: TaosConfig,
+    market: BacktestSource,
+    strategy: Strategy,
+) -> Report:
+    """Versi script strategi yang sama atas periode yang sama, plus buy & hold simbolnya."""
+    options = _options(report)
+    cache, note = open_cache(paths)
+    try:
+        data = load_data(cache, market, strategy, options)
+    finally:
+        cache.close()
+    result = run_backtest(strategy, config, data, options)
+    notes = (*report.notes, *([note] if note else []))
+    return replace(
+        report,
+        buy_and_hold_pct=result.buy_and_hold_pct,
+        script_return_pct=result.metrics.net_return_pct,
+        notes=notes,
+    )
+
+
+def _hold_baseline(
+    report: Report, paths: ProfilePaths, config: TaosConfig, market: BacktestSource
+) -> Report:
+    symbols = config.risk.allowlist.get(paper_venue_name(config), ())
+    cache, note = open_cache(paths)
+    prices: list[tuple[Decimal, Decimal]] = []
+    try:
+        for symbol in symbols:
+            rows = load_history(cache, market, symbol, "1h", start=report.since, end=report.until)
+            if rows:
+                prices.append((rows[0].open, rows[-1].close))
+    finally:
+        cache.close()
+    held = buy_and_hold_pct(prices, fee_rate=PAPER_FEE_BPS / _BPS)
+    notes = (*report.notes, *([note] if note else []))
+    return replace(report, buy_and_hold_pct=held, notes=notes)
+
+
+# --- tampilan --------------------------------------------------------------------------------
+
+
+def render_report(report: Report) -> list[str]:
+    m = report.metrics
+    scope = f"strategy {report.strategy}" if report.strategy else "all trading"
+    lines = [
+        f"Report {report.profile} · {scope} · {_when(report.since)} → {_when(report.until)}",
+        f"Return {_pct(m.net_return_pct)} after fees and LLM cost · "
+        f"max drawdown {_pct(m.max_drawdown_pct)} · Sharpe {_num(m.sharpe)}",
+        f"Baselines: buy & hold {_pct(report.buy_and_hold_pct)} · "
+        f"script version {_pct(report.script_return_pct)}",
+        f"Trades: {m.trades} closed, {report.open_trades} open · win rate {_pct(m.win_rate_pct)}"
+        f" · expectancy {_num(m.expectancy)}",
+        f"Fees {_num(m.fees)} · LLM cost {_num(m.llm_cost)} USD"
+        f" ({_num(m.llm_cost_per_trade)} per trade)",
+    ]
+    if report.unpriced_llm_calls:
+        lines.append(f"LLM calls without pricing: {report.unpriced_llm_calls} (not in the total)")
+    for line in report.by_strategy:
+        label = line.strategy or "(no strategy: chat/operator)"
+        lines.append(
+            f"  {label}: {line.trades} trades · pnl {_num(line.pnl)} · LLM {_num(line.llm_cost)}"
+        )
+    lines.extend(f"Note: {note}" for note in report.notes)
+    return lines
+
+
+def report_to_dict(report: Report) -> dict[str, object]:
+    m = report.metrics
+    return {
+        "profile": report.profile,
+        "strategy": report.strategy,
+        "since": report.since.isoformat(),
+        "until": report.until.isoformat(),
+        "metrics": {
+            "start_equity": _s(m.start_equity),
+            "end_equity": _s(m.end_equity),
+            "net_return_pct": _s(m.net_return_pct),
+            "max_drawdown_pct": _s(m.max_drawdown_pct),
+            "sharpe": _s(m.sharpe),
+            "trades": m.trades,
+            "wins": m.wins,
+            "win_rate_pct": _s(m.win_rate_pct),
+            "expectancy": _s(m.expectancy),
+            "fees": _s(m.fees),
+            "llm_cost": _s(m.llm_cost),
+            "llm_cost_per_trade": _s(m.llm_cost_per_trade),
+        },
+        "open_trades": report.open_trades,
+        "unpriced_llm_calls": report.unpriced_llm_calls,
+        "baselines": {
+            "buy_and_hold_pct": _s(report.buy_and_hold_pct),
+            "script_return_pct": _s(report.script_return_pct),
+        },
+        "by_strategy": [
+            {
+                "strategy": c.strategy,
+                "trades": c.trades,
+                "pnl": _s(c.pnl),
+                "llm_cost": _s(c.llm_cost),
+            }
+            for c in report.by_strategy
+        ],
+        "notes": list(report.notes),
+    }
+
+
+def _when(value: datetime) -> str:
+    return value.strftime("%Y-%m-%d %H:%M")
+
+
+def _num(value: Decimal | None) -> str:
+    return "n/a" if value is None else format(value.quantize(Decimal("0.01")), "f")
+
+
+def _pct(value: Decimal | None) -> str:
+    return "n/a" if value is None else f"{value.quantize(Decimal('0.01'))}%"
+
+
+def _s(value: Decimal | None) -> str | None:
+    return None if value is None else format(value, "f")

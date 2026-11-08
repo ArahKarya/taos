@@ -39,6 +39,11 @@ FINANCE_MODULES = (
     "src/taos/backtest/trades.py",
     "src/taos/backtest/results.py",
     "src/taos/skills/library.py",
+    "src/taos/eval/journal.py",
+    "src/taos/oms/costs.py",
+    "src/taos/oms/pnl.py",
+    "src/taos/report.py",
+    "src/taos/cost_tracking.py",
 )
 
 

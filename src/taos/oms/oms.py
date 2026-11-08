@@ -448,6 +448,7 @@ class Oms:
             self.journal.update_fill_totals(
                 conn, record.id, qty=fill.qty, net=update.net_qty, price=fill.price
             )
+            self.journal.track_trade(conn, current, position, order_id=record.id, at=fill.at)
             stop_id = self.journal.stop_order_id(record.venue, record.symbol)
             self.journal.save_position(
                 conn,

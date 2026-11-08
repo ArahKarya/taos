@@ -16,11 +16,13 @@ from taos.config.secrets import Secrets, SecretsError, load_secrets
 from taos.core.loop import Agent, AgentSettings
 from taos.core.phases import TurnResult
 from taos.core.session_store import SessionNotFoundError, SessionRecord, SessionStore
+from taos.cost_tracking import CostRecordingModel
 from taos.llm.client import LlmClient
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, session_context, shutdown_logging
+from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
 from taos.runtime import RuntimeConfigError, build_paper_runtime, profile_lock
 from taos.tools.builtin.debug import register_debug_tools
@@ -136,6 +138,9 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         f"mode {setup.config.mode} · model {record.model}\n"
         "Type /exit or press Ctrl-D to end. Ctrl-C stops the current turn."
     )
+    if trading is not None:
+        # Sesi yang bisa men-trade: biayanya masuk llm_costs, sumber R17 (anggaran LLM harian).
+        model = CostRecordingModel(model, LlmCostLedger.for_oms(trading.oms), record.id)
     return Agent(
         session=record,
         prompt=prompt,

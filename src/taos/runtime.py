@@ -24,10 +24,12 @@ from taos.marketdata.cache import MarketCache
 from taos.marketdata.feed import PriceFeed
 from taos.marketdata.indicators import atr
 from taos.marketdata.source import MarketDataError, MarketDataSource
+from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
 from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import KillSwitchMonitor
+from taos.oms.pnl import PnlRecorder
 from taos.oms.reconcile import reconcile
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.risk.engine import RiskEngine
@@ -123,15 +125,17 @@ class PaperRuntime:
     guardian: StopGuardian
     monitor: KillSwitchMonitor
     cache: MarketCache | None
+    pnl: PnlRecorder
 
     def start(self) -> None:
         self.feed.start()
         self.guardian_feed.start()
         self.guardian.start()
         self.monitor.start()
+        self.pnl.start()
 
     def stop(self) -> None:
-        for component in (self.monitor, self.guardian, self.guardian_feed, self.feed):
+        for component in (self.pnl, self.monitor, self.guardian, self.guardian_feed, self.feed):
             component.stop()
 
     def close(self) -> None:
@@ -197,6 +201,8 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         killswitch=killswitch,
         fee_rate=PAPER_FEE_BPS / 10_000,
         clock=clock,
+        # R17: biaya LLM hari ini dari llm_costs (ledger dibuat setelah OMS, memakai lock-nya).
+        llm_cost=lambda: costs.today(),  # noqa: PLW0108 - `costs` dirakit setelah builder
     )
     engine = RiskEngine(RiskLimits.from_config(config), config_hash=config_hash(config))
     oms = Oms(
@@ -208,6 +214,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         killswitch=killswitch,
         clock=clock,
     )
+    costs = LlmCostLedger.for_oms(oms, clock=clock)
     guardian = StopGuardian(
         oms, guardian_feed, stop_attach_timeout_s=config.risk.stop_attach_timeout_s, clock=clock
     )
@@ -223,6 +230,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         guardian,
         KillSwitchMonitor(oms),
         cache,
+        PnlRecorder(oms, clock=clock),
     )
     if reconcile_on_start:
         feed.poll_once()

@@ -77,6 +77,21 @@ def sharpe_ratio(returns: Sequence[Decimal]) -> Decimal | None:
     return statistics.mean(returns) / deviation * DAYS_PER_YEAR.sqrt()
 
 
+def buy_and_hold_pct(
+    prices: Sequence[tuple[Decimal, Decimal]], *, fee_rate: Decimal, slippage: Decimal = _ZERO
+) -> Decimal | None:
+    """Baseline FR-EVAL-01: beli di harga awal, jual di harga akhir, bobot sama per aset.
+
+    `prices` = (harga awal, harga akhir) per aset; fee dan slippage dikenakan di kedua sisi.
+    """
+    returns = [
+        ((end * (1 - slippage)) / (start * (1 + slippage)) * (1 - fee_rate) ** 2 - 1) * _HUNDRED
+        for start, end in prices
+        if start > 0
+    ]
+    return sum(returns, _ZERO) / len(returns) if returns else None
+
+
 def compute_metrics(
     curve: Sequence[EquityPoint],
     trade_pnls: Sequence[Decimal],
