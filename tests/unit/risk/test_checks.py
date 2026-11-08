@@ -457,3 +457,23 @@ def test_daily_loss_trips_when_touched() -> None:
 
     assert decision.failed_check == "R15"
     assert decision.kill_triggers == ("R15",)
+
+
+def test_incomplete_equity_blocks_openings_without_tripping_kill() -> None:
+    # Posisi tanpa quote segar: "rugi" 30% bisa palsu, jadi tidak boleh memicu kill switch.
+    snap = f.snapshot(equity=D(700), equity_complete=False, positions=(f.long_position(),))
+
+    opening = _decide(f.intent(), snap)
+    reducing = _decide(f.reduce("agent"), snap)
+
+    assert opening.failed_check == "R15"
+    assert opening.kill_triggers == ()
+    assert reducing.approved
+    assert reducing.kill_triggers == ()
+
+
+def test_unreadable_llm_cost_ledger_blocks_openings_only() -> None:
+    snap = f.snapshot(llm_cost_unknown=True, positions=(f.long_position(),))
+
+    assert _decide(f.intent(), snap).failed_check == "R17"
+    assert _decide(f.reduce("agent"), snap).approved

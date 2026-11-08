@@ -161,3 +161,53 @@ def test_llm_full_cannot_close_foreign_position(harness: Harness, store: Session
     agents.decide(strategy, SYMBOL, SignalOutcome("flat", "cross down"), signal_id)
 
     assert harness.stack.journal.position("paper", SYMBOL).qty > 0  # type: ignore[union-attr]
+
+
+def _signal(harness: Harness) -> tuple[str, str]:
+    journal = harness.stack.journal
+    sid = journal.ensure_strategy("ema-trend-4h", "1.0.0", created_by="operator")
+    signal = journal.record_signal(SignalRecord(sid, SYMBOL, "paper", "long", "k-cost", "cross"))
+    assert signal is not None
+    return sid, signal
+
+
+def _costs(harness: Harness) -> list[tuple[object, ...]]:
+    return harness.stack.conn.execute(
+        "SELECT strategy_id, signal_id, input_tokens FROM llm_costs ORDER BY rowid"
+    ).fetchall()
+
+
+def test_review_costs_are_allocated_to_strategy_and_signal(
+    harness: Harness, store: SessionStore
+) -> None:
+    sid, signal = _signal(harness)
+    candidate = Candidate("ema-trend-4h", SYMBOL, signal, D("100.01"), D("97.5"), D("0.19"),
+                          "cross", strategy_id=sid)  # fmt: skip
+    agents = _agents(
+        harness, store, use("review_candidate", action="reject", reason="no"), say("Rejected.")
+    )
+
+    agents.review(candidate)
+
+    assert _costs(harness) == [(sid, signal, 1), (sid, signal, 1)]
+
+
+def test_full_decision_costs_are_allocated(harness: Harness, store: SessionStore) -> None:
+    _sid, signal = _signal(harness)
+    agents = _agents(harness, store, say("No trade: spread too wide."))
+
+    agents.decide(example(decision_mode="llm_full"), SYMBOL, SignalOutcome("long", "x"), signal)
+
+    [(strategy_id, signal_id, _tokens)] = _costs(harness)
+    assert strategy_id is not None
+    assert signal_id == signal
+
+
+def test_cost_with_unknown_owner_is_still_counted(harness: Harness, store: SessionStore) -> None:
+    candidate = Candidate("ema-trend-4h", SYMBOL, "missing-signal", D("100.01"), D("97.5"),
+                          D("0.19"), "cross", strategy_id="missing-strategy")  # fmt: skip
+    agents = _agents(harness, store, say("No decision."))
+
+    agents.review(candidate)
+
+    assert _costs(harness) == [(None, None, 1)]

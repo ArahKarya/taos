@@ -69,6 +69,7 @@ class Candidate:
     stop: Decimal
     qty: Decimal
     rationale: str
+    strategy_id: str = ""  # untuk alokasi biaya review ke strategi (FR-EVAL-03)
 
 
 @dataclass(frozen=True)
@@ -324,7 +325,9 @@ class StrategyRunner:
         if qty <= 0:
             return "size rounds to zero"
         rationale = f"{spec.name}: {step.outcome.rationale}; stop {stop}; size {qty}"
-        return Candidate(spec.name, step.symbol, step.signal_id, entry, stop, qty, rationale)
+        return Candidate(
+            spec.name, step.symbol, step.signal_id, entry, stop, qty, rationale, step.strategy_id
+        )
 
     def _lot(self, symbol: str) -> Decimal:
         with self._oms.lock:

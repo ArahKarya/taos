@@ -24,7 +24,7 @@ from taos.backtest.trades import TradeTracker
 from taos.config.loader import config_hash
 from taos.config.schema import TaosConfig
 from taos.domain.types import Candle
-from taos.eval.metrics import EquityPoint, compute_metrics
+from taos.eval.metrics import EquityPoint, buy_and_hold_pct, compute_metrics
 from taos.journal import db
 from taos.marketdata.source import timeframe_delta
 from taos.oms.guardian import StopGuardian
@@ -43,7 +43,6 @@ from taos.venues.paper import PaperVenue
 __all__ = ["BacktestData", "BacktestError", "BacktestOptions", "BacktestResult", "run_backtest"]
 
 _BPS = Decimal(10_000)
-_HUNDRED = Decimal(100)
 _CENT = Decimal("0.01")
 _INTRABAR = timedelta(seconds=1)  # stop intrabar dicatat sedetik sebelum candle tutup
 _QUIET = frozenset({"no_data", "no_signal", "ignored"})
@@ -257,16 +256,12 @@ class _Simulation:
 
     def _buy_and_hold(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> Decimal | None:
         """Baseline FR-EVAL-01: beli di open pertama, jual di close terakhir, bobot sama."""
-        fee = self._options.fee_bps / _BPS
-        returns: list[Decimal] = []
+        prices: list[tuple[Decimal, Decimal]] = []
         for symbol in self._strategy.spec.symbols:
             bars = [bars[symbol] for _, bars in timeline if symbol in bars]
-            if not bars:
-                continue
-            bought = bars[0].open * (1 + self._slip)
-            sold = bars[-1].close * (1 - self._slip)
-            returns.append((sold / bought * (1 - fee) * (1 - fee) - 1) * _HUNDRED)
-        return sum(returns, Decimal(0)) / len(returns) if returns else None
+            if bars:
+                prices.append((bars[0].open, bars[-1].close))
+        return buy_and_hold_pct(prices, fee_rate=self._options.fee_bps / _BPS, slippage=self._slip)
 
     def _coverage(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> list[str]:
         """Riwayat yang bolong atau lebih pendek dari periode tidak boleh lolos diam-diam."""
