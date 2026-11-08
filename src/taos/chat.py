@@ -24,8 +24,11 @@ from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, session_context, shutdown_logging
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
+from taos.research.service import build_service
 from taos.runtime import RuntimeConfigError, build_paper_runtime, profile_lock
 from taos.tools.builtin.debug import register_debug_tools
+from taos.tools.builtin.research import TOOLSET as RESEARCH_TOOLSET
+from taos.tools.builtin.research import register_research_tools
 from taos.tools.builtin.trading import (
     TRADING_TOOLSETS,
     register_trading_tools,
@@ -131,7 +134,7 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
 ) -> Agent:
     # Prompt sesi diambil dari DB, bukan dirakit ulang: byte-identik walau config sudah berubah.
     prompt = SystemPrompt.of(record.system_prompt)
-    view = _tool_view(record.toolsets, setup.secrets, trading)
+    view = _tool_view(record.toolsets, setup, trading)
     agent_config = setup.config.agent
     write(
         f"TAOS chat · session {record.id} · profile {setup.paths.name} · "
@@ -188,7 +191,7 @@ def _open_record(
             write(f"Recovered interrupted tool calls: {', '.join(loaded.recovered_tool_calls)}")
         return loaded.record
     toolsets = options.toolsets or setup.config.agent.toolsets
-    _validate_toolsets(toolsets, setup.secrets)  # validasi toolset sebelum sesi dibuat
+    _validate_toolsets(toolsets, setup)  # validasi toolset sebelum sesi dibuat
     inputs = inputs_from_config(
         setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date()
     )
@@ -202,21 +205,61 @@ def _open_record(
 
 
 def _tool_view(
-    toolsets: tuple[str, ...], secrets: Secrets, trading: TradingContext | None
+    toolsets: tuple[str, ...], setup: _Setup, trading: TradingContext | None
 ) -> ToolView:
+    _check_combination(toolsets)
     registry = ToolRegistry()
     register_debug_tools(registry)
     if trading is not None:
         register_trading_tools(registry, trading)
+    if RESEARCH_TOOLSET in toolsets:
+        sensitive = _sensitive(trading) if trading is not None else _no_sensitive
+        service = build_service(setup.paths, setup.config, setup.secrets, sensitive=sensitive)
+        register_research_tools(registry, service)
     try:
-        return registry.view(toolsets, available_secrets=secrets.available())
+        return registry.view(toolsets, available_secrets=setup.secrets.available())
     except RegistryError as exc:
         raise ChatError(str(exc)) from None
 
 
-def _validate_toolsets(toolsets: tuple[str, ...], secrets: Secrets) -> None:
+_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal"})
+
+
+def _check_combination(toolsets: tuple[str, ...]) -> None:
+    # Hasil riset tidak tepercaya (NFR-10): agent yang membacanya tidak memegang tool eksekusi
+    # order di sesi yang sama (docs/06 Risiko 3, #24).
+    # Juga account/journal: saldo dan riwayat trade bisa dibocorkan model yang terkena injeksi
+    # lewat URL riset (review keamanan #52). Riset hanya bersama toolset data publik.
+    private = sorted(set(toolsets) & _PRIVATE_TOOLSETS)
+    if RESEARCH_TOOLSET in toolsets and private:
+        raise ChatError(
+            f"toolset 'research' cannot be combined with {', '.join(private)} in one session;"
+            " research in one session (with market/debug), then trade in another"
+        )
+
+
+def _no_sensitive() -> tuple[str, ...]:
+    return ()
+
+
+def _sensitive(trading: TradingContext) -> Callable[[], tuple[str, ...]]:
+    """Qty posisi dan order terbuka: tidak boleh muncul di kueri riset (bocor ke pihak ketiga)."""
+
+    def values() -> tuple[str, ...]:
+        oms = trading.oms
+        with oms.lock:
+            positions = [p for p in oms.journal.positions() if p.qty > 0]
+            orders = oms.journal.active_orders()
+        quantities = [p.qty for p in positions] + [o.remaining for o in orders]
+        return tuple(format(q.normalize(), "f") for q in quantities if q > 0)
+
+    return values
+
+
+def _validate_toolsets(toolsets: tuple[str, ...], setup: _Setup) -> None:
     # Toolset trading baru bisa dirakit setelah runtime menyala; di sini cukup dikenali namanya.
-    _tool_view(tuple(t for t in toolsets if t not in TRADING_TOOLSETS), secrets, None)
+    _check_combination(toolsets)
+    _tool_view(tuple(t for t in toolsets if t not in TRADING_TOOLSETS), setup, None)
 
 
 @contextmanager

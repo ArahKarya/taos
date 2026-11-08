@@ -19,6 +19,7 @@ CHECK_NAMES = (
     "llm_pricing",
     "databases",
     "logs",
+    "research",
 )
 PRICED = (
     "llm:\n  pricing:\n"

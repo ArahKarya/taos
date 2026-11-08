@@ -211,6 +211,21 @@ class MarketDataConfig(BaseModel):
     )
 
 
+class ResearchConfig(BaseModel):
+    model_config = _FROZEN
+
+    web_search: bool = Field(
+        default=False,
+        description="pencarian web bebas (butuh BRAVE_API_KEY); mati secara default (PRD Q6)",
+    )
+    max_calls: int = Field(
+        default=20, gt=0, le=500, strict=True, description="panggilan riset maks per jendela"
+    )
+    window_minutes: int = Field(
+        default=15, gt=0, le=1440, strict=True, description="panjang jendela anggaran riset"
+    )
+
+
 class AgentConfig(BaseModel):
     model_config = _FROZEN
 
@@ -237,6 +252,9 @@ class TaosConfig(BaseModel):
     )
     llm: LlmConfig = Field(default_factory=LlmConfig, description="model dan budget LLM")
     agent: AgentConfig = Field(default_factory=AgentConfig, description="perilaku agent loop")
+    research: ResearchConfig = Field(
+        default_factory=ResearchConfig, description="toolset riset (hanya baca, sumber publik)"
+    )
     marketdata: MarketDataConfig = Field(
         default_factory=MarketDataConfig, description="sumber data pasar"
     )

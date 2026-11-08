@@ -22,6 +22,9 @@ KNOWN_SECRETS: Final = (
     "BINANCE_API_KEY",
     "BINANCE_API_SECRET",
     "TELEGRAM_BOT_TOKEN",
+    # Opsional untuk toolset research (#24): batas laju GitHub lebih tinggi, pencarian web.
+    "GITHUB_TOKEN",
+    "BRAVE_API_KEY",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),

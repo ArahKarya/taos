@@ -4,6 +4,7 @@ Doctor hanya membaca. Ia tidak membuat profil, DB, atau file log, dan tidak pern
 nilai rahasia; yang dilaporkan hanya nama kunci.
 """
 
+import contextlib
 import sqlite3
 import sys
 import tempfile
@@ -16,6 +17,7 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets, required_secrets
 from taos.journal import db
+from taos.research.health import channel_statuses
 
 Status = Literal["ok", "warn", "fail"]
 MIN_PYTHON = (3, 12)
@@ -55,6 +57,7 @@ def run_doctor(profile: str, *, python_version: tuple[int, int, int] | None = No
         _check_pricing(paths, config),
         _check_databases(paths),
         _check_logs(paths),
+        _check_research(paths, config),
     )
     return DoctorReport(profile, checks)
 
@@ -186,6 +189,21 @@ def _check_logs(paths: ProfilePaths) -> CheckResult:
             "logs", "fail", f"not writable ({exc.strerror})", f"chmod u+w {paths.logs}"
         )
     return CheckResult("logs", "ok", f"{paths.logs} is writable")
+
+
+def _check_research(paths: ProfilePaths, config: TaosConfig | None) -> CheckResult:
+    """Status saluran riset tanpa jaringan (#24, docs/06 R15)."""
+    if config is None:
+        return CheckResult("research", "warn", "skipped: config is invalid or missing")
+    available: frozenset[str] = frozenset()
+    # Masalah rahasia dilaporkan pemeriksaan `secrets`; di sini cukup dianggap tidak ada.
+    with contextlib.suppress(SecretsError):
+        available = load_secrets(paths.env).available()
+    statuses = channel_statuses(paths, config, available)
+    detail = "; ".join(f"{s.channel}: {s.status} ({s.detail})" for s in statuses)
+    if any(s.status in {"cooldown", "degraded"} for s in statuses):
+        return CheckResult("research", "warn", detail, "wait for the cooldown or check the source")
+    return CheckResult("research", "ok", detail)
 
 
 def render_table(report: DoctorReport) -> str:

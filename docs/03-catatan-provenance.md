@@ -28,3 +28,11 @@
 - **Kebijakan**: sama seperti di atas. Nama dan path proyek ini juga dicek oleh
   `tests/architecture/test_cleanroom_provenance.py`.
 
+- **Fase B selesai 2026-11-08** (issue #24): `src/taos/research/` dan
+  `src/taos/tools/builtin/research.py` ditulis hanya dari `06-spesifikasi-cleanroom-research.md`.
+  Salinan lokal tidak dibuka, dan skill pihak ketiga bernama sama yang tersedia di lingkungan agent
+  coding tidak dipakai. Nama modul, kode error, dan teks aturan untuk model
+  (`prompt/templates/research.md`) dipilih dan ditulis sendiri. Pola yang sengaja tidak diadopsi:
+  rute publik via pencarian anonim (R9), CLI pihak ketiga, penyalinan cookie dan saluran login
+  (R18), transkripsi audio (R21), pemasangan/pembaruan otomatis alat (R16), dan kunci berkas
+  lintas proses (R14).
