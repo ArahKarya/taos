@@ -222,13 +222,19 @@ def _tool_view(
         raise ChatError(str(exc)) from None
 
 
+_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal"})
+
+
 def _check_combination(toolsets: tuple[str, ...]) -> None:
     # Hasil riset tidak tepercaya (NFR-10): agent yang membacanya tidak memegang tool eksekusi
     # order di sesi yang sama (docs/06 Risiko 3, #24).
-    if RESEARCH_TOOLSET in toolsets and "trade" in toolsets:
+    # Juga account/journal: saldo dan riwayat trade bisa dibocorkan model yang terkena injeksi
+    # lewat URL riset (review keamanan #52). Riset hanya bersama toolset data publik.
+    private = sorted(set(toolsets) & _PRIVATE_TOOLSETS)
+    if RESEARCH_TOOLSET in toolsets and private:
         raise ChatError(
-            "toolsets 'research' and 'trade' cannot be combined in one session; research in one"
-            " session, then trade in another"
+            f"toolset 'research' cannot be combined with {', '.join(private)} in one session;"
+            " research in one session (with market/debug), then trade in another"
         )
 
 

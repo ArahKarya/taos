@@ -26,6 +26,9 @@ from taos.research.urls import scrub
 
 _log = logging.getLogger("taos.research")
 GRACE_S = 1.0
+# Thread backend yang lewat tenggat tidak bisa dihentikan; jumlah yang hidup dibatasi.
+MAX_LIVE_WORKERS = 4
+MAX_CACHE_ENTRIES = 256
 URL_PARAMS = frozenset({"url", "target"})
 
 
@@ -94,6 +97,7 @@ class ResearchService:
         self._deps = deps
         self._cache: dict[str, tuple[float, Envelope]] = {}
         self._cache_lock = threading.Lock()
+        self._workers = threading.BoundedSemaphore(MAX_LIVE_WORKERS)
 
     def channel(self, name: str) -> Channel:
         for channel in self.channels:
@@ -169,7 +173,9 @@ class ResearchService:
                 attempts.append(Attempt(label, "timeout", "no time left"))
                 break
             try:
-                items = _with_deadline(run, args, call, deadline.remaining() + GRACE_S)
+                items = _with_deadline(
+                    run, args, call, deadline.remaining() + GRACE_S, self._workers
+                )
             except Exception as exc:
                 failure = classify(exc)
                 failure.message = scrub(failure.message)
@@ -220,7 +226,12 @@ class ResearchService:
 
     def _store(self, key: str, envelope: Envelope, ttl_s: int) -> None:
         with self._cache_lock:
-            self._cache[key] = (self._deps.clock() + ttl_s, envelope)
+            now = self._deps.clock()
+            for stale in [k for k, (until, _e) in self._cache.items() if until <= now]:
+                del self._cache[stale]
+            while len(self._cache) >= MAX_CACHE_ENTRIES:
+                del self._cache[next(iter(self._cache))]  # yang paling lama disimpan
+            self._cache[key] = (now + ttl_s, envelope)
 
 
 def _has(channel: Channel, action: str) -> bool:
@@ -253,17 +264,25 @@ def _cache_key(channel: str, action: str, args: Mapping[str, object], backend: s
 
 
 def _with_deadline(
-    run: Backend, args: Mapping[str, object], call: Call, timeout_s: float
+    run: Backend,
+    args: Mapping[str, object],
+    call: Call,
+    timeout_s: float,
+    workers: threading.BoundedSemaphore,
 ) -> list[Item]:
     """Backend di thread daemon: HTTP in-process tidak bisa diinterupsi, jadi pemanggil berhenti
     menunggu di tenggat dan melaporkan habis-waktu (R11)."""
     box: dict[str, object] = {}
+    if not workers.acquire(blocking=False):
+        raise ResearchError("busy", "too many research calls are still running; try later")
 
     def target() -> None:
         try:
             box["items"] = run(args, call)
         except BaseException as exc:
             box["error"] = exc
+        finally:
+            workers.release()
 
     worker = threading.Thread(target=target, name="taos-research", daemon=True)
     worker.start()

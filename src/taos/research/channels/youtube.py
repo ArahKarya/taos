@@ -8,6 +8,7 @@ pyproject. Transkripsi audio (R21) sengaja tidak diadopsi. YouTube sering memint
 import re
 from collections.abc import Callable, Mapping
 from typing import cast
+from urllib.parse import parse_qs, urlsplit
 
 from taos.research.channel import Action, Channel, Param
 from taos.research.dispatch import Call
@@ -34,8 +35,13 @@ def _yt_dlp_extract(target: str, options: Mapping[str, object]) -> Json:
         raise ResearchError(
             "setup_required", "YouTube needs yt-dlp: uv sync --extra youtube"
         ) from None
-    settings = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
-                "socket_timeout": 15, **options}  # fmt: skip
+    # Hanya ekstraktor YouTube: URL tidak pernah jatuh ke ekstraktor generic yang mengikuti
+    # redirect/embed tanpa filter IP (review #52). Berkas lokal tidak pernah dibaca.
+    settings = {
+        "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
+        "socket_timeout": 15, "allowed_extractors": ["youtube", "youtube:search"],
+        "enable_file_urls": False, "playlist_items": "1-10", **options,
+    }  # fmt: skip
     try:
         with yt_dlp.YoutubeDL(settings) as ydl:  # type: ignore[reportUnknownMemberType]
             return cast("Json", ydl.extract_info(target, download=False))  # type: ignore[reportUnknownMemberType]
@@ -58,12 +64,31 @@ def _map(message: str) -> ResearchError:
 
 
 def _video_url(raw: object) -> str:
+    """Hanya URL kanonis `watch?v=<id>` yang diberikan ke yt-dlp, apa pun bentuk masukannya."""
     text = str(raw).strip()
     if _VIDEO_ID.match(text):
         return f"https://www.youtube.com/watch?v={text}"
     if host_matches(text, DOMAINS):
-        return normalize_public_url(text)
-    raise ResearchError("invalid_input", "target must be a YouTube URL or an 11-character id")
+        parts = urlsplit(normalize_public_url(text))
+        video = _id_from(parts.hostname or "", parts.path, parse_qs(parts.query))
+        if video is not None:
+            return f"https://www.youtube.com/watch?v={video}"
+    raise ResearchError(
+        "invalid_input", "target must be a YouTube video URL (watch, youtu.be, shorts, live, "
+        "embed) or an 11-character id",
+    )  # fmt: skip
+
+
+def _id_from(host: str, path: str, query: dict[str, list[str]]) -> str | None:
+    if host == "youtu.be" or host.endswith(".youtu.be"):
+        candidate = path.strip("/").split("/", 1)[0]
+    elif path.rstrip("/") == "/watch":
+        candidate = (query.get("v") or [""])[0]
+    else:
+        segments = [s for s in path.split("/") if s]
+        is_video_path = len(segments) >= 2 and segments[0] in {"shorts", "live", "embed"}
+        candidate = segments[1] if is_video_path else ""
+    return candidate if _VIDEO_ID.match(candidate) else None
 
 
 def _video_item(info: Json, text: str | None) -> Item:

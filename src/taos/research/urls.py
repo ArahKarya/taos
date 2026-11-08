@@ -52,6 +52,11 @@ def normalize_public_url(url: str) -> str:
         port = parts.port
     except ValueError:
         raise _bad("malformed port") from None
+    standard = {"http": 80, "https": 443}[parts.scheme.lower()]
+    if port is not None and port != standard:
+        # Port lain bisa menjangkau layanan host sendiri lewat IP publiknya (review #52).
+        raise _bad("only the standard http/https ports are allowed")
+    port = None
     host = (parts.hostname or "").rstrip(".").lower()
     _check_host(host)
     netloc = host if port is None else f"{host}:{port}"
@@ -67,7 +72,7 @@ def _check_host(host: str) -> None:
         raise _bad("IPv6 zone ids are not allowed")
     address = _literal_ip(host)
     if address is not None:
-        if not address.is_global:
+        if not _is_public(address):
             raise _bad("private, loopback, or reserved address")
         return
     if host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_SUFFIXES):
@@ -91,17 +96,44 @@ def _literal_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | No
     return None
 
 
-def ensure_resolves_public(host: str, resolver: Resolver = _system_resolver) -> None:
-    """Semua alamat hasil resolve harus global (nama host yang menunjuk ke jaringan internal)."""
+_EMBEDS_IPV4 = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("::/96"))
+
+
+def _is_public(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Global, termasuk alamat IPv4 yang tertanam di IPv6 (mapped, NAT64, 6to4, kompatibel)."""
+    if not address.is_global:
+        return False
+    if isinstance(address, ipaddress.IPv6Address):
+        embedded = address.ipv4_mapped or address.sixtofour
+        if embedded is not None and not embedded.is_global:
+            return False
+        if any(address in net for net in _EMBEDS_IPV4):
+            return False
+    return True
+
+
+def public_addresses(host: str, resolver: Resolver = _system_resolver) -> list[str]:
+    """Alamat host yang sudah divalidasi global; fetcher memin koneksi ke alamat pertama."""
+    literal = _literal_ip(host)
+    if literal is not None:
+        if not _is_public(literal):
+            raise _bad("private, loopback, or reserved address")
+        return [str(literal)]
     try:
-        addresses = list(resolver(host))
+        addresses = list(dict.fromkeys(a.split("%", 1)[0] for a in resolver(host)))
     except OSError:
         raise ResearchError("upstream_error", f"cannot resolve {host}") from None
     if not addresses:
         raise ResearchError("upstream_error", f"cannot resolve {host}")
     for address in addresses:
-        if not ipaddress.ip_address(address.split("%", 1)[0]).is_global:
+        if not _is_public(ipaddress.ip_address(address)):
             raise _bad(f"{host} resolves to a non-public address")
+    return addresses
+
+
+def ensure_resolves_public(host: str, resolver: Resolver = _system_resolver) -> None:
+    """Semua alamat hasil resolve harus global (nama host yang menunjuk ke jaringan internal)."""
+    public_addresses(host, resolver)
 
 
 def host_matches(url: str, domains: Iterable[str]) -> bool:

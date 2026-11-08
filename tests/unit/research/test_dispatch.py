@@ -228,3 +228,36 @@ def test_error_messages_are_scrubbed(tmp_path: Path) -> None:
     message = service.run("demo", "search", {"query": "x"}).to_dict()["error"]["message"]  # type: ignore[index]
     assert "p4ss" not in message
     assert "abc" not in message
+
+
+def test_stuck_workers_are_capped() -> None:
+    import threading  # noqa: PLC0415
+
+    from taos.research import dispatch  # noqa: PLC0415
+
+    release = threading.Event()
+
+    def stuck(_a: Mapping[str, object], _c: object) -> list[Item]:
+        release.wait(5)
+        return []
+
+    workers = threading.BoundedSemaphore(dispatch.MAX_LIVE_WORKERS)
+    codes: list[str] = []
+    try:
+        for _ in range(dispatch.MAX_LIVE_WORKERS + 1):
+            try:
+                dispatch._with_deadline(stuck, {}, None, 0.05, workers)  # type: ignore[arg-type]
+            except ResearchError as exc:
+                codes.append(exc.code)
+    finally:
+        release.set()
+    assert codes == ["timeout"] * dispatch.MAX_LIVE_WORKERS + ["busy"]
+
+
+def test_cache_has_a_size_cap(tmp_path: Path) -> None:
+    from taos.research import dispatch  # noqa: PLC0415
+
+    service, _ = _service(tmp_path, ("a", ok), budget=10_000)
+    for i in range(dispatch.MAX_CACHE_ENTRIES + 20):
+        service.run("demo", "search", {"query": f"q{i}"})
+    assert len(service._cache) <= dispatch.MAX_CACHE_ENTRIES

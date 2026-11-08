@@ -21,8 +21,10 @@ TOKEN = "GITHUB_TOKEN"  # noqa: S105 - nama rahasia, bukan nilainya
 README_LIMIT = 50_000
 BODY_LIMIT = 10_000
 MAX_COMMENTS = 20
-_REPO = re.compile(r"^([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})$")
-_PATH = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:/(issues|pull)/(\d+))?/?")
+# Segmen harus diawali huruf/angka: "." dan ".." tidak bisa lolos ke path API (review #52).
+_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}"
+_REPO = re.compile(rf"^({_SEGMENT})/({_SEGMENT})$")
+_PATH = re.compile(rf"^/({_SEGMENT})/({_SEGMENT})(?:/(issues|pull)/(\d+))?/?")
 
 Json = dict[str, object]
 
@@ -94,7 +96,9 @@ def _repo_item(repo: Json, text: str | None) -> Item:
 
 def _search(args: Mapping[str, object], call: Call) -> list[Item]:
     limit = str(args["limit"])
-    data = _obj(_get(call, "/search/repositories", {"q": str(args["query"]), "per_page": limit}))
+    # Hanya repo publik, walau token punya akses privat (review #52).
+    query = f"{args['query']} is:public"
+    data = _obj(_get(call, "/search/repositories", {"q": query, "per_page": limit}))
     items = data.get("items")
     repos = cast("list[object]", items) if isinstance(items, list) else []
     return [_repo_item(_obj(r), cast("str | None", _obj(r).get("description"))) for r in repos]
@@ -102,9 +106,9 @@ def _search(args: Mapping[str, object], call: Call) -> list[Item]:
 
 def _read(args: Mapping[str, object], call: Call) -> list[Item]:
     owner, repo, number = _target(args["target"])
+    info = _public_repo(call, owner, repo)
     if number is not None:
         return [_thread(call, owner, repo, number)]
-    info = _obj(_get(call, f"/repos/{owner}/{repo}"))
     try:
         readme = str(_get(call, f"/repos/{owner}/{repo}/readme", raw=True))
     except ResearchError as failure:
@@ -114,6 +118,14 @@ def _read(args: Mapping[str, object], call: Call) -> list[Item]:
     description = cast("str | None", info.get("description")) or ""
     text = f"{description}\n\n{readme}".strip()
     return [_repo_item(info, truncate(text, README_LIMIT))]
+
+
+def _public_repo(call: Call, owner: str, repo: str) -> Json:
+    info = _obj(_get(call, f"/repos/{owner}/{repo}"))
+    if info.get("private") is not False:
+        # Token berakses privat tidak boleh membuat riset membaca repo privat.
+        raise ResearchError("not_found", "only public repositories are available to research")
+    return info
 
 
 def _thread(call: Call, owner: str, repo: str, number: int) -> Item:
@@ -143,6 +155,7 @@ def _thread(call: Call, owner: str, repo: str, number: int) -> Item:
 
 def _releases(args: Mapping[str, object], call: Call) -> list[Item]:
     owner, repo, _ = _target(args["target"])
+    _public_repo(call, owner, repo)
     rows = _get(call, f"/repos/{owner}/{repo}/releases", {"per_page": str(args["limit"])})
     return [
         Item(
@@ -159,6 +172,7 @@ def _releases(args: Mapping[str, object], call: Call) -> list[Item]:
 
 def _commits(args: Mapping[str, object], call: Call) -> list[Item]:
     owner, repo, _ = _target(args["target"])
+    _public_repo(call, owner, repo)
     rows = _get(call, f"/repos/{owner}/{repo}/commits", {"per_page": str(args["limit"])})
     items: list[Item] = []
     for row in cast("list[object]", rows) if isinstance(rows, list) else []:

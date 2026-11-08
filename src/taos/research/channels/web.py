@@ -8,6 +8,7 @@ fetch langsung gagal. Pencarian bebas mati secara default (PRD Q6) dan butuh kun
 import json
 from collections.abc import Mapping
 from typing import cast
+from urllib.parse import urlsplit, urlunsplit
 
 from taos.research.channel import Action, Channel, Param
 from taos.research.dispatch import Call
@@ -40,7 +41,11 @@ def _read_direct(args: Mapping[str, object], call: Call) -> list[Item]:
 
 
 def _read_jina(args: Mapping[str, object], call: Call) -> list[Item]:
-    url = normalize_public_url(str(args["url"]))
+    # Reader pihak ketiga hanya menerima URL publik tanpa query (bisa membawa data sesi), dan
+    # hanya untuk host yang memang resolve ke alamat publik (review #52).
+    parts = urlsplit(normalize_public_url(str(args["url"])))
+    call.fetcher.check_public(parts.hostname or "")
+    url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
     response = call.fetcher.get(
         JINA + url, timeout_s=call.remaining(), max_bytes=PAGE_BYTES,
         headers={"Accept": "text/plain"},

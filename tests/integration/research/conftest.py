@@ -15,6 +15,7 @@ from taos.research.channels.youtube import YouTube, youtube_channel
 from taos.research.dispatch import ResearchService
 from taos.research.fetch import Fetcher
 from taos.research.service import build_service
+from tests.research_transport import transport
 
 Handler = Callable[[httpx.Request], httpx.Response]
 
@@ -30,7 +31,7 @@ def make_service(
     paths = profile_paths("demo")
     if not paths.config.exists():
         paths = init_profile("demo").paths
-    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    client = httpx.Client(transport=transport(handler), follow_redirects=False)
     fetcher = Fetcher(client=client, resolver=lambda _h: ["93.184.216.34"])
     channels = (
         github_channel(),

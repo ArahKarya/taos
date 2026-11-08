@@ -55,10 +55,15 @@ def test_tool_result_is_wrapped_as_untrusted() -> None:
     assert "bitcoin/bitcoin" in result.content
 
 
-def test_research_cannot_share_a_session_with_trade() -> None:
+@pytest.mark.parametrize("private", ["trade", "account", "journal"])
+def test_research_cannot_share_a_session_with_private_state(private: str) -> None:
+    # Saldo, posisi, dan riwayat trade bisa dibocorkan lewat URL riset (review #52).
     with pytest.raises(ChatError, match="cannot be combined"):
-        _check_combination(("research", "trade"))
-    _check_combination(("research", "market", "account", "journal"))
+        _check_combination(("research", private))
+
+
+def test_research_works_with_public_toolsets() -> None:
+    _check_combination(("research", "market", "debug"))
 
 
 def test_prompt_has_research_rules_only_with_the_toolset_and_never_results() -> None:

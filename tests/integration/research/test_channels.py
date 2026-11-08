@@ -15,15 +15,18 @@ REPO = {
     "owner": {"login": "bitcoin"}, "pushed_at": "2026-11-01T10:00:00Z",
     "description": "Bitcoin Core", "stargazers_count": 80000, "forks_count": 36000,
     "open_issues_count": 700, "language": "C++", "license": {"spdx_id": "MIT"},
-    "archived": False, "created_at": "2010-12-19T15:16:43Z",
+    "archived": False, "created_at": "2010-12-19T15:16:43Z", "private": False,
 }  # fmt: skip
 
 
 def github(request: httpx.Request) -> httpx.Response:  # noqa: PLR0911 - API tiruan
     path = request.url.path
     if path == "/search/repositories":
-        assert request.url.params["q"] == "bitcoin core & more"  # di-encode, bukan disambung
+        # di-encode, bukan disambung; selalu dibatasi ke repo publik
+        assert request.url.params["q"] == "bitcoin core & more is:public"
         return httpx.Response(200, json={"items": [REPO]})
+    if path == "/repos/private/repo":
+        return httpx.Response(200, json={**REPO, "private": True})
     if path == "/repos/bitcoin/bitcoin":
         return httpx.Response(200, json=REPO)
     if path == "/repos/bitcoin/bitcoin/readme":
@@ -250,3 +253,76 @@ def test_url_routing_uses_parsed_hosts() -> None:
     assert service.route("https://github.com/bitcoin/bitcoin").name == "github"
     assert service.route("https://youtu.be/abcdefghijk").name == "youtube"
     assert service.route("https://github.com.evil.test/x").name == "web"
+
+
+def test_private_repos_are_never_read_even_with_a_token() -> None:
+    service = make_service(github, secrets={"GITHUB_TOKEN": "ghp_" + "t" * 36})
+    data = _data(service.run("github", "read", {"target": "private/repo"}))
+    assert data["error"]["code"] == "not_found"  # type: ignore[index]
+
+
+@pytest.mark.parametrize("target", ["../user", "./x", "a/..", "https://github.com/../user/x"])
+def test_github_path_traversal_is_rejected(target: str) -> None:
+    data = _data(make_service(github).run("github", "read", {"target": target}))
+    assert data["error"]["code"] == "invalid_input"  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("target", "ok"),
+    [
+        ("https://youtu.be/abcdefghijk", True),
+        ("https://www.youtube.com/watch?v=abcdefghijk&t=10", True),
+        ("https://www.youtube.com/shorts/abcdefghijk", True),
+        ("https://www.youtube.com/about", False),  # akan jatuh ke ekstraktor generic
+        ("https://www.youtube.com/redirect?q=http://10.0.0.1/", False),
+        ("https://m.youtube.com/watch?v=short", False),
+    ],
+)
+def test_only_canonical_video_urls_reach_yt_dlp(target: str, ok: bool) -> None:
+    seen: list[str] = []
+
+    def extract(url: str, options: Mapping[str, object]) -> dict[str, object]:
+        seen.append(url)
+        return fake_extract(url, options)
+
+    service = make_service(youtube_http, youtube=YouTube(extract))
+    data = _data(service.run("youtube", "read", {"target": target}))
+
+    assert data["ok"] is ok
+    assert seen == (["https://www.youtube.com/watch?v=abcdefghijk"] if ok else [])
+
+
+def test_reader_fallback_never_sees_the_query_string() -> None:
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return web(request)
+
+    service = make_service(handler)
+    service.run("web", "read", {"url": "https://blocked.example.com/a?ref=campaign"})
+
+    reader = [u for u in seen if "r.jina.ai" in u]
+    assert reader
+    assert all("campaign" not in u for u in reader)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example.com/c?d=" + "x" * 400,
+        "https://evil.example.com/c?k=a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8",
+        "https://evil.example.com/a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8/x",
+    ],
+)
+def test_urls_cannot_carry_session_data_out(url: str) -> None:
+    hits: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hits.append(str(request.url))
+        return httpx.Response(200)
+
+    data = _data(make_service(handler).run("web", "read", {"url": url}))
+
+    assert data["error"]["code"] == "invalid_input"  # type: ignore[index]
+    assert hits == []

@@ -5,12 +5,13 @@ import pytest
 
 from taos.research.errors import ResearchError
 from taos.research.fetch import Fetcher, check_status
+from tests.research_transport import PINNED, transport
 
 PUBLIC = ["93.184.216.34"]
 
 
 def _fetcher(handler, resolver=lambda _h: PUBLIC):  # type: ignore[no-untyped-def]
-    client = httpx.Client(transport=httpx.MockTransport(handler), follow_redirects=False)
+    client = httpx.Client(transport=transport(handler), follow_redirects=False)
     return Fetcher(client=client, resolver=resolver)
 
 
@@ -93,3 +94,70 @@ def test_status_mapping(status: int, headers: dict[str, str], code: str) -> None
     with pytest.raises(ResearchError) as caught:
         check_status(Response("https://x.example/", status, headers, b""))
     assert caught.value.code == code
+
+
+def test_connection_is_pinned_to_the_validated_address() -> None:
+    # DNS rebinding (review #52): httpx tidak boleh me-resolve ulang setelah kita memeriksa.
+    PINNED.clear()
+    _fetcher(lambda _r: httpx.Response(200, text="ok")).get(
+        "https://news.example.com/a", timeout_s=5
+    )
+
+    assert PINNED == [("93.184.216.34", "news.example.com", "news.example.com")]
+
+
+def test_gzip_bomb_is_capped_on_decompressed_size() -> None:
+    import gzip  # noqa: PLC0415
+
+    bomb = gzip.compress(b"\0" * 5_000_000)
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=bomb, headers={"content-encoding": "gzip"})
+
+    with pytest.raises(ResearchError, match="larger than"):
+        _fetcher(handler).get("https://news.example.com/", timeout_s=5, max_bytes=100_000)
+
+
+def test_gzip_body_within_cap_is_decoded() -> None:
+    import gzip  # noqa: PLC0415
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, content=gzip.compress(b"hello"), headers={"content-encoding": "gzip"}
+        )
+
+    assert _fetcher(handler).get("https://news.example.com/", timeout_s=5).body == b"hello"
+
+
+def test_secret_headers_are_dropped_on_cross_host_redirect() -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.host, request.headers.get("authorization")))
+        if request.url.host == "api.github.com":
+            return httpx.Response(302, headers={"location": "https://cdn.example.net/x"})
+        return httpx.Response(200)
+
+    _fetcher(handler).get(
+        "https://api.github.com/repos/a/b", timeout_s=5, headers={"Authorization": "Bearer t"}
+    )
+
+    assert seen == [("api.github.com", "Bearer t"), ("cdn.example.net", None)]
+
+
+def test_total_deadline_covers_slow_bodies() -> None:
+    class Clock:
+        now = 0.0
+
+        def __call__(self) -> float:
+            self.now += 0.6  # setiap pemeriksaan "menghabiskan" 0.6 detik
+            return self.now
+
+    def handler(_r: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"x" * 10)
+
+    client = httpx.Client(transport=transport(handler), follow_redirects=False)
+    fetcher = Fetcher(client=client, resolver=lambda _h: PUBLIC, clock=Clock())
+    with pytest.raises(ResearchError) as caught:
+        fetcher.get("https://news.example.com/", timeout_s=1)
+    assert caught.value.code == "timeout"

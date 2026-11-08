@@ -65,3 +65,23 @@ def test_scrub_removes_credentials() -> None:
     assert "hunter2" not in cleaned
     assert "abc123" not in cleaned
     assert "q=btc" in cleaned
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[64:ff9b::7f00:1]/",  # NAT64 ke 127.0.0.1
+        "http://[::127.0.0.1]/",  # IPv4-compatible
+        "http://[::ffff:10.0.0.1]/",  # IPv4-mapped
+        "http://[2002:0a00:0001::]/",  # 6to4 dari 10.0.0.1
+        "https://news.example.com:8443/",  # port non-standar
+        "http://news.example.com:5432/",
+    ],
+)
+def test_embedded_private_ipv4_and_odd_ports_are_rejected(url: str) -> None:
+    with pytest.raises(ResearchError):
+        normalize_public_url(url)
+
+
+def test_standard_port_is_accepted() -> None:
+    assert normalize_public_url("https://news.example.com:443/a") == "https://news.example.com/a"

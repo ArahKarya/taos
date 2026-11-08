@@ -13,6 +13,9 @@ _SENSITIVE_WORDS = re.compile(
     r"\b(my|our)\s+(position|positions|order|orders|balance|stop|entry|portfolio)\b", re.I
 )
 _MIN_SENSITIVE = 4  # angka pendek ("10", "4h") terlalu umum untuk dianggap bocoran
+# URL dari model adalah saluran eksfiltrasi (review #52): kueri panjang dan token acak ditolak.
+MAX_URL_QUERY = 300
+_URL_RUN = re.compile(r"[A-Za-z0-9]{32,}")
 
 SensitiveSource = Callable[[], Iterable[str]]
 
@@ -36,12 +39,23 @@ class QueryGuard:
         for name, value in texts:
             if any(secret in value for secret in self._secrets):
                 raise _leak(name, "a secret")
-            if name not in url_params and _KEY_LIKE.search(value):
+            if name in url_params:
+                _check_url(name, value)
+            elif _KEY_LIKE.search(value):
                 raise _leak(name, "a key-like token")
             if any(item in value for item in private):
                 raise _leak(name, "an open position or order size")
             if _SENSITIVE_WORDS.search(value):
                 raise _leak(name, "details about our own trading")
+
+
+def _check_url(name: str, value: str) -> None:
+    query = value.split("?", 1)[1] if "?" in value else ""
+    if len(query) > MAX_URL_QUERY:
+        raise _leak(name, f"a query string longer than {MAX_URL_QUERY} characters")
+    for run in _URL_RUN.findall(value):
+        if any(c.isdigit() for c in run) and any(c.isalpha() for c in run):
+            raise _leak(name, "a key-like token")
 
 
 def _leak(name: str, what: str) -> ResearchError:
