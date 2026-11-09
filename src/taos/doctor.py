@@ -16,9 +16,16 @@ from typing import Literal
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
-from taos.config.secrets import Secrets, SecretsError, load_secrets, required_secrets
+from taos.config.secrets import (
+    Secrets,
+    SecretsError,
+    llm_secrets,
+    load_secrets,
+    required_secrets,
+)
 from taos.journal import db
 from taos.research.health import channel_statuses
+from taos.skills.loader import load_strategies
 from taos.venues.binance import BinanceVenue, RawBinance
 from taos.venues.binance_setup import API_KEY, API_SECRET, build_client, live_checks
 
@@ -159,12 +166,26 @@ def _check_secrets(paths: ProfilePaths, config: TaosConfig | None, *, env_ok: bo
     if not missing:
         names = ", ".join(sorted(needed)) or "none required"
         return CheckResult("secrets", "ok", f"present: {names}")
-    # Di paper belum ada order nyata; rahasia yang kosong cukup diperingatkan agar
-    # `taos init` + `taos doctor` langsung lulus di profil baru.
-    status: Status = "warn" if config.mode == "paper" else "fail"
-    return CheckResult(
-        "secrets", status, f"missing: {', '.join(missing)}", f"fill them in {paths.env}"
-    )
+    fix = f"fill them in {paths.env}"
+    llm_only = set(missing) <= llm_secrets(config)
+    llm_users = _llm_strategies(paths)
+    if config.mode != "paper" and not (llm_only and not llm_users):
+        detail = f"missing: {', '.join(missing)}"
+        if llm_only:
+            detail += f" (needed by active LLM strategies: {', '.join(llm_users)})"
+        return CheckResult("secrets", "fail", detail, fix)
+    # Di paper belum ada order nyata, dan tanpa strategi LLM aktif `taos run` tidak memanggil
+    # LLM (#59: profil live script-only harus bisa lulus doctor sebelum layanan start).
+    note = " (needed for taos chat and LLM strategies)" if llm_only else ""
+    return CheckResult("secrets", "warn", f"missing: {', '.join(missing)}{note}", fix)
+
+
+def _llm_strategies(paths: ProfilePaths) -> list[str]:
+    """Strategi aktif yang memanggil LLM; strategi yang gagal dimuat dilewati `taos run`."""
+    return sorted(
+        s.spec.name for s in load_strategies(paths.skills).active()
+        if s.spec.decision_mode != "script"
+    )  # fmt: skip
 
 
 def _check_pricing(paths: ProfilePaths, config: TaosConfig | None) -> CheckResult:
