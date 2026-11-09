@@ -34,8 +34,8 @@ from taos.oms.reconcile import reconcile
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
-from taos.risk.snapshot import RiskLimits
-from taos.venues.base import VenueCapabilities
+from taos.risk.snapshot import RiskLimits, VenueKind
+from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
 
 _log = logging.getLogger("taos.runtime")
@@ -113,11 +113,13 @@ class LiveMarket:
 
 
 @dataclass
-class PaperRuntime:
+class TradingRuntime:
+    """Runtime satu profil: venue (paper, shadow, atau live) di belakang OMS yang sama."""
+
     paths: ProfilePaths
     config: TaosConfig
     connection: sqlite3.Connection
-    venue: PaperVenue
+    venue: Venue
     feed: PriceFeed
     guardian_feed: PriceFeed
     market: LiveMarket
@@ -145,6 +147,9 @@ class PaperRuntime:
         self.connection.close()
 
 
+PaperRuntime = TradingRuntime  # nama lama, dipakai pemanggil paper
+
+
 def paper_venue_name(config: TaosConfig) -> str:
     names = [name for name, venue in config.venues.items() if venue.type == "paper"]
     if not names:
@@ -169,7 +174,6 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     market_source = source or BinancePublicSource(
         base_url=config.marketdata.base_url or "https://data-api.binance.vision", clock=clock
     )
-    symbols = config.risk.allowlist.get(name, ())
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     capabilities = VenueCapabilities(native_stop=paper_native_stop(venue_config.exchange))
     venue = PaperVenue(
@@ -181,6 +185,39 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         clock=clock,
     )
     venue.seed_balance(config.base_currency, config.equity_allocation)
+    return assemble_runtime(
+        paths,
+        config,
+        AssemblySpec(name, venue, "paper", PAPER_FEE_BPS / 10_000, market_source, connection),
+        clock=clock,
+        with_cache=with_cache,
+        reconcile_on_start=reconcile_on_start,
+    )
+
+
+@dataclass(frozen=True)
+class AssemblySpec:
+    name: str
+    venue: Venue
+    venue_kind: VenueKind
+    fee_rate: Decimal
+    source: MarketDataSource
+    connection: sqlite3.Connection
+
+
+def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
+    paths: ProfilePaths,
+    config: TaosConfig,
+    spec: AssemblySpec,
+    *,
+    clock: Callable[[], datetime],
+    with_cache: bool,
+    reconcile_on_start: bool,
+) -> TradingRuntime:
+    """Feed, market view, journal, Risk Engine, OMS, guardian, monitor, dan pencatat PnL."""
+    name, venue, connection, market_source = spec.name, spec.venue, spec.connection, spec.source
+    profile = paths.name
+    symbols = config.risk.allowlist.get(name, ())
     interval = config.marketdata.poll_interval_s
     alert = timedelta(seconds=config.marketdata.stale_alert_after_s)
     feed = PriceFeed(
@@ -195,11 +232,11 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     builder = SnapshotBuilder(
         config=config,
         venue=venue,
-        venue_kind="paper",
+        venue_kind=spec.venue_kind,
         journal=journal,
         market=market,
         killswitch=killswitch,
-        fee_rate=PAPER_FEE_BPS / 10_000,
+        fee_rate=spec.fee_rate,
         clock=clock,
         # R17: biaya LLM hari ini dari llm_costs (ledger dibuat setelah OMS, memakai lock-nya).
         llm_cost=lambda: costs.today(),  # noqa: PLW0108 - `costs` dirakit setelah builder
@@ -218,7 +255,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     guardian = StopGuardian(
         oms, guardian_feed, stop_attach_timeout_s=config.risk.stop_attach_timeout_s, clock=clock
     )
-    runtime = PaperRuntime(
+    runtime = TradingRuntime(
         paths,
         config,
         connection,

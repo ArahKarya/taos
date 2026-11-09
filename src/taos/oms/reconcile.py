@@ -30,6 +30,7 @@ def _reconcile(oms: Oms) -> ReconcileStatus:
     try:
         _resolve_submitting(oms)
         oms.sync()
+        _ensure_baseline(oms)
         diffs, dust = _compare(oms)
     except Exception as exc:
         _log.exception("reconciliation failed")
@@ -46,8 +47,25 @@ def _resolve_submitting(oms: Oms) -> None:
     oms.resolve_uncertain(oms.venue.name)
 
 
+def _ensure_baseline(oms: Oms) -> None:
+    """Keputusan B22: saldo akun live sebelum TAOS dicatat sekali sebagai milik operator.
+
+    Hanya untuk journal yang belum pernah men-trade di venue ini; jika sudah ada riwayat tanpa
+    baseline, selisihnya dilaporkan sebagai mismatch sampai operator menerimanya.
+    """
+    name = oms.venue.name
+    if oms.builder.venue_kind != "ccxt" or oms.journal.external_balances(name) is not None:
+        return
+    if oms.journal.has_trading_history(name):
+        return
+    held = {asset: b.total for asset, b in oms.venue.balances().items()}
+    oms.journal.set_external_balances(name, held, note="first start")
+    _log.info("recorded %d existing assets on %s as operator-owned", len(held), name)
+
+
 def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     balances = oms.venue.balances()
+    external = oms.journal.external_balances(oms.venue.name) or {}
     diffs: list[dict[str, str]] = []
     dust: list[dict[str, str]] = []
     for symbol in oms.builder.symbols():
@@ -58,7 +76,8 @@ def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
             oms.venue.name, symbol
         )
         balance = balances.get(rules.base)
-        held = balance.total if balance else Decimal(0)
+        # Saldo milik operator (baseline B22) tidak pernah dianggap posisi TAOS.
+        held = (balance.total if balance else Decimal(0)) - external.get(rules.base, Decimal(0))
         delta = held - recorded
         if delta == 0:
             continue
