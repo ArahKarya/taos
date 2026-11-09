@@ -37,6 +37,7 @@ uv run pytest tests/unit -q  # cepat
 uv run ruff check . && uv run ruff format --check .
 uv run pyright
 uv run taos doctor --profile <nama>
+scripts/ci.sh <ref> --pr <N> # CI lokal = gerbang merge selama GitHub Actions tak tersedia
 ```
 
 ## Peta modul
