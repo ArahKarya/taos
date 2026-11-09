@@ -5,12 +5,13 @@ sedang berjalan, proses itu menegakkannya dalam <= 1 detik. Jika tidak, `panic` 
 dari CLI (mode darurat) agar posisi tetap bisa ditutup.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
 
 from taos.config.loader import load_config
 from taos.config.profile import profile_paths
+from taos.domain.types import Balance
 from taos.journal import db
 from taos.live_runtime import LIVE_MODES, ClientFactory, build_live_runtime
 from taos.marketdata.source import MarketDataSource
@@ -199,6 +200,20 @@ def _baseline(oms: Oms, quote: str, allocation: Decimal, *, accept: bool) -> Bas
             )
         cost = sum((p.qty * p.avg_entry for p in positions), Decimal(0))
         owned[quote] = max(allocation + oms.journal.realized_total(name) - cost, Decimal(0))
+        missing = [
+            f"{asset} (TAOS expects {qty.normalize():f}, only "
+            f"{_taos_part(balances, current, asset).normalize():f} is outside the baseline)"
+            for asset, qty in owned.items()
+            if asset != quote and _taos_part(balances, current, asset) < qty
+        ]
+        if missing and accept:
+            # Koin TAOS hilang di luar TAOS: menerima baseline akan membuat penutupan menjual koin
+            # operator (review #62). Posisi journal harus diselesaikan dulu.
+            raise ValueError(
+                "refusing: the account holds less than TAOS's recorded positions for "
+                + ", ".join(missing)
+                + ". Resolve those positions first (they were changed outside TAOS)."
+            )
         proposed = {
             asset: max(b.total - owned.get(asset, Decimal(0)), Decimal(0))
             for asset, b in balances.items()
@@ -206,6 +221,14 @@ def _baseline(oms: Oms, quote: str, allocation: Decimal, *, accept: bool) -> Bas
         if accept:
             oms.journal.set_external_balances(name, proposed, note="accepted by operator")
     return BaselineProposal(name, current, proposed, frozenset(owned), accept)
+
+
+def _taos_part(
+    balances: Mapping[str, Balance], baseline: Mapping[str, Decimal], asset: str
+) -> Decimal:
+    """Bagian saldo di luar baseline operator saat ini (yang mungkin milik TAOS)."""
+    total = balances[asset].total if asset in balances else Decimal(0)
+    return total - baseline.get(asset, Decimal(0))
 
 
 def status(profile: str) -> Status:

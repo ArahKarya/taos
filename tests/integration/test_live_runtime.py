@@ -13,7 +13,7 @@ from taos.domain.types import OrderIntent
 from taos.live_runtime import build_live_runtime
 from taos.oms.reconcile import reconcile
 from taos.run import RunOptions, run_profile
-from taos.runtime import RuntimeConfigError
+from taos.runtime import RuntimeConfigError, build_paper_runtime
 from tests.integration.test_operator import FakeSource
 from tests.integration.venues.fake_binance import FakeBinance
 
@@ -261,16 +261,19 @@ def test_operator_accepts_a_new_baseline_after_a_deposit() -> None:
 
 
 def test_live_start_on_a_used_paper_journal_is_refused() -> None:
-    from taos.journal import db  # noqa: PLC0415
-
     _profile("shadow")
     paths = __import__("taos.config.profile", fromlist=["profile_paths"]).profile_paths("live")
-    conn = db.open_database(paths.trades_db, "trades")
-    conn.execute(
-        "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
-        " VALUES ('x', 'live', '10000', '0', '0', '0', '2026-01-01T00:00:00+00:00')"
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n", encoding="utf-8"
     )
-    conn.close()
+    paper = build_paper_runtime("live", source=Source(), with_cache=False)
+    try:
+        intent = OrderIntent(venue="paper", symbol=SYMBOL, side="buy", type="market",
+                             qty=D("0.05"), attached_stop_loss=D(97))  # fmt: skip
+        assert paper.oms.submit(intent).accepted
+    finally:
+        paper.close()
+    paths.config.write_text(CONFIG.format(mode="shadow"), encoding="utf-8")  # jadi profil live
 
     with pytest.raises(RuntimeConfigError, match="trading history"):
         _runtime(_fake())
@@ -283,5 +286,45 @@ def test_equity_is_capped_by_coins_taos_actually_owns() -> None:
     try:
         fake.balances["USDT"] = D(9800)  # operator menarik 200 dari porsi TAOS
         assert runtime.oms.snapshot().equity == D(100)  # 9800 - baseline 9700
+    finally:
+        runtime.close()
+
+
+def test_baseline_accept_refuses_when_taos_coins_went_missing() -> None:
+    from taos import operator  # noqa: PLC0415
+
+    _profile("live_micro")
+    fake = _fake()
+    runtime, _note = _runtime(fake)
+    try:
+        assert runtime.oms.submit(_buy("0.05")).accepted
+    finally:
+        runtime.close()
+    fake.balances["BTC"] = D(1)  # operator menjual koin TAOS secara manual
+
+    with pytest.raises(ValueError, match="holds less than TAOS"):
+        operator.baseline("live", accept=True, client_factory=lambda _c, _s: fake)
+
+
+def test_failed_first_start_does_not_block_the_next_start() -> None:
+    import ccxt  # noqa: PLC0415
+
+    from taos.journal import db  # noqa: PLC0415
+
+    _profile("shadow")
+    fake = _fake()
+    paths = __import__("taos.config.profile", fromlist=["profile_paths"]).profile_paths("live")
+    conn = db.open_database(paths.trades_db, "trades")  # start pertama sempat mencatat snapshot
+    conn.execute(
+        "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
+        " VALUES ('x', 'live', '300', '0', '0', '0', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.close()
+    del ccxt
+
+    runtime, _note = _runtime(fake)
+    try:
+        assert runtime.oms.journal.external_balances("binance") is not None
+        assert runtime.oms.journal.reconciliation_ok("binance")
     finally:
         runtime.close()

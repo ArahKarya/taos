@@ -98,13 +98,16 @@ def _refuse_reused_journal(connection: sqlite3.Connection, venue: str) -> None:
         return  # sudah pernah start live/shadow di journal ini
     used = connection.execute(
         "SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM positions)"
-        " + (SELECT COUNT(*) FROM pnl_snapshots)"
     ).fetchone()
     if used and int(used[0]) > 0:
         raise RuntimeConfigError(
             "this profile's journal already has trading history (e.g. from paper); create a new"
             " profile for shadow/live so equity, drawdown, and positions start clean"
         )
+    # Tanpa order/posisi, snapshot PnL hanya sisa start yang gagal sebelum baseline tercatat
+    # (atau paper yang tidak pernah men-trade): dibuang agar puncak R16 tidak palsu (review #62).
+    with journal.transaction() as conn:
+        conn.execute("DELETE FROM pnl_snapshots")
 
 
 def _connect(
