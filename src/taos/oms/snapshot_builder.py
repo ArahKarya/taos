@@ -65,6 +65,11 @@ class SnapshotBuilder:
         return self._kind
 
     @property
+    def allocation(self) -> tuple[str, Decimal]:
+        """(mata uang dasar, modal yang dialokasikan ke TAOS di profil ini)."""
+        return self._config.base_currency, self._config.equity_allocation
+
+    @property
     def max_price_age_s(self) -> int:
         return self._config.risk.max_price_age_s
 
@@ -83,12 +88,18 @@ class SnapshotBuilder:
         complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty > 0)
         if self._kind != "ccxt":
             return Valuation(equity=account, realized=realized, complete=complete)
+        # Batas atas: nilai saldo milik TAOS saja (total dikurangi baseline operator, B22).
+        external = self._journal.external_balances(self._venue.name) or {}
+        owned = _ZERO
+        for asset, balance in self._venue.balances().items():
+            taos_total = max(balance.total - external.get(asset, _ZERO), _ZERO)
+            owned += self._value(asset, Balance(asset, taos_total), quote_asset, positions)
         allocated = (
             self._config.equity_allocation
             + self._journal.realized_total(self._venue.name)
             + self._unrealized(positions.values())
         )
-        return Valuation(equity=min(allocated, account), realized=realized, complete=complete)
+        return Valuation(equity=min(allocated, owned), realized=realized, complete=complete)
 
     def _unrealized(self, positions: Iterable[Position]) -> Decimal:
         total = _ZERO

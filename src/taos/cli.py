@@ -201,7 +201,10 @@ YesOption = Annotated[bool, typer.Option("--yes", help="Konfirmasi kedua (wajib)
 def _operator_call(action: Callable[[], object]) -> object:
     try:
         return action()
-    except (ProfileError, ConfigError, FileNotFoundError, RuntimeConfigError, ValueError) as exc:
+    except (
+        ProfileError, ConfigError, FileNotFoundError, RuntimeConfigError, ValueError,
+        operator.PanicNotExecutedError,
+    ) as exc:  # fmt: skip
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
 
@@ -237,6 +240,35 @@ def panic_command(
                 err=True,
             )
             raise typer.Exit(1)
+
+
+@app.command("baseline")
+def baseline_command(
+    profile: ProfileOption,
+    accept: Annotated[
+        bool, typer.Option("--accept", help="Terima saldo sekarang sebagai baseline baru.")
+    ] = False,
+    yes: YesOption = False,
+) -> None:
+    """Saldo milik operator di akun live (B22): tampilkan, atau terima setelah deposit/penarikan."""
+    if accept and not yes:
+        typer.echo(
+            "Refusing: --accept rewrites the operator baseline. Re-run with --yes.", err=True
+        )
+        raise typer.Exit(1)
+    proposal = _operator_call(lambda: operator.baseline(profile, accept=accept))
+    assert isinstance(proposal, operator.BaselineProposal)  # noqa: S101
+    typer.echo(f"Operator baseline on {proposal.venue} (TAOS never trades these):")
+    for asset in sorted(set(proposal.current) | set(proposal.proposed)):
+        old = proposal.current.get(asset)
+        new = proposal.proposed.get(asset)
+        if old != new or asset in proposal.relevant:
+            typer.echo(f"  {asset}: {_fmt_qty(old)} -> {_fmt_qty(new)}")
+    typer.echo("Accepted." if proposal.applied else "Not changed. Apply with: --accept --yes")
+
+
+def _fmt_qty(value: Decimal | None) -> str:
+    return "-" if value is None else format(value.normalize(), "f")
 
 
 @app.command("resume")

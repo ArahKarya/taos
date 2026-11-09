@@ -6,6 +6,7 @@ yang tidak pernah mengirim order. Sebelum apa pun berjalan, jam disinkronkan dan
 tidak punya izin withdraw (FR-VEN-06). Mode `live` penuh ditolak sampai modal live diputuskan (T3).
 """
 
+import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -18,6 +19,7 @@ from taos.config.secrets import Secrets, SecretsError, load_secrets
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataSource
+from taos.oms.journal import OmsJournal
 from taos.runtime import AssemblySpec, RuntimeConfigError, TradingRuntime, assemble_runtime
 from taos.venues.base import Venue, VenueError
 from taos.venues.binance import BinanceVenue, RawBinance
@@ -69,15 +71,40 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         base_url=_data_url(config, venue_config), clock=clock
     )
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
-    runtime = assemble_runtime(
-        paths,
-        config,
-        AssemblySpec(name, venue, "ccxt", LIVE_FEE_RATE, market_source, connection),
-        clock=clock,
-        with_cache=with_cache,
-        reconcile_on_start=reconcile_on_start,
-    )
+    try:
+        _refuse_reused_journal(connection, name)
+        runtime = assemble_runtime(
+            paths,
+            config,
+            AssemblySpec(name, venue, "ccxt", LIVE_FEE_RATE, market_source, connection),
+            clock=clock,
+            with_cache=with_cache,
+            reconcile_on_start=reconcile_on_start,
+        )
+    except BaseException:
+        connection.close()  # start gagal tidak boleh meninggalkan koneksi terbuka
+        raise
     return runtime, note
+
+
+def _refuse_reused_journal(connection: sqlite3.Connection, venue: str) -> None:
+    """Start live pertama hanya di journal kosong (review silang #62).
+
+    Journal bekas paper membawa puncak ekuitas dan posisi lain: drawdown palsu memicu kill switch,
+    dan posisi lama bisa dicoba dijual di akun sungguhan.
+    """
+    journal = OmsJournal(connection)
+    if journal.external_balances(venue) is not None:
+        return  # sudah pernah start live/shadow di journal ini
+    used = connection.execute(
+        "SELECT (SELECT COUNT(*) FROM orders) + (SELECT COUNT(*) FROM positions)"
+        " + (SELECT COUNT(*) FROM pnl_snapshots)"
+    ).fetchone()
+    if used and int(used[0]) > 0:
+        raise RuntimeConfigError(
+            "this profile's journal already has trading history (e.g. from paper); create a new"
+            " profile for shadow/live so equity, drawdown, and positions start clean"
+        )
 
 
 def _connect(

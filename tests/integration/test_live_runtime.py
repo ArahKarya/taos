@@ -88,7 +88,8 @@ def test_existing_coins_become_an_operator_baseline_and_reconcile_is_clean() -> 
     fake = _fake()
     runtime, _note = _runtime(fake)
     try:
-        assert runtime.oms.journal.external_balances("binance") == {"BTC": D(1), "USDT": D(10000)}
+        # Modal TAOS (equity_allocation 300 USDT) bukan milik operator.
+        assert runtime.oms.journal.external_balances("binance") == {"BTC": D(1), "USDT": D(9700)}
         assert runtime.oms.journal.reconciliation_ok("binance")
         fake.balances["BTC"] += D("0.5")  # deposit operator setelah start
         assert reconcile(runtime.oms) == "mismatch"  # tidak diadopsi diam-diam (R5 memblokir)
@@ -183,3 +184,104 @@ def test_taos_run_refuses_full_live() -> None:
     lines: list[str] = []
     assert run_profile(RunOptions("live"), write=lines.append) == 1
     assert "T3" in lines[0]
+
+
+def test_close_never_sells_the_operators_coins() -> None:
+    # Journal mengira TAOS memegang 0.04995 BTC, tetapi koin itu sudah dijual operator manual:
+    # saldo tinggal baseline 1 BTC. Penutupan tidak boleh menjual koin operator (review #62).
+    _profile("live_micro")
+    fake = _fake()
+    runtime, _note = _runtime(fake)
+    try:
+        assert runtime.oms.submit(_buy("0.05")).accepted
+        fake.balances["BTC"] = D(1)  # bagian TAOS lenyap di luar TAOS
+        sells_before = sum(1 for p in fake.posted if p["side"] == "SELL" and p["type"] == "MARKET")
+
+        runtime.oms.close_position("binance", SYMBOL, origin="operator", reason="exit")
+
+        sells = [p for p in fake.posted if p["side"] == "SELL" and p["type"] == "MARKET"]
+        assert len(sells) == sells_before  # tidak ada jual: porsi TAOS = 0
+        assert fake.balances["BTC"] == D(1)
+    finally:
+        runtime.close()
+
+
+def test_direct_panic_closes_live_positions_on_the_live_venue() -> None:
+    from taos import operator  # noqa: PLC0415
+
+    _profile("live_micro")
+    fake = _fake()
+    runtime, _note = _runtime(fake)
+    try:
+        assert runtime.oms.submit(_buy("0.05")).accepted
+    finally:
+        runtime.close()
+
+    outcome = operator.panic("live", source=Source(), client_factory=lambda _c, _s: fake)
+
+    assert outcome.delegated_to_pid is None
+    assert outcome.closed == 1
+    assert fake.balances["BTC"] >= D(1)  # koin operator utuh
+
+
+def test_panic_that_cannot_run_says_so_clearly() -> None:
+    import ccxt  # noqa: PLC0415
+
+    from taos import operator  # noqa: PLC0415
+
+    _profile("live_micro")
+    fake = _fake()
+    fake.fail_next = ccxt.NetworkError("dns failure")
+
+    with pytest.raises(operator.PanicNotExecutedError, match="NOT executed"):
+        operator.panic("live", source=Source(), client_factory=lambda _c, _s: fake)
+    assert operator.status("live").global_mode == "panic"  # tetap aktif untuk taos run
+
+
+def test_operator_accepts_a_new_baseline_after_a_deposit() -> None:
+    from taos import operator  # noqa: PLC0415
+
+    _profile("live_micro")
+    fake = _fake()
+    runtime, _note = _runtime(fake)
+    runtime.close()
+    fake.balances["BTC"] += D("0.5")  # deposit operator
+
+    preview = operator.baseline("live", client_factory=lambda _c, _s: fake)
+    assert not preview.applied
+    assert preview.proposed["BTC"] == D("1.5")
+
+    accepted = operator.baseline("live", accept=True, client_factory=lambda _c, _s: fake)
+    assert accepted.applied
+    runtime, _note = _runtime(fake)
+    try:
+        assert runtime.oms.journal.reconciliation_ok("binance")
+    finally:
+        runtime.close()
+
+
+def test_live_start_on_a_used_paper_journal_is_refused() -> None:
+    from taos.journal import db  # noqa: PLC0415
+
+    _profile("shadow")
+    paths = __import__("taos.config.profile", fromlist=["profile_paths"]).profile_paths("live")
+    conn = db.open_database(paths.trades_db, "trades")
+    conn.execute(
+        "INSERT INTO pnl_snapshots (id, profile, equity, realized, unrealized, llm_cost, at)"
+        " VALUES ('x', 'live', '10000', '0', '0', '0', '2026-01-01T00:00:00+00:00')"
+    )
+    conn.close()
+
+    with pytest.raises(RuntimeConfigError, match="trading history"):
+        _runtime(_fake())
+
+
+def test_equity_is_capped_by_coins_taos_actually_owns() -> None:
+    _profile("live_micro")
+    fake = _fake()
+    runtime, _note = _runtime(fake)
+    try:
+        fake.balances["USDT"] = D(9800)  # operator menarik 200 dari porsi TAOS
+        assert runtime.oms.snapshot().equity == D(100)  # 9800 - baseline 9700
+    finally:
+        runtime.close()

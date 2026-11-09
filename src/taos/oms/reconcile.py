@@ -59,7 +59,16 @@ def _ensure_baseline(oms: Oms) -> None:
     if oms.journal.has_trading_history(name):
         return
     held = {asset: b.total for asset, b in oms.venue.balances().items()}
-    oms.journal.set_external_balances(name, held, note="first start")
+    # Modal TAOS (equity_allocation, dalam mata uang dasar) BUKAN milik operator.
+    quote, allocation = oms.builder.allocation
+    available = held.get(quote, Decimal(0))
+    if available < allocation:
+        _log.warning("%s holds %s %s, less than equity_allocation %s", name, available, quote,
+                     allocation)  # fmt: skip
+    held[quote] = max(available - allocation, Decimal(0))
+    oms.journal.set_external_balances(
+        name, held, note=f"first start; TAOS keeps {allocation} {quote}"
+    )
     _log.info("recorded %d existing assets on %s as operator-owned", len(held), name)
 
 
