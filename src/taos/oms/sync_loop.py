@@ -9,12 +9,14 @@ Paper venue tidak punya mesin pencocok sendiri: `before_sync` (= `process_market
 mengisi limit sebelum fill ditarik.
 """
 
+import logging
 from collections.abc import Callable
 from datetime import datetime
 
 from taos.oms.oms import Oms
 from taos.oms.periodic import Periodic, utcnow
 
+_log = logging.getLogger("taos.oms")
 MAX_SYNC_INTERVAL_S = 3
 
 
@@ -39,7 +41,10 @@ class SyncLoop(Periodic):
         if not self._due():
             return False
         if self._before is not None:
-            with self._oms.lock:  # paper venue berbagi koneksi journal: serialkan dengan OMS
-                self._before()
-        self._oms.sync()
-        return True
+            try:
+                with self._oms.lock:  # paper venue berbagi koneksi journal: serialkan dengan OMS
+                    self._before()
+            except Exception:
+                # Verifikasi stop tetap jalan walau pencocokan paper gagal (review #64, M1).
+                _log.exception("paper market processing failed")
+        return self._oms.quick_sync()

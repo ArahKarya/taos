@@ -4,6 +4,7 @@ dalam transaksi journal."""
 import logging
 import threading
 from collections.abc import Callable
+from datetime import timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -243,3 +244,53 @@ def test_loop_thread_survives_errors(stack: Stack) -> None:
     finally:
         loop.stop()
     assert not loop.alive()
+
+
+# --- review silang #64 ----------------------------------------------------------------------
+
+
+def _resting_entry(stack: Stack) -> Any:
+    intent = OrderIntent(
+        venue="paper", symbol=SYMBOL, side="buy", type="limit", qty=D("0.1"),
+        limit_price=D("99.00"), attached_stop_loss=D("97.00"), created_at=stack.clock(),
+    )  # fmt: skip
+    return stack.oms.submit(intent)
+
+
+def test_live_order_that_the_journal_calls_expired_is_mismatch_and_cancelled(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H2: kirim timeout, venue belum melaporkan order -> journal EXPIRED; order lalu mendarat.
+    stack.venue.crash_after_send = True
+    real_get = stack.venue.get_order
+    monkeypatch.setattr(stack.venue, "get_order", lambda cid: None)
+    result = _resting_entry(stack)
+    assert result.status == "EXPIRED"
+    monkeypatch.setattr(stack.venue, "get_order", real_get)
+    cid = stack.journal.order(result.order_id).client_order_id  # type: ignore[union-attr]
+    assert [o.client_order_id for o in stack.venue.open_orders()] == [cid]
+
+    assert reconcile(stack.oms) == "mismatch"
+    assert cid in _latest_diffs(stack)
+    assert stack.venue.open_orders() == ()  # order milik profil ini dibatalkan
+    assert stack.buy("0.1").decision.failed_check == "R5"
+
+
+def test_unresolved_submitting_order_open_at_venue_is_mismatch(stack: Stack) -> None:
+    # M3: status belum pasti tidak boleh menghasilkan rekonsiliasi 'ok'.
+    stack.venue.crash_after_send = True
+    stack.venue.lookup_fails = True
+    result = _resting_entry(stack)
+    assert result.status == "SUBMITTING"
+
+    assert reconcile(stack.oms) == "mismatch"
+    assert "SUBMITTING" in _latest_diffs(stack)
+
+
+def test_stale_reconciliation_blocks_opening_orders(stack: Stack) -> None:
+    # M2: loop rekonsiliasi yang mati tidak boleh membuat 'ok' lama berlaku selamanya.
+    assert stack.journal.reconciliation_ok("paper", max_age=timedelta(seconds=180))
+    stack.clock.advance(181)
+
+    assert not stack.journal.reconciliation_ok("paper", max_age=timedelta(seconds=180))
+    assert stack.journal.reconciliation_ok("paper")  # tanpa batas umur (backtest)

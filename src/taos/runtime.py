@@ -30,7 +30,7 @@ from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import KillSwitchMonitor
 from taos.oms.pnl import PnlRecorder
-from taos.oms.reconcile import ReconcileLoop
+from taos.oms.reconcile import RECONCILE_MAX_AGE_S, ReconcileLoop
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.sync_loop import SyncLoop, sync_interval_s
 from taos.risk.engine import RiskEngine
@@ -246,6 +246,7 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
         clock=clock,
         # R17: biaya LLM hari ini dari llm_costs (ledger dibuat setelah OMS, memakai lock-nya).
         llm_cost=lambda: costs.today(),  # noqa: PLW0108 - `costs` dirakit setelah builder
+        reconcile_max_age=timedelta(seconds=RECONCILE_MAX_AGE_S),
     )
     engine = RiskEngine(RiskLimits.from_config(config), config_hash=config_hash(config))
     oms = Oms(

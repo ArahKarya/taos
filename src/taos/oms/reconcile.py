@@ -21,12 +21,17 @@ from typing import Literal
 
 from taos.domain.rounding import floor_to_step
 from taos.domain.types import MarketRules, VenueOrder
+from taos.oms.ids import profile_prefix
 from taos.oms.oms import Oms
 from taos.oms.periodic import Periodic, utcnow
+from taos.oms.state_machine import ACTIVE
+from taos.venues.base import VenueError
 
 _log = logging.getLogger("taos.oms")
 ReconcileStatus = Literal["ok", "dust_only", "mismatch", "error"]
 RECONCILE_INTERVAL_S = 60
+# R5 menolak bila rekonsiliasi terakhir lebih tua dari ini (loop mati/macet, review #64).
+RECONCILE_MAX_AGE_S = 3 * RECONCILE_INTERVAL_S
 TAOS_ORDER_PREFIX = "taos-"
 
 
@@ -127,22 +132,57 @@ def _compare_orders(
     diffs: list[dict[str, str]] = []
     open_ids = {o.client_order_id for o in venue_open}
     for order in venue_open:
-        if order.symbol not in symbols:
-            continue
-        cid = order.client_order_id
-        if oms.journal.order_by_client_id(cid) is not None:
-            continue
-        if cid.startswith(TAOS_ORDER_PREFIX):
-            diffs.append({"symbol": order.symbol, "client_order_id": cid,
-                          "issue": "open at venue but not in the journal"})  # fmt: skip
-        else:
-            _log.warning("operator order %s on %s is not managed by TAOS", cid, order.symbol)
+        if order.symbol in symbols:
+            diff = _check_open_order(oms, order)
+            if diff is not None:
+                diffs.append(diff)
     after = {r.client_order_id: r for r in oms.journal.active_orders(oms.venue.name)}
     for cid in sorted((before & after.keys()) - open_ids):
         record = after[cid]
         issue = f"{record.status} in the journal but not open at venue"
         diffs.append({"symbol": record.symbol, "client_order_id": cid, "issue": issue})
     return diffs
+
+
+def _check_open_order(oms: Oms, order: VenueOrder) -> dict[str, str] | None:
+    cid = order.client_order_id
+    record = oms.journal.order_by_client_id(cid)
+    if record is None:
+        if not cid.startswith(TAOS_ORDER_PREFIX):
+            _log.warning("operator order %s on %s is not managed by TAOS", cid, order.symbol)
+            return None
+        return {"symbol": order.symbol, "client_order_id": cid,
+                "issue": "open at venue but not in the journal"}  # fmt: skip
+    if record.status == "SUBMITTING":
+        # Status belum pasti (venue tak bisa ditanya): tidak pernah 'ok' (review #64, M3).
+        return {"symbol": order.symbol, "client_order_id": cid,
+                "issue": "SUBMITTING in the journal (unresolved) but open at venue"}  # fmt: skip
+    if record.status in ACTIVE or not _still_open(oms, cid):
+        return None  # daftar order terbuka bisa basi: order yang baru terisi sudah tidak terbuka
+    # Journal menganggap order ini selesai, tetapi masih hidup di venue (mis. kirim timeout lalu
+    # mendarat terlambat). Milik profil ini: dibatalkan agar tidak terisi tanpa tercatat.
+    issue = f"open at venue but {record.status} in the journal"
+    if cid.startswith(profile_prefix(oms.profile)):
+        issue += "; " + _cancel_stray(oms, cid)
+    return {"symbol": order.symbol, "client_order_id": cid, "issue": issue}
+
+
+def _still_open(oms: Oms, cid: str) -> bool:
+    try:
+        current = oms.venue.get_order(cid)
+    except VenueError:
+        return True  # tak bisa dipastikan: anggap masih terbuka (fail-closed)
+    return current is not None and current.status in ACTIVE
+
+
+def _cancel_stray(oms: Oms, cid: str) -> str:
+    try:
+        ack = oms.cancel(cid)
+    except VenueError as exc:
+        _log.error("cancelling stray order %s failed: %s", cid, exc)
+        return "cancel failed"
+    _log.error("cancelled stray order %s (%s)", cid, ack.status)
+    return "cancelled" if ack.accepted else f"cancel {ack.status}"
 
 
 class ReconcileLoop(Periodic):

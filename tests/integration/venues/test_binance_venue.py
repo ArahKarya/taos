@@ -1,6 +1,6 @@
 """Adapter Binance spot (F3-1) di atas tiruan REST: tanpa float, idempoten, error bersih."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import ccxt
@@ -278,7 +278,8 @@ def test_transient_error_while_mapping_a_fill_fails_the_sync() -> None:
     original = fake.private_get_order
 
     def flaky(params):  # type: ignore[no-untyped-def]
-        raise ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}')
+        # Error sementara biasa (429 kini memicu backoff; lihat test backoff di bawah).
+        raise ccxt.RequestTimeout("binance GET /api/v3/order timed out")
 
     fake.private_get_order = flaky  # type: ignore[method-assign]
     with pytest.raises(VenueError) as caught:
@@ -394,3 +395,41 @@ def test_errors_carry_no_exception_chain() -> None:
         _venue(fake).balances()
     assert caught.value.__context__ is None
     assert caught.value.__cause__ is None
+
+
+# --- review silang #64: backoff rate limit --------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 9, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+@pytest.mark.parametrize(
+    ("error", "wait_s"),
+    [
+        (ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}'), 30),
+        (ccxt.DDoSProtection("binance 418 I'm a teapot"), 120),
+    ],
+)
+def test_rate_limit_backs_off_without_calling_binance(error: Exception, wait_s: int) -> None:
+    fake = FakeBinance()
+    clock = _Clock()
+    venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
+    fake.fail_next = error
+    with pytest.raises(VenueError, match=r"Too many|418|teapot|RateLimit|DDoS"):
+        venue.balances()
+
+    fake.fail_next = RuntimeError("binance must not be called during backoff")
+    with pytest.raises(VenueError, match="backing off"):
+        venue.balances()
+    with pytest.raises(VenueError, match="backing off"):
+        venue.place(_buy())
+    assert fake.fail_next is not None  # tidak ada request yang terkirim
+
+    fake.fail_next = None
+    clock.now += timedelta(seconds=wait_s)
+    assert "USDT" in venue.balances()

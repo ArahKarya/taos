@@ -70,3 +70,64 @@ def test_interval_stays_well_inside_the_stop_timeout() -> None:
     assert sync_interval_s(4) == 1
     assert sync_interval_s(1) == 1
     assert sync_interval_s(60) == 3
+
+
+# --- review silang #64: beban venue dan hook paper ------------------------------------------
+
+
+def _count(stack: Stack, monkeypatch: pytest.MonkeyPatch, name: str) -> list[int]:
+    calls = [0]
+    original = getattr(stack.venue, name)
+
+    def counted(*args: object) -> object:
+        calls[0] += 1
+        return original(*args)
+
+    monkeypatch.setattr(stack.venue, name, counted)
+    return calls
+
+
+def test_idle_profile_makes_no_venue_calls(stack: Stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    fills = _count(stack, monkeypatch, "fetch_fills")
+    lookups = _count(stack, monkeypatch, "get_order")
+    loop = SyncLoop(stack.oms, interval_s=3, clock=stack.clock)
+
+    for _ in range(5):
+        stack.clock.advance(3)
+        loop.tick()
+
+    assert fills[0] == 0
+    assert lookups[0] == 0
+
+
+def test_quiet_position_only_verifies_its_stop(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # H1: putaran 3 detik tidak menarik fill semua simbol bila tidak ada yang berubah.
+    assert stack.buy("0.1").accepted
+    fills = _count(stack, monkeypatch, "fetch_fills")
+    lookups = _count(stack, monkeypatch, "get_order")
+    loop = SyncLoop(stack.oms, interval_s=3, clock=stack.clock)
+
+    for _ in range(5):
+        stack.clock.advance(3)
+        loop.tick()
+
+    assert fills[0] == 0
+    assert lookups[0] == 5  # satu stop aktif per putaran
+
+
+def test_failing_paper_hook_still_verifies_stops(stack: Stack) -> None:
+    # M1: error di process_market tidak boleh menghentikan verifikasi stop.
+    assert stack.buy("0.1").accepted
+
+    def broken() -> None:
+        raise RuntimeError("paper matching failed")
+
+    loop = SyncLoop(stack.oms, interval_s=3, clock=stack.clock, before_sync=broken)
+
+    _run_for(stack, 30, loop)
+
+    position = stack.journal.position("paper", SYMBOL)
+    assert position is not None
+    assert position.qty > 0

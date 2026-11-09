@@ -50,6 +50,11 @@ class Periodic:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout_s)
+            if self._thread.is_alive():
+                # Masih di tengah panggilan venue: referensi disimpan agar start() tidak membuat
+                # thread kedua (review #64, L4).
+                _log.warning("%s did not stop within %ss", self._name, timeout_s)
+                return
         self._thread = None
 
     def alive(self) -> bool:

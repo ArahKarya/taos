@@ -68,6 +68,11 @@ _REJECTED = (ccxt.InsufficientFunds, ccxt.BadRequest, ccxt.OperationRejected, cc
 _PERMANENT = (ccxt.AuthenticationError, ccxt.NotSupported)
 MARKET_TTL = timedelta(minutes=10)
 STALE_STATUS_OK = timedelta(hours=1)
+# Jeda setelah batas laju (review #64, H1). 429 = peringatan; 418 = IP diblokir sementara, dan
+# menembak terus selama blokir memperpanjangnya. Selama jeda tidak ada request yang dikirim.
+RATE_LIMIT_BACKOFF = timedelta(seconds=30)
+IP_BAN_BACKOFF = timedelta(seconds=120)
+_LIMITED = (ccxt.RateLimitExceeded, ccxt.DDoSProtection)  # bukan subkelas satu sama lain
 FILL_OVERLAP = timedelta(minutes=2)
 FILL_WINDOW = timedelta(hours=24)  # batas Binance untuk startTime..endTime myTrades
 MAX_FILL_LOOKBACK = timedelta(days=30)
@@ -134,6 +139,7 @@ class BinanceVenue:
         self._order_cids: dict[str, str | None] = {}  # "<simbol>:<orderId>" -> cid; None = luar
         self._scanned: dict[str, datetime] = {}  # simbol -> akhir pemindaian fill yang sukses
         self._lock = threading.Lock()
+        self._backoff_until: datetime | None = None
 
     # --- aturan pasar dan kemampuan -------------------------------------------------------
 
@@ -253,9 +259,12 @@ class BinanceVenue:
 
     def _post(self, params: Mapping[str, object]) -> Json | str:
         """Respons order, atau alasan penolakan pasti. Error lain -> VenueError (tidak pasti)."""
+        self._check_backoff()
         for attempt in range(2):
             try:
                 return _obj(self._client.private_post_order(params))
+            except _LIMITED as exc:
+                error = self._limited(exc)
             except ccxt.OrderNotFound as exc:
                 error = _venue_error(exc)  # bukan penolakan order baru: tidak pasti
             except _REJECTED as exc:
@@ -538,9 +547,12 @@ class BinanceVenue:
         *,
         missing_ok: bool = False,
     ) -> object:
+        self._check_backoff()
         for attempt in range(2):
             try:
                 return method(params)
+            except _LIMITED as exc:
+                error = self._limited(exc)
             except ccxt.OrderNotFound as exc:
                 error = _OrderMissingError() if missing_ok else _venue_error(exc)
             except ccxt.InvalidNonce as exc:
@@ -551,6 +563,23 @@ class BinanceVenue:
                 error = _venue_error(exc)
             raise error
         raise VenueError("binance clock sync did not help", transient=True)
+
+    def _check_backoff(self) -> None:
+        until = self._backoff_until
+        if until is None:
+            return
+        left = until - self._clock()
+        if left > timedelta(0):
+            raise VenueError(
+                f"binance rate limited; backing off {int(left.total_seconds())}s", transient=True
+            )
+        self._backoff_until = None
+
+    def _limited(self, exc: Exception) -> VenueError:
+        wait = RATE_LIMIT_BACKOFF if isinstance(exc, ccxt.RateLimitExceeded) else IP_BAN_BACKOFF
+        self._backoff_until = self._clock() + wait
+        _log.error("binance rate limit hit; pausing requests for %ss", int(wait.total_seconds()))
+        return _venue_error(exc)
 
 
 class _OrderMissingError(Exception):

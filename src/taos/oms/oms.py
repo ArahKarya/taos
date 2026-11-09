@@ -417,6 +417,31 @@ class Oms:
                 self.protect(self.venue.name, symbol)
             self._ensure_protection()
 
+    def quick_sync(self) -> bool:
+        """Putaran ringan loop sinkron (review #64, H1): verifikasi order aktif saja.
+
+        Sync penuh (fill semua simbol) hanya bila ada perubahan di venue, order yang statusnya
+        belum pasti, atau posisi yang stopnya perlu dipasang. Tanpa posisi dan order aktif: tidak
+        ada panggilan venue sama sekali; rekonsiliasi 60 detik tetap menarik fill.
+        """
+        with self._lock:
+            name = self.venue.name
+            active = self.journal.active_orders(name)
+            positions = [p for p in self.journal.positions() if p.venue == name and p.qty > 0]
+            if not active and not positions:
+                return False
+            changed = self._refresh_statuses()
+            uncertain = any(r.status == "SUBMITTING" for r in active)
+            if changed or uncertain or any(self._needs_stop(p) for p in positions):
+                self.sync()
+                return True
+            return False
+
+    def _needs_stop(self, position: Position) -> bool:
+        if position.stop_mode == "guardian":
+            return False
+        return position.stop_mode is None or not self._stop_matches(position)
+
     def _ensure_protection(self) -> None:
         """Pasang ulang stop yang hilang atau tidak sesuai ukuran posisi (review silang B15).
 
@@ -446,7 +471,7 @@ class Oms:
         # Saldo venue dibaca SEBELUM transaksi: tidak ada panggilan jaringan selama journal
         # terkunci (F3-3). Hanya entry beli yang mungkin menggabungkan dust.
         held = (
-            self._base_total(rules.base) if fill.side == "buy" and record.role == "entry" else _ZERO
+            self._base_total(rules.base) if fill.side == "buy" and record.role == "entry" else None
         )
         with self.journal.transaction() as conn:
             if not self.journal.record_fill(conn, record.id, fill):
@@ -498,7 +523,7 @@ class Oms:
         fill: Fill,
         *,
         rules: MarketRules,
-        held: Decimal,
+        held: Decimal | None,
     ) -> Position | None:
         """Entry saat flat menggabungkan dust ke posisi baru, dengan biaya asalnya (#50).
 
@@ -512,6 +537,8 @@ class Oms:
         flat = current is None or current.qty <= 0
         if fill.side != "buy" or record.role != "entry" or not flat:
             return current
+        if held is None:
+            return current  # saldo tak terbaca: dust dibiarkan tercatat, dicoba entry berikutnya
         recorded = self.journal.dust_qty(record.venue, record.symbol)
         cap = max(rules.min_notional, rules.lot_size * fill.price) * MAX_DUST_MERGE_FACTOR
         if recorded <= 0 or recorded * fill.price > cap:
@@ -530,15 +557,18 @@ class Oms:
         base = current or Position(record.venue, record.symbol, _ZERO, _ZERO)
         return replace(base, qty=merged, avg_entry=cost / merged)
 
-    def _base_total(self, asset: str) -> Decimal:
-        """Saldo base milik TAOS (tanpa baseline operator) untuk penggabungan dust."""
+    def _base_total(self, asset: str) -> Decimal | None:
+        """Saldo base milik TAOS (tanpa baseline operator) untuk penggabungan dust; None bila
+        saldo tak terbaca (berbeda dari nol: dust tidak boleh dibuang, review #64 L2)."""
         try:
             balance = self.venue.balances().get(asset)
         except VenueError:
-            return _ZERO  # saldo tak terbaca: jangan menggabungkan apa pun (fail-closed)
+            return None
         return max((balance.total if balance else _ZERO) - self._external(asset), _ZERO)
 
-    def _refresh_statuses(self) -> None:
+    def _refresh_statuses(self) -> bool:
+        """Samakan status order aktif dengan venue; True bila venue melaporkan perubahan."""
+        changed = False
         for record in self.journal.active_orders(self.venue.name):
             if record.status == "SUBMITTING":
                 continue  # hanya rekonsiliasi yang boleh memutuskan order yang belum pasti
@@ -549,9 +579,15 @@ class Oms:
                 continue
             if venue_order is not None and venue_order.status in ACTIVE:
                 self._verified_at[record.client_order_id] = self._clock()
-            if venue_order is None or venue_order.status == record.status:
+            if venue_order is None:
                 continue
+            if venue_order.filled_qty != record.filled_qty:
+                changed = True  # fill (juga parsial) yang belum ditarik
+            if venue_order.status == record.status:
+                continue
+            changed = True
             self._move(record, venue_order.status, {"source": "venue"})
+        return changed
 
     def _move(self, record: OrderRecord, target: OrderStatus, payload: dict[str, object]) -> None:
         try:
