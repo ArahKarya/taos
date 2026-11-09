@@ -86,12 +86,14 @@ class DaemonControl:
         if not isinstance(key, str) or len(key) < 6:
             raise ValueError("order id must be at least 6 characters")
         oms = self._runtime.oms
+        # % dan _ diperlakukan harfiah (bukan wildcard): tanpa enumerasi/pemindaian (#77).
+        prefix = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         with oms.lock:
-            rows = oms.journal.connection.execute(_WHY_SQL, (key + "%", key)).fetchall()
+            rows = oms.journal.connection.execute(_WHY_SQL, (prefix, key)).fetchall()
         if not rows:
             raise ValueError(f"no order matches {key!r}")
         if len(rows) > 1:
-            raise ValueError(f"{len(rows)} orders match {key!r}; give more characters")
+            raise ValueError(f"several orders match {key!r}; give more characters")
         names = ("order", "role", "status", "side", "symbol", "qty", "origin", "rationale",
                  "decision", "failed_check", "created_at")  # fmt: skip
         return dict(zip(names, (str(v) if v is not None else "-" for v in rows[0]), strict=True))
@@ -134,7 +136,8 @@ _WHY_SQL = (
     " d.decision, d.failed_check, o.created_at"
     " FROM orders o JOIN order_intents i ON i.id = o.intent_id"
     " LEFT JOIN risk_decisions d ON d.intent_id = i.id"
-    " WHERE o.id LIKE ? OR o.client_order_id = ? LIMIT 5"
+    " WHERE o.id LIKE ? ESCAPE '\\' OR o.client_order_id = ?"
+    " GROUP BY o.id LIMIT 2"
 )
 
 

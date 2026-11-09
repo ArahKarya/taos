@@ -3,8 +3,10 @@
 `description` tiap field ikut ditulis sebagai komentar di `config.yaml` oleh `taos init`.
 """
 
+import ipaddress
 from decimal import Decimal
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator
 
@@ -201,6 +203,28 @@ class TelegramConfig(BaseModel):
     poll_interval_s: int = Field(
         default=3, strict=True, ge=1, le=60, description="jeda antar short-poll (detik)"
     )
+
+    @model_validator(mode="after")
+    def _http_only_on_trusted_paths(self) -> Self:
+        # Token ada di URL dan perintah kill/panic lewat jalur ini: http polos hanya untuk relay
+        # di mesin ini atau lewat Tailscale (terenkripsi WireGuard), bukan LAN/internet (#77).
+        parts = urlsplit(self.base_url)
+        if parts.scheme == "http" and not _trusted_plain_host(parts.hostname or ""):
+            raise ValueError(
+                "gateway.telegram.base_url: use https; plain http is allowed only for loopback"
+                " or Tailscale (100.64.0.0/10) relays"
+            )
+        return self
+
+
+def _trusted_plain_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return address.is_loopback or address in ipaddress.ip_network("100.64.0.0/10")
 
 
 class GatewayConfig(BaseModel):

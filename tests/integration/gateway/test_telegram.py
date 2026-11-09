@@ -105,7 +105,7 @@ def test_panic_needs_a_fresh_confirmation_code(
 
 
 def test_confirmation_expires(telegram: FakeTelegram, runtime: TradingRuntime) -> None:
-    now = [1000.0]
+    now = [__import__("time").time()]
     service = _service(telegram, runtime, clock=lambda: now[0])
 
     code = _say(service, telegram, "/resume").split("/confirm ")[1].split()[0]
@@ -338,3 +338,99 @@ def test_taos_run_without_token_warns_and_keeps_running() -> None:
 
     assert code == 0, output
     assert any("Telegram gateway off" in line for line in output)
+
+
+# --- review keamanan #77 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("url", "ok"),
+    [
+        ("https://api.telegram.org", True),
+        ("http://127.0.0.1:8081", True),
+        ("http://localhost:8081", True),
+        ("http://100.101.203.54:8081", True),  # Tailscale (WireGuard)
+        ("http://192.168.1.10:8081", False),  # LAN: token dan perintah bisa disadap
+        ("http://relay.example.com", False),
+    ],
+)
+def test_plain_http_only_for_loopback_or_tailscale(url: str, ok: bool) -> None:
+    from pydantic import ValidationError  # noqa: PLC0415
+
+    from taos.config.schema import TelegramConfig  # noqa: PLC0415
+
+    if ok:
+        assert TelegramConfig(base_url=url).base_url == url
+    else:
+        with pytest.raises(ValidationError, match="https"):
+            TelegramConfig(base_url=url)
+
+
+def test_messages_without_date_or_from_the_future_are_refused(
+    telegram: FakeTelegram, runtime: TradingRuntime
+) -> None:
+    service = _service(telegram, runtime)
+
+    no_date = _say(service, telegram, "/kill", age_s=int(__import__("time").time()))  # date = 0
+    future = _say(service, telegram, "/kill", age_s=-600)
+
+    assert "too old" in no_date or "clock" in no_date
+    assert "clock" in future
+    assert runtime.oms.killswitch.state().global_mode is None
+
+
+def test_pending_confirmations_are_pruned_and_capped(
+    telegram: FakeTelegram, runtime: TradingRuntime
+) -> None:
+    now = [1000.0]
+    router = CommandRouter(DaemonControl(runtime), runtime.paths, allowed_user_ids=(OPERATOR,),
+                           clock=lambda: now[0])  # fmt: skip
+    from taos.gateway.base import IncomingMessage  # noqa: PLC0415
+
+    def ask() -> None:
+        router.handle(IncomingMessage(OPERATOR, OPERATOR, "private", "/panic", int(now[0])))
+
+    for _ in range(20):
+        ask()
+    assert len(router._pending) == 5  # pyright: ignore[reportPrivateUsage]
+    now[0] += 61
+    ask()
+    assert len(router._pending) == 1  # pyright: ignore[reportPrivateUsage]
+
+
+def test_why_treats_wildcards_literally(telegram: FakeTelegram, runtime: TradingRuntime) -> None:
+    service = _service(telegram, runtime)
+    _open(runtime)
+
+    reply = _say(service, telegram, "/why %%%%%%")
+
+    assert "no order matches" in reply
+
+
+def test_odd_server_replies_are_clean_errors(telegram: FakeTelegram) -> None:
+    import httpx  # noqa: PLC0415
+
+    replies = iter([
+        httpx.Response(200, json=["not", "a", "dict"]),
+        httpx.Response(429, json={"ok": False, "parameters": {"retry_after": 10**9}}),
+    ])  # fmt: skip
+    client = httpx.Client(transport=httpx.MockTransport(lambda _r: next(replies)))
+    adapter = TelegramAdapter(TOKEN, client=client)
+
+    with pytest.raises(TelegramError, match="unreadable"):
+        adapter.poll()
+    with pytest.raises(TelegramError, match="429"):
+        adapter.poll()
+    assert adapter.retry_after_s == 300
+
+
+def test_stranger_logging_is_rate_limited(
+    telegram: FakeTelegram, runtime: TradingRuntime, caplog: pytest.LogCaptureFixture
+) -> None:
+    service = _service(telegram, runtime)
+
+    with caplog.at_level(logging.WARNING, logger="taos.gateway"):
+        for _ in range(10):
+            _say(service, telegram, "spam", user=777)
+
+    assert caplog.text.count("777") == 1

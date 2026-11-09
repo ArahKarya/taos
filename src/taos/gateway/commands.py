@@ -21,7 +21,10 @@ from taos.skills.loader import load_strategies
 
 _log = logging.getLogger("taos.gateway")
 CONFIRM_TTL_S = 60
+MAX_PENDING_PER_USER = 5
 MAX_MESSAGE_AGE_S = 120
+MAX_CLOCK_SKEW_S = 120
+STRANGER_LOG_EVERY_S = 3600
 HELP = (
     "TAOS commands:\n"
     "/status · /positions · /pnl [today|7d|30d|all] · /strategies · /why <order id>\n"
@@ -54,14 +57,16 @@ class CommandRouter:
         self._free_text = free_text
         self._clock = clock
         self._pending: dict[tuple[int, str], _Pending] = {}
+        self._strangers: dict[int, float] = {}
 
     def handle(self, message: IncomingMessage) -> str | None:
         """Balasan untuk pesan ini, atau None bila pesan diabaikan (bukan operator)."""
         if message.user_id not in self._allowed or message.chat_id != message.user_id:
-            _log.warning("ignored gateway message from user %s (not allowed)", message.user_id)
+            self._note_stranger(message.user_id)
             return None
-        if message.sent_at and self._clock() - message.sent_at > MAX_MESSAGE_AGE_S:
-            return "Ignored: message too old (sent while TAOS was down). Send it again."
+        stale = self._staleness(message.sent_at)
+        if stale:
+            return stale
         try:
             return self._dispatch(message)
         except ValueError as exc:
@@ -69,6 +74,25 @@ class CommandRouter:
         except Exception:
             _log.exception("gateway command failed")
             return "Command failed; see the daemon log."
+
+    def _note_stranger(self, user: int) -> None:
+        """Satu baris log per ID per jam: nama bot mudah ditemukan, log tidak boleh dibanjiri."""
+        now = self._clock()
+        if now - self._strangers.get(user, -STRANGER_LOG_EVERY_S) >= STRANGER_LOG_EVERY_S:
+            self._strangers[user] = now
+            _log.warning("ignored gateway messages from user %s (not allowed)", user)
+
+    def _staleness(self, sent_at: int) -> str | None:
+        """Pesan basi (tertunda saat daemon mati), tanpa waktu, atau dari 'masa depan' (jam
+        mesin ini tertinggal) tidak dieksekusi."""
+        if sent_at <= 0:
+            return "Ignored: message has no timestamp (too old to trust). Send it again."
+        age = self._clock() - sent_at
+        if age > MAX_MESSAGE_AGE_S:
+            return "Ignored: message too old (sent while TAOS was down). Send it again."
+        if age < -MAX_CLOCK_SKEW_S:
+            return "Ignored: message time is ahead of this machine's clock; check NTP on the Pi."
+        return None
 
     def _dispatch(self, message: IncomingMessage) -> str:
         text = message.text.strip()
@@ -154,8 +178,13 @@ class CommandRouter:
         )
 
     def _ask(self, user: int, action: str, venue: str | None) -> str:
+        now = self._clock()
+        self._pending = {k: p for k, p in self._pending.items() if p.expires >= now}
+        mine = [k for k in self._pending if k[0] == user]
+        for key in mine[: max(0, len(mine) - MAX_PENDING_PER_USER + 1)]:
+            del self._pending[key]  # yang paling lama dibuang; dict menjaga urutan sisip
         code = f"{secrets.randbelow(10**6):06d}"
-        self._pending[(user, code)] = _Pending(action, venue, self._clock() + CONFIRM_TTL_S)
+        self._pending[(user, code)] = _Pending(action, venue, now + CONFIRM_TTL_S)
         effect = (
             "cancels ALL orders and closes ALL positions at market"
             if action == "panic"

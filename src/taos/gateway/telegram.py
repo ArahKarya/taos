@@ -19,6 +19,7 @@ from taos.obs.logging import register_secret
 DEFAULT_BASE_URL = "https://api.telegram.org"
 MAX_TEXT = 4000  # batas Telegram 4096
 REQUEST_TIMEOUT_S = 15
+MAX_RETRY_AFTER_S = 300
 
 for _noisy in ("httpx", "httpcore"):
     logging.getLogger(_noisy).setLevel(logging.WARNING)
@@ -82,15 +83,19 @@ class TelegramAdapter:
         self.retry_after_s = 0
         try:
             response = self._client.post(f"{self._base}/{method}", json=payload, timeout=timeout)
-        except httpx.HTTPError as exc:
+        except Exception as exc:  # termasuk InvalidURL; pesan tidak boleh memuat URL bertoken
             raise TelegramError(f"{method}: {type(exc).__name__}") from None
         try:
-            body = cast("dict[str, Any]", response.json())
+            raw = response.json()
         except ValueError:
-            raise TelegramError(f"{method}: HTTP {response.status_code}, unreadable body") from None
+            raw = None
+        if not isinstance(raw, dict):
+            raise TelegramError(f"{method}: HTTP {response.status_code}, unreadable body")
+        body = cast("dict[str, Any]", raw)
         if response.status_code == 429:
             retry = cast("dict[str, Any]", body.get("parameters") or {}).get("retry_after")
-            self.retry_after_s = retry if isinstance(retry, int) else 30
+            # Dibatasi: relay yang rusak tidak boleh membungkam gateway berjam-jam.
+            self.retry_after_s = min(retry, MAX_RETRY_AFTER_S) if isinstance(retry, int) else 30
             raise TelegramError(f"{method}: HTTP 429, retry after {self.retry_after_s}s")
         if not body.get("ok"):
             description = str(body.get("description", ""))[:120]
