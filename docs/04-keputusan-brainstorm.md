@@ -29,6 +29,10 @@ dari log ini.
 | B21 | 2026-11-08 | Dead-man notification | **Ditunda ke F4** (Telegram) | Selama F3 pemantauan manual; mitigasi stop native wajib dan systemd `Restart=on-failure` |
 | B22 | 2026-11-09 | Saldo akun di luar TAOS (F3) | **Dicatat sebagai baseline milik operator** saat start pertama di journal yang belum pernah men-trade | Tidak pernah dijual atau dihitung sebagai posisi. Deposit/penarikan berikutnya = mismatch (R5 memblokir order pembuka) sampai operator menerimanya lewat perintah |
 | B23 | 2026-11-09 | Ekuitas untuk batas risiko live (F3) | **Alokasi profil + PnL TAOS**, dibatasi nilai akun sebenarnya | `equity_allocation` (mis. USD 300 di live_micro) + realized + unrealized posisi TAOS. Saldo operator tidak ikut menentukan ukuran order, rugi harian, atau drawdown |
+| B24 | 2026-11-09 | Dead-man notification (F4) | **Ditunda lagi** atas pilihan operator | Pemantauan manual lewat `taos status`; mitigasi stop native wajib dan systemd `Restart=on-failure` tetap |
+| B25 | 2026-11-09 | LLM (F4) | **9router di Pi** lewat provider `openai_compat` (`http://127.0.0.1:20128`) | Kunci `OPENAI_API_KEY` diketik operator di `.env` Pi. Setiap model wajib punya `llm.pricing` (boleh 0), karena R17 menolak pemakaian tanpa harga di luar paper |
+| B26 | 2026-11-09 | RPC daemon (F4) | **Unix socket dibangun sekarang** (FR-CLI-03) | CLI memakai RPC bila daemon hidup; `kill`/`panic` tetap punya jalur darurat langsung |
+| B27 | 2026-11-09 | Telegram (F4) | **Bot API mentah via `httpx`, short-poll**; `python-telegram-bot` LGPL dilarang | `api.telegram.org` diblokir dari jaringan rumah Pi: TAOS hanya menyediakan `gateway.telegram.base_url`; jalur jaringan urusan operator (B19) |
 
 ## Topik terbuka (didiskusikan terpisah)
 
