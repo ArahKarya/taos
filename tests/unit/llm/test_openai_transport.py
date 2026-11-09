@@ -285,3 +285,13 @@ def test_equivalent_inputs_normalise_equally_across_transports() -> None:
     from_anthropic = anthropic_messages.parse_response(anthropic_body)
 
     assert from_openai == from_anthropic
+
+
+def test_payload_asks_for_a_single_json_reply() -> None:
+    # 9router (B25) mengirim SSE bila `stream` tidak disebut; transport ini membaca satu JSON.
+    request = CompletionRequest(model="cc/claude-sonnet-5-5", system="s", messages=(),
+                                tools=(), max_tokens=10)  # fmt: skip
+
+    payload = _transport(lambda _r: httpx.Response(500)).build_payload(request)
+
+    assert payload["stream"] is False
