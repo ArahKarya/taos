@@ -1,0 +1,49 @@
+# TAOS: `taos run --profile <profil>` sebagai layanan systemd (F3-4, keputusan B19).
+#
+# Pasang (lihat docs/runbook-pi.md):
+#   sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now taos-run@<profil>
+#
+# Satu instance per profil (%i). Lock profil (run.lock) mencegah dua pemilik.
+
+[Unit]
+Description=TAOS trading runtime (profile %i)
+Documentation=file:///opt/taos/docs/runbook-pi.md
+# Jaringan dan jam harus siap: Binance menolak request bertanda waktu meleset (-1021).
+Wants=network-online.target time-sync.target
+After=network-online.target time-sync.target
+# Restart tanpa batas, dengan jeda: kegagalan jaringan panjang tidak mematikan layanan.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=taos
+Group=taos
+Environment=TAOS_HOME=/var/lib/taos
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/opt/taos/.venv/bin/taos doctor --profile %i
+ExecStart=/opt/taos/.venv/bin/taos run --profile %i
+Restart=on-failure
+RestartSec=15
+# SIGTERM = berhenti rapi (stop native di venue tetap melindungi posisi).
+KillSignal=SIGTERM
+TimeoutStopSec=30
+UMask=0077
+
+# Pengerasan: hanya TAOS_HOME yang boleh ditulis.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/taos
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

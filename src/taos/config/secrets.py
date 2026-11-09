@@ -128,11 +128,17 @@ def _rejected_message(rejected: dict[str, str | None]) -> str:
     return "; ".join(parts)
 
 
-def required_secrets(config: TaosConfig) -> frozenset[str]:
-    """Rahasia yang dibutuhkan config ini (dipakai `taos doctor`)."""
+def llm_secrets(config: TaosConfig) -> frozenset[str]:
+    """Rahasia provider LLM (utama dan fallback) untuk config ini."""
     needed: set[str] = set(_LLM_SECRETS.get(config.llm.provider, ()))
     if config.llm.fallback is not None:
         needed.update(_LLM_SECRETS.get(config.llm.fallback.provider, ()))
+    return frozenset(needed)
+
+
+def required_secrets(config: TaosConfig) -> frozenset[str]:
+    """Rahasia yang dibutuhkan config ini (dipakai `taos doctor`)."""
+    needed: set[str] = set(llm_secrets(config))
     for venue in config.venues.values():
         if venue.type == "ccxt" and venue.exchange is not None:
             needed.update(_EXCHANGE_SECRETS.get(venue.exchange, ()))

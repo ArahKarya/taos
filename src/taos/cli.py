@@ -108,7 +108,7 @@ def doctor_command(
 def run_command(
     profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
 ) -> None:
-    """Jalankan strategi aktif di paper (foreground; Ctrl-C untuk berhenti)."""
+    """Jalankan strategi aktif (paper, shadow, live_micro; foreground, Ctrl-C/SIGTERM berhenti)."""
     raise typer.Exit(run_profile(RunOptions(profile=profile), write=typer.echo))
 
 

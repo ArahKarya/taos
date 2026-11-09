@@ -1,0 +1,193 @@
+# Runbook: TAOS di Raspberry Pi
+
+Panduan menjalankan `taos run` 24/7 di Raspberry Pi 5 di rumah (keputusan B19). Satu layanan
+systemd per profil. Semua perintah dijalankan lewat SSH sebagai user admin yang punya `sudo`.
+
+## 1. Prasyarat
+
+- Raspberry Pi 5, Debian/Raspberry Pi OS 64-bit (aarch64), disk SSD/NVMe (bukan kartu SD: journal
+  SQLite ditulis terus-menerus).
+- Python ≥ 3.12 (`python3 --version`).
+- **Jam tersinkron.** Binance menolak request yang jamnya meleset (`-1021`). Pastikan
+  `timedatectl` menunjukkan `System clock synchronized: yes`, lalu aktifkan penunggu sinkron agar
+  layanan baru mulai setelah jam benar:
+
+  ```bash
+  sudo systemctl enable systemd-time-wait-sync.service
+  ```
+
+  Pi 5 punya RTC; tanpa baterai RTC, jam setelah listrik padam bergantung pada NTP.
+- UPS kecil disarankan. Tanpa UPS, stop native di Binance tetap melindungi posisi selama Pi mati.
+
+## 2. Jaringan (B19)
+
+`api.binance.com` diblokir DNS oleh ISP di Indonesia: dari jaringan rumah, nama itu resolve ke
+alamat palsu (`::1` atau `0.0.0.0`). TAOS **tidak** mengakali blokir ini. Jalur jaringan diatur
+operator di level Pi (resolver DNS lain atau VPN), dan kepatuhan regulasi tetap tanggung jawab
+operator (PRD 15).
+
+Periksa sebelum mode shadow/live di akun asli:
+
+```bash
+getent hosts api.binance.com            # harus alamat publik, bukan ::1 / 0.0.0.0
+curl -s -m 5 https://api.binance.com/api/v3/time
+```
+
+Testnet (`testnet.binance.vision`) biasanya tidak diblokir.
+
+Hati-hati mengubah jaringan Pi dari jarak jauh. Ukur konektivitas sebelum dan sesudahnya, dan
+segera kembalikan jika SSH/Tailscale putus.
+
+## 3. Instalasi
+
+```bash
+# user layanan tanpa login; HOME = TAOS_HOME
+sudo useradd --system --home-dir /var/lib/taos --create-home --shell /usr/sbin/nologin taos
+sudo chmod 700 /var/lib/taos
+
+# uv (manajer paket Python) untuk admin
+curl -LsSf https://astral.sh/uv/install.sh | sh
+
+# kode di /opt/taos (repo privat: clone dengan kredensial GitHub admin, atau salin dari laptop)
+sudo mkdir -p /opt/taos && sudo chown "$USER" /opt/taos
+git clone https://github.com/ArahKarya/taos.git /opt/taos
+# Python sistem: venv tidak boleh menunjuk ke Python di HOME admin (layanan memakai ProtectHome)
+cd /opt/taos && uv sync --frozen --no-dev --python /usr/bin/python3
+
+# layanan
+sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+```
+
+Fungsi bantu untuk admin (tambahkan ke `~/.bashrc`). Semua perintah operator di bawah memakainya,
+agar berjalan sebagai user `taos` dengan `TAOS_HOME` yang benar:
+
+```bash
+taos() { sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos "$@"; }
+```
+
+## 4. Profil dan kunci API
+
+```bash
+taos init binance-live
+sudo -u taos nano /var/lib/taos/profiles/binance-live/config.yaml
+```
+
+Kunci API dibuat di Binance dengan izin **Spot trading saja**: tanpa withdraw, tanpa margin/futures.
+Aktifkan IP whitelist bila alamat keluar Pi tetap (lewat VPN yang alamatnya berganti-ganti,
+whitelist tidak bisa dipakai; tanpa withdraw, kebocoran kunci tetap tidak bisa menarik dana).
+
+Ketik kunci **langsung di Pi**. Jangan kirim lewat chat, email, atau screenshot.
+
+```bash
+sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
+#   BINANCE_API_KEY=...
+#   BINANCE_API_SECRET=...
+sudo -u taos chmod 600 /var/lib/taos/profiles/binance-live/.env
+```
+
+Periksa, termasuk jaringan, jam, kunci, izin, dan stop native:
+
+```bash
+taos doctor --profile binance-live --live
+```
+
+Saldo yang sudah ada di akun sebelum TAOS dicatat sebagai milik operator saat start pertama (B22).
+Modal TAOS adalah `equity_allocation` di config. Lihat dengan `taos baseline --profile binance-live`.
+
+## 5. Menjalankan layanan
+
+```bash
+sudo systemctl enable --now taos-run@binance-live
+systemctl status taos-run@binance-live
+journalctl -u taos-run@binance-live -f        # log layanan
+ls /var/lib/taos/profiles/binance-live/logs/  # log berkas TAOS (ber-redaksi)
+```
+
+Saat start, layanan menjalankan `taos doctor` (offline) lalu `taos run`. Jika doctor gagal, layanan
+dicoba lagi tiap 15 detik. Lihat alasannya di `journalctl`.
+
+Satu profil hanya boleh punya satu pemilik (`run.lock`). Jangan menjalankan profil yang sama di
+laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedang dipakai.
+
+## 6. Operasi lewat SSH
+
+| Tujuan | Perintah |
+|---|---|
+| Status, posisi, rekonsiliasi | `taos status --profile binance-live` |
+| Stop order baru (stop tetap aktif) | `taos kill --profile binance-live` |
+| Tutup semua posisi sekarang | `taos panic --profile binance-live --yes` |
+| Hidupkan lagi setelah kill/panic | `taos resume --profile binance-live --yes` |
+| Setelah deposit/penarikan manual | `taos baseline --profile binance-live --accept --yes` |
+| Laporan | `taos report --profile binance-live` |
+| Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
+
+`kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
+Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif.
+
+Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
+selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
+`taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
+
+## 7. Upgrade
+
+```bash
+cd /opt/taos
+git fetch && git checkout <tag-atau-commit>
+uv sync --frozen --no-dev --python /usr/bin/python3
+sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/ && sudo systemctl daemon-reload
+taos doctor --profile binance-live --live
+sudo systemctl restart taos-run@binance-live
+journalctl -u taos-run@binance-live -n 50
+```
+
+Migrasi journal berjalan otomatis saat start. Cadangkan dulu bila upgrade melompati banyak versi:
+`sudo -u taos sqlite3 /var/lib/taos/profiles/binance-live/trades.db ".backup /var/lib/taos/trades-$(date +%F).db"`.
+
+## 8. Pemulihan setelah listrik padam atau Pi restart
+
+Yang terjadi otomatis:
+
+1. Pi menyala, jaringan dan jam tersinkron, lalu systemd menjalankan `taos-run@<profil>`.
+2. Startup merekonsiliasi dengan Binance. Order yang statusnya belum pasti saat mati ditanyakan
+   lewat `client_order_id`: ada → diadopsi, tidak ada → kedaluwarsa. **Tidak pernah dikirim ulang.**
+3. Fill yang terjadi selama mati disinkronkan, dan stop proteksi dipasang ulang bila hilang.
+4. Rekonsiliasi berkala (60 detik) dan sinkron order (≤ 3 detik) berjalan lagi.
+
+Periksa setelah Pi menyala:
+
+```bash
+systemctl status taos-run@binance-live      # active (running)
+taos status --profile binance-live           # rekonsiliasi ok/dust_only, tiap posisi punya stop
+journalctl -u taos-run@binance-live -b       # log sejak boot
+```
+
+Selama Pi mati, posisi dilindungi stop native di Binance. Stop jenis `STOP_LOSS_LIMIT` bisa tidak
+terisi bila harga melompat melewati harga limitnya. Periksa posisi di aplikasi Binance bila Pi mati
+lama saat pasar bergejolak.
+
+## 9. Masalah umum
+
+| Gejala | Penyebab / tindakan |
+|---|---|
+| `-1021` timestamp | Jam Pi belum tersinkron. `timedatectl`; tunggu NTP, lalu restart layanan. |
+| `-2015` / `-1022` | Kunci salah atau tanda tangan salah. Periksa `.env` (salah ketik 0/O, spasi). |
+| `api.binance.com` → `::1` | Blokir DNS ISP (bagian 2). |
+| `profile ... is in use` | Profil sedang dijalankan proses lain (layanan, atau `taos run` manual). |
+| Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
+| Rekonsiliasi `mismatch` | Bagian 6. |
+
+## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
+
+| Uji | Hasil |
+|---|---|
+| `taos doctor --profile <p> --live` dari Pi | lulus; jam meleset 49 ms, stop native tersedia |
+| Layanan start (doctor → run) | `active`; strategi script berjalan tanpa kunci LLM |
+| Posisi $6 dengan stop native, layanan berjalan 60 s | posisi tetap terbuka, rekonsiliasi `ok` |
+| `kill -9` proses (meniru crash) | systemd menyalakan lagi (NRestarts=1), rekonsiliasi `ok`, stop utuh |
+| `systemctl restart` (SIGTERM) | berhenti rapi ("Open positions keep their protective stops"), hidup lagi, `ok` |
+| `taos panic --yes` lewat SSH saat layanan berjalan | diteruskan ke proses layanan; posisi ditutup, order terbuka 0 |
+| `systemd-analyze verify` unit | lulus |
+
+Belum diuji: reboot Pi sungguhan (urutan jaringan/jam saat boot) dan `systemctl enable`. Lakukan saat
+Pi bebas dari pekerjaan lain: `sudo systemctl enable taos-run@<p>`, `sudo reboot`, lalu bagian 8.

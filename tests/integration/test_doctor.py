@@ -251,3 +251,52 @@ def test_fallback_model_needs_pricing() -> None:
 
     assert check.status == "warn"
     assert "gpt-x" in check.detail
+
+
+# --- #59: profil live tanpa strategi LLM tidak butuh kunci LLM -----------------------------
+
+_LIVE = "mode: shadow\nvenues:\n  binance: {type: ccxt, exchange: binance, market: spot}\n" + PRICED
+_EXCHANGE = "BINANCE_API_KEY=k-fake-0001\nBINANCE_API_SECRET=s-fake-0001\n"
+
+
+def _strategy(paths: ProfilePaths, mode: str) -> None:
+    folder = paths.skills / "demo-strategy"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: demo-strategy\ndescription: test\nversion: 1.0.0\nstatus: active\n"
+        f"created_by: operator\ndecision_mode: {mode}\n"
+        "signals:\n  - { type: ema_cross, fast: 20, slow: 50 }\n"
+        "stop: { type: atr_stop, period: 14, mult: 2 }\n"
+        "sizing: { type: risk_per_trade, pct: 0.5 }\n"
+        'symbols: [BTC/USDT]\ntimeframe: 4h\nschedule: "5 */4 * * *"\n---\nbody\n',
+        encoding="utf-8",
+    )
+
+
+def test_live_profile_with_script_strategies_only_warns_about_llm_key() -> None:
+    paths = _init()
+    paths.config.write_text(_LIVE, encoding="utf-8")
+    _set_env(paths, _EXCHANGE)
+    _strategy(paths, "script")
+
+    report = run_doctor("demo")
+
+    secrets = _by_name(report)["secrets"]
+    assert report.ok, secrets
+    assert secrets.status == "warn"
+    assert "ANTHROPIC_API_KEY" in secrets.detail
+    assert "taos chat" in secrets.detail
+
+
+def test_active_llm_strategy_without_llm_key_fails() -> None:
+    paths = _init()
+    paths.config.write_text(_LIVE, encoding="utf-8")
+    _set_env(paths, _EXCHANGE)
+    _strategy(paths, "llm_filter")
+
+    report = run_doctor("demo")
+
+    secrets = _by_name(report)["secrets"]
+    assert not report.ok
+    assert secrets.status == "fail"
+    assert "demo-strategy" in secrets.detail
