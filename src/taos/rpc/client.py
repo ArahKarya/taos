@@ -1,0 +1,56 @@
+"""Klien RPC untuk CLI: `DaemonUnavailableError` bila tidak ada daemon yang menjawab."""
+
+import json
+import socket
+from pathlib import Path
+from typing import Any, cast
+
+from taos.rpc.protocol import ENCODING, MAX_LINE, encode
+
+DEFAULT_TIMEOUT_S = 5
+
+
+class DaemonUnavailableError(RuntimeError):
+    """Tidak ada daemon, koneksi ditolak, atau tidak menjawab dalam batas waktu."""
+
+
+class RemoteError(RuntimeError):
+    """Daemon menjawab dengan error (permintaan ditolak)."""
+
+
+def call(
+    path: Path,
+    method: str,
+    params: dict[str, object] | None = None,
+    *,
+    timeout_s: float = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Jawaban JSON daemon (struktur bebas: Any disengaja di batas protokol)."""
+    line = _exchange(path, encode({"method": method, "params": params or {}}), timeout_s)
+    try:
+        reply = json.loads(line.decode(ENCODING))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise DaemonUnavailableError("daemon sent an unreadable reply") from None
+    if not isinstance(reply, dict):
+        raise DaemonUnavailableError("daemon sent an unreadable reply")
+    body = cast("dict[str, Any]", reply)
+    if not body.get("ok"):
+        raise RemoteError(str(body.get("error", "request failed")))
+    result = body.get("result")
+    return cast("dict[str, Any]", result) if isinstance(result, dict) else {"value": result}
+
+
+def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
+    if not path.exists():
+        raise DaemonUnavailableError("no daemon socket")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout_s)
+            sock.connect(str(path))
+            sock.sendall(request)
+            line = sock.makefile("rb").readline(MAX_LINE + 1)
+    except (OSError, TimeoutError) as exc:
+        raise DaemonUnavailableError(f"daemon did not answer: {type(exc).__name__}") from None
+    if not line:
+        raise DaemonUnavailableError("daemon closed the connection without a reply")
+    return line

@@ -5,6 +5,7 @@ sedang berjalan, proses itu menegakkannya dalam <= 1 detik. Jika tidak, `panic` 
 dari CLI (mode darurat) agar posisi tetap bisa ditutup.
 """
 
+import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -19,6 +20,8 @@ from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import enforce, open_positions
 from taos.risk.killswitch import KillSwitchStore
+from taos.rpc.client import DaemonUnavailableError, RemoteError, call
+from taos.rpc.server import socket_path
 from taos.runtime import (
     ProfileBusyError,
     RuntimeConfigError,
@@ -37,6 +40,17 @@ class PanicOutcome:
     cancelled: int = 0
     closed: int = 0
     remaining_positions: int = 0
+    via_daemon: bool = False
+
+
+@dataclass(frozen=True)
+class KillOutcome:
+    via_daemon: bool
+    cancelled: int = 0
+
+
+# Panic menutup posisi di venue (jaringan): beri waktu lebih; lewat batas -> jalur DB/delegasi.
+PANIC_RPC_TIMEOUT_S = 20
 
 
 @dataclass(frozen=True)
@@ -49,6 +63,8 @@ class Status:
     reconciliation: dict[str, dict[str, object]] = field(
         default_factory=dict[str, dict[str, object]]
     )
+    via_daemon: bool = False
+    daemon: dict[str, object] | None = None
 
 
 def _check_venue(profile: str, venue: str | None) -> None:
@@ -66,30 +82,59 @@ def _store(profile: str) -> tuple[KillSwitchStore, Callable[[], None]]:
     return KillSwitchStore(connection), connection.close
 
 
-def kill(profile: str, venue: str | None = None) -> None:
+def kill(profile: str, venue: str | None = None) -> KillOutcome:
+    """Lewat daemon bila hidup (ditegakkan seketika); tanpa daemon yang menjawab, lewat DB."""
     _check_venue(profile, venue)
+    try:
+        result = _rpc(profile, "kill", venue)
+        return KillOutcome(via_daemon=True, cancelled=_int(result.get("cancelled")))
+    except DaemonUnavailableError:
+        pass
     store, close = _store(profile)
     try:
         store.activate(mode="kill", trigger="operator", actor=OPERATOR_ACTOR, venue=venue)
     finally:
         close()
+    return KillOutcome(via_daemon=False)
+
+
+def _rpc(profile: str, method: str, venue: str | None, *, timeout_s: int = 5) -> dict[str, object]:
+    params: dict[str, object] = {"venue": venue} if venue is not None else {}
+    try:
+        return call(socket_path(profile_paths(profile)), method, params, timeout_s=timeout_s)
+    except RemoteError as exc:
+        raise ValueError(f"daemon refused {method}: {exc}") from None
+
+
+def _int(value: object) -> int:
+    return value if isinstance(value, int) else 0
 
 
 def resume(profile: str, venue: str | None = None) -> None:
     """Tanpa `--venue`: matikan global DAN semua kill per-venue (mis. dari pemutus sirkuit)."""
     _check_venue(profile, venue)
+    try:
+        _rpc(profile, "resume", venue)
+        return
+    except DaemonUnavailableError:
+        pass
     store, close = _store(profile)
     try:
-        if venue is not None:
-            store.deactivate(actor=OPERATOR_ACTOR, venue=venue)
-            return
-        state = store.state()
-        if state.global_mode is not None:
-            store.deactivate(actor=OPERATOR_ACTOR)
-        for scoped in state.venues:
-            store.deactivate(actor=OPERATOR_ACTOR, venue=scoped)
+        resume_in(store, venue, actor=OPERATOR_ACTOR)
     finally:
         close()
+
+
+def resume_in(store: KillSwitchStore, venue: str | None, *, actor: str) -> None:
+    """Dipakai CLI dan daemon (RPC/gateway): tanpa venue, semua scope dimatikan."""
+    if venue is not None:
+        store.deactivate(actor=actor, venue=venue)
+        return
+    state = store.state()
+    if state.global_mode is not None:
+        store.deactivate(actor=actor)
+    for scoped in state.venues:
+        store.deactivate(actor=actor, venue=scoped)
 
 
 class PanicNotExecutedError(RuntimeError):
@@ -104,6 +149,15 @@ def panic(
     client_factory: ClientFactory = build_client,
 ) -> PanicOutcome:
     _check_venue(profile, venue)
+    try:
+        result = _rpc(profile, "panic", venue, timeout_s=PANIC_RPC_TIMEOUT_S)
+        return PanicOutcome(
+            delegated_to_pid=None, cancelled=_int(result.get("cancelled")),
+            closed=_int(result.get("closed")),
+            remaining_positions=_int(result.get("remaining_positions")), via_daemon=True,
+        )  # fmt: skip
+    except DaemonUnavailableError:
+        pass
     store, close = _store(profile)
     try:
         store.activate(mode="panic", trigger="operator", actor=OPERATOR_ACTOR, venue=venue)
@@ -235,29 +289,41 @@ def _taos_part(
 
 
 def status(profile: str) -> Status:
+    """Lewat daemon bila hidup (status langsung dari proses); tanpa daemon, dari DB."""
     paths = profile_paths(profile)
+    try:
+        return Status(**call(socket_path(paths), "status"))  # pyright: ignore[reportArgumentType]
+    except DaemonUnavailableError:
+        pass
     connection = db.open_database(paths.trades_db, "trades")
     try:
-        state = KillSwitchStore(connection).state()
-        journal = OmsJournal(connection)
-        positions = [
-            {
-                "venue": p.venue,
-                "symbol": p.symbol,
-                "qty": format(p.qty.normalize(), "f"),
-                "avg_entry": format(p.avg_entry.normalize(), "f"),
-                "stop": format(p.stop_price.normalize(), "f") if p.stop_price else "-",
-                "stop_mode": p.stop_mode or "-",
-            }
-            for p in journal.positions()
-        ]
-        return Status(
-            global_mode=state.global_mode,
-            venue_modes=dict(state.venues),
-            positions=positions,
-            open_orders=len(journal.active_orders()),
-            running_pid=running_pid(paths),
-            reconciliation=journal.latest_reconciliations(),
-        )
+        return status_from(connection, pid=running_pid(paths))
     finally:
         connection.close()
+
+
+def status_from(connection: sqlite3.Connection, *, pid: int | None) -> Status:
+    state = KillSwitchStore(connection).state()
+    journal = OmsJournal(connection)
+    return Status(
+        global_mode=state.global_mode,
+        venue_modes=dict(state.venues),
+        positions=position_rows(journal),
+        open_orders=len(journal.active_orders()),
+        running_pid=pid,
+        reconciliation=journal.latest_reconciliations(),
+    )
+
+
+def position_rows(journal: OmsJournal) -> list[dict[str, str]]:
+    return [
+        {
+            "venue": p.venue,
+            "symbol": p.symbol,
+            "qty": format(p.qty.normalize(), "f"),
+            "avg_entry": format(p.avg_entry.normalize(), "f"),
+            "stop": format(p.stop_price.normalize(), "f") if p.stop_price else "-",
+            "stop_mode": p.stop_mode or "-",
+        }
+        for p in journal.positions()
+    ]
