@@ -56,6 +56,22 @@ class VenueError(Exception):
         self.transient = transient
 
 
+class VenueBackoffError(VenueError):
+    """Request ditahan di sisi TAOS selama jeda batas laju: pasti TIDAK terkirim ke venue."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=True)
+
+
+class PartialFillsError(VenueError):
+    """Sebagian fill terbaca, sebagian tidak (mis. satu simbol timeout). `fills` = yang terbaca;
+    pemanggil menerapkannya dan mencoba lagi, karena fill lain mungkin tertinggal."""
+
+    def __init__(self, message: str, *, fills: tuple[Fill, ...]) -> None:
+        super().__init__(message, transient=True)
+        self.fills = fills
+
+
 class Venue(Protocol):
     name: str
 

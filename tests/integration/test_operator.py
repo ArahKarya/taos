@@ -11,7 +11,9 @@ from taos import operator
 from taos.cli import app
 from taos.config.profile import ProfilePaths, init_profile
 from taos.domain.types import Candle, MarketRules, OrderBook, OrderIntent, PriceQuote
+from taos.oms.reconcile import reconcile
 from taos.runtime import build_paper_runtime, profile_lock, running_pid
+from taos.venues.paper import PaperVenue
 
 D = Decimal
 SYMBOL = "BTC/USDT"
@@ -357,3 +359,39 @@ def test_live_market_candles_cache_closed_and_wrap_errors(tmp_path: Path) -> Non
             market.candles(SYMBOL, "1h", 5)
     finally:
         cache.close()
+
+
+# --- #58: rekonsiliasi berkala dan status --------------------------------------------------
+
+
+def test_runtime_runs_the_reconcile_loop() -> None:
+    _profile()
+    runtime = build_paper_runtime("demo", source=FakeSource(), with_cache=False)
+    try:
+        runtime.start()
+        assert runtime.reconciler.alive()
+        assert runtime.syncer.alive()
+    finally:
+        runtime.close()
+    assert not runtime.reconciler.alive()
+    assert not runtime.syncer.alive()
+
+
+def test_status_shows_reconciliation_mismatch() -> None:
+    _profile()
+    runtime = build_paper_runtime("demo", source=FakeSource(), with_cache=False)
+    try:
+        assert isinstance(runtime.venue, PaperVenue)
+        runtime.venue.seed_balance("BTC", D("0.5"))  # deposit di luar TAOS
+        assert reconcile(runtime.oms) == "mismatch"
+    finally:
+        runtime.close()
+
+    status = operator.status("demo")
+    shown = runner.invoke(app, ["status", "-p", "demo"])
+
+    assert status.reconciliation["paper"]["status"] == "mismatch"
+    assert "0.5" in json.dumps(status.reconciliation)
+    assert "reconciliation paper: mismatch" in shown.output
+    assert "BTC/USDT" in shown.output
+    assert "opening orders are blocked" in shown.output
