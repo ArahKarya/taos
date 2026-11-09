@@ -46,6 +46,7 @@ class SnapshotBuilder:
         fee_rate: Decimal,
         clock: Callable[[], datetime],
         llm_cost: LlmCostSource = _no_llm_cost,
+        reconcile_max_age: timedelta | None = None,
     ) -> None:
         self._config = config
         self._venue = venue
@@ -56,6 +57,8 @@ class SnapshotBuilder:
         self._fee_rate = fee_rate
         self._clock = clock
         self._llm_cost = llm_cost
+        # Runtime: rekonsiliasi lama = tidak sehat (R5). Backtest/test: tanpa batas umur.
+        self._reconcile_max_age = reconcile_max_age
 
     def market_quote(self, symbol: str) -> PriceQuote | None:
         return self._market.quote(symbol)
@@ -137,7 +140,9 @@ class SnapshotBuilder:
             balances=dict(self._venue.balances()),
             positions=tuple(self._journal.positions()),
             active_orders=tuple(self._active_orders()),
-            reconciliation_ok={name: self._journal.reconciliation_ok(name)},
+            reconciliation_ok={
+                name: self._journal.reconciliation_ok(name, max_age=self._reconcile_max_age)
+            },
             orders_last_minute=self._journal.count_opening_orders_since(now - timedelta(minutes=1)),
             orders_today=self._journal.count_opening_orders_since(now - timedelta(days=1)),
             llm_cost_today=llm_cost,

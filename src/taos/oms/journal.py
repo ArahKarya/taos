@@ -470,14 +470,29 @@ class OmsJournal:
                 (uuid.uuid4().hex, venue, status, json.dumps(diffs), json.dumps(dust), self._now()),
             )
 
-    def reconciliation_ok(self, venue: str) -> bool:
+    def reconciliation_ok(self, venue: str, *, max_age: timedelta | None = None) -> bool:
         row = self.connection.execute(
-            "SELECT status FROM reconciliations WHERE venue = ? ORDER BY at DESC, rowid DESC"
+            "SELECT status, at FROM reconciliations WHERE venue = ? ORDER BY at DESC, rowid DESC"
             " LIMIT 1",
             (venue,),
         ).fetchone()
         # Belum pernah direkonsiliasi = tidak sehat (fail-closed sampai rekonsiliasi pertama).
-        return bool(row) and row[0] in {"ok", "dust_only"}
+        if not row or row[0] not in {"ok", "dust_only"}:
+            return False
+        # Hasil lama tidak berlaku selamanya: loop yang mati/macet membuat R5 menolak.
+        return max_age is None or self._clock() - datetime.fromisoformat(row[1]) <= max_age
+
+    def latest_reconciliations(self) -> dict[str, dict[str, object]]:
+        """Hasil rekonsiliasi terakhir per venue, untuk `taos status`."""
+        rows = self.connection.execute(
+            "SELECT venue, status, diffs_json, at FROM reconciliations r"
+            " WHERE rowid = (SELECT rowid FROM reconciliations r2 WHERE r2.venue = r.venue"
+            "  ORDER BY at DESC, rowid DESC LIMIT 1) ORDER BY venue"
+        ).fetchall()
+        return {
+            str(venue): {"status": str(status), "at": str(at), "diffs": json.loads(diffs)}
+            for venue, status, diffs, at in rows
+        }
 
     def record_pnl(self, profile: str, equity: Decimal, realized: Decimal) -> None:
         with self.transaction() as conn:
