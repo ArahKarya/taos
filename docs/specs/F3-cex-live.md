@@ -80,6 +80,12 @@ docs/runbook-pi.md              # pasang di Pi, kunci API, jaringan, upgrade, pe
 - `taos run` menerima `shadow` dan `live_micro`; `live` tetap ditolak sampai T3 diputuskan.
 - `taos profile promote <profil>` (PRD 9): menampilkan metrik syarat naik mode dan meminta
   konfirmasi; tidak pernah otomatis naik.
+- **Saldo operator (B22) dan ekuitas (B23):** saldo akun sebelum TAOS dicatat sebagai baseline
+  milik operator (modal `equity_allocation` dikecualikan); penutupan dan stop hanya memakai koin
+  milik TAOS; ekuitas = alokasi + PnL TAOS, dibatasi nilai koin milik TAOS. Setelah deposit atau
+  penarikan aset base: `taos baseline --profile <p> [--accept --yes]` (menolak bila koin TAOS
+  hilang di luar TAOS). Deposit mata uang dasar tidak memblokir (hanya ekuitas yang dibatasi
+  alokasi). Start live pertama hanya di journal tanpa order/posisi.
 - **Selesai jika:** shadow tidak pernah memanggil endpoint order (test: transport tiruan menolak
   setiap POST order); live_micro menolak order di atas batas micro; promote meminta konfirmasi.
 
