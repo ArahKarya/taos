@@ -211,3 +211,50 @@ def test_cost_with_unknown_owner_is_still_counted(harness: Harness, store: Sessi
     agents.review(candidate)
 
     assert _costs(harness) == [(None, None, 1)]
+
+
+# --- #68: budget LLM harian (NFR-11) --------------------------------------------------------
+
+
+def _spend(harness: Harness, usd: str, *, priced: bool = True) -> None:
+    from taos.oms.costs import LlmCostLedger  # noqa: PLC0415
+
+    ledger = LlmCostLedger.for_oms(harness.stack.oms, clock=harness.stack.clock)
+    ledger.record(session_id="s0", model="m", task="agent", input_tokens=1, output_tokens=1,
+                  cost_usd=D(usd), priced=priced)  # fmt: skip
+
+
+def test_review_is_not_woken_when_the_budget_is_spent(
+    harness: Harness, store: SessionStore
+) -> None:
+    _spend(harness, "20")  # budget riset default USD 20/hari
+    agents = _agents(harness, store)  # tanpa respons: memanggil model akan gagal
+
+    review = agents.review(CANDIDATE)
+
+    assert review.action == "reject"
+    assert "LLM budget" in review.reason
+
+
+def test_full_decision_is_skipped_when_the_budget_is_spent(
+    harness: Harness, store: SessionStore
+) -> None:
+    _spend(harness, "25")
+    strategy = example(decision_mode="llm_full")
+
+    detail = _agents(harness, store).decide(strategy, SYMBOL, SignalOutcome("long", "x"), "sig")
+
+    assert detail.startswith("skipped")
+    assert "LLM budget" in detail
+
+
+def test_free_model_with_zero_price_never_hits_the_budget(
+    harness: Harness, store: SessionStore
+) -> None:
+    for _ in range(50):
+        _spend(harness, "0")  # 9router langganan: harga 0 (B25)
+    agents = _agents(
+        harness, store, use("review_candidate", action="reject", reason="no"), say("done")
+    )
+
+    assert agents.review(CANDIDATE).reason == "no"

@@ -300,3 +300,108 @@ def test_active_llm_strategy_without_llm_key_fails() -> None:
     assert not report.ok
     assert secrets.status == "fail"
     assert "demo-strategy" in secrets.detail
+
+
+# --- #68: doctor --live memeriksa LLM (9router, B25) --------------------------------------
+
+import httpx  # noqa: E402
+
+_ROUTER = (
+    "llm:\n  provider: openai_compat\n  base_url: http://127.0.0.1:20128\n"
+    "  model: cc/claude-sonnet-5-5\n"
+    "  aux: {summarize: cc/claude-haiku-4-5-20251001, compress: cc/claude-haiku-4-5-20251001}\n"
+    "  pricing:\n"
+    "    cc/claude-sonnet-5-5: {input_per_mtok: 0, output_per_mtok: 0}\n"
+    "    cc/claude-haiku-4-5-20251001: {input_per_mtok: 0, output_per_mtok: 0}\n"
+)
+_ROUTER_KEY = "sk-fake-router-key-000000000001"
+
+
+_OFFERED = ("cc/claude-sonnet-5-5", "cc/claude-haiku-4-5-20251001")
+
+
+def _router(
+    status: int = 200, models: tuple[str, ...] = _OFFERED
+) -> tuple[httpx.Client, list[httpx.Request]]:
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(status, json={"data": [{"id": m} for m in models]})
+
+    return httpx.Client(transport=httpx.MockTransport(handle)), seen
+
+
+def _llm_check(report: DoctorReport) -> CheckResult:
+    return _by_name(report)["llm_live"]
+
+
+def test_live_llm_check_passes_for_9router() -> None:
+    paths = _init()
+    paths.config.write_text(_ROUTER, encoding="utf-8")
+    _set_env(paths, f"OPENAI_API_KEY={_ROUTER_KEY}\n")
+    client, seen = _router()
+
+    check = _llm_check(run_doctor("demo", live=True, llm_http=client))
+
+    assert check.status == "ok", check
+    assert "cc/claude-sonnet-5-5" in check.detail
+    assert str(seen[0].url) == "http://127.0.0.1:20128/v1/models"
+    assert seen[0].headers["authorization"] == f"Bearer {_ROUTER_KEY}"
+
+
+def test_live_llm_check_reports_rejected_key_without_leaking_it() -> None:
+    paths = _init()
+    paths.config.write_text(_ROUTER, encoding="utf-8")
+    _set_env(paths, f"OPENAI_API_KEY={_ROUTER_KEY}\n")
+    client, _seen = _router(status=401)
+
+    check = _llm_check(run_doctor("demo", live=True, llm_http=client))
+
+    assert check.status == "fail"
+    assert "rejected" in check.detail
+    assert _ROUTER_KEY not in f"{check.detail} {check.fix}"
+
+
+def test_live_llm_check_flags_unknown_model_and_missing_price() -> None:
+    paths = _init()
+    paths.config.write_text(
+        "mode: shadow\nvenues:\n  binance: {type: ccxt, exchange: binance, market: spot}\n"
+        + _ROUTER.replace("cc/claude-haiku-4-5-20251001: {input_per_mtok: 0,"
+                                           " output_per_mtok: 0}\n", ""),
+        encoding="utf-8",
+    )  # fmt: skip
+    _set_env(paths, f"OPENAI_API_KEY={_ROUTER_KEY}\n")
+    client, _seen = _router(models=("cc/claude-haiku-4-5-20251001",))
+
+    check = _llm_check(run_doctor("demo", live=True, llm_http=client))
+
+    assert check.status == "fail"
+    assert "not offered: cc/claude-sonnet-5-5" in check.detail
+    assert "no price: cc/claude-haiku-4-5-20251001" in check.detail
+
+
+def test_live_llm_check_unreachable_endpoint() -> None:
+    paths = _init()
+    paths.config.write_text(_ROUTER, encoding="utf-8")
+    _set_env(paths, f"OPENAI_API_KEY={_ROUTER_KEY}\n")
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = httpx.Client(transport=httpx.MockTransport(refuse))
+    check = _llm_check(run_doctor("demo", live=True, llm_http=client))
+
+    assert check.status == "fail"
+    assert "unreachable" in check.detail
+
+
+def test_live_llm_check_without_key_is_skipped_as_warning() -> None:
+    paths = _init()
+    paths.config.write_text(_ROUTER, encoding="utf-8")
+    client, seen = _router()
+
+    check = _llm_check(run_doctor("demo", live=True, llm_http=client))
+
+    assert check.status == "warn"
+    assert seen == []

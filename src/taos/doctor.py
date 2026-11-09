@@ -11,7 +11,8 @@ import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+
+import httpx
 
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
@@ -23,22 +24,15 @@ from taos.config.secrets import (
     load_secrets,
     required_secrets,
 )
+from taos.doctor_llm import check_llm_live
+from taos.doctor_types import CheckResult
 from taos.journal import db
 from taos.research.health import channel_statuses
 from taos.skills.loader import load_strategies
 from taos.venues.binance import BinanceVenue, RawBinance
 from taos.venues.binance_setup import API_KEY, API_SECRET, build_client, live_checks
 
-Status = Literal["ok", "warn", "fail"]
 MIN_PYTHON = (3, 12)
-
-
-@dataclass(frozen=True)
-class CheckResult:
-    name: str
-    status: Status
-    detail: str
-    fix: str | None = None
 
 
 @dataclass(frozen=True)
@@ -60,6 +54,7 @@ def run_doctor(
     python_version: tuple[int, int, int] | None = None,
     live: bool = False,
     client_factory: ClientFactory = build_client,
+    llm_http: httpx.Client | None = None,
 ) -> DoctorReport:
     try:
         paths = profile_paths(profile)
@@ -80,7 +75,16 @@ def run_doctor(
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))
+        checks = (*checks, _llm_live(paths, config, llm_http))
     return DoctorReport(profile, checks)
+
+
+def _llm_live(paths: ProfilePaths, config: TaosConfig, http: httpx.Client | None) -> CheckResult:
+    if http is not None:
+        return check_llm_live(paths, config, http)
+    # Tanpa proxy dari lingkungan: endpoint 9router lokal di Pi (B25).
+    with httpx.Client(trust_env=False) as client:
+        return check_llm_live(paths, config, client)
 
 
 def _check_venues_live(
