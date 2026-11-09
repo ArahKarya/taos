@@ -12,7 +12,7 @@ import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 from taos.config.profile import ProfilePaths
 from taos.gateway.base import IncomingMessage
@@ -29,9 +29,19 @@ HELP = (
     "TAOS commands:\n"
     "/status · /positions · /pnl [today|7d|30d|all] · /strategies · /why <order id>\n"
     "/kill [venue] · /panic [venue] (confirm) · /resume [venue] (confirm)\n"
-    "/confirm <code> · /help"
+    "/confirm <code> · /new (fresh chat) · /help\n"
+    "Any other text goes to the agent (if an LLM is configured)."
 )
-FreeText = Callable[[IncomingMessage], str]
+
+
+class Desk(Protocol):
+    """Chat bebas ke agent (AgentDesk); None = LLM tidak dikonfigurasi."""
+
+    def submit(self, message: IncomingMessage) -> str: ...
+
+    def interrupt(self, reason: str) -> None: ...
+
+    def reset(self, chat: int) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -48,13 +58,13 @@ class CommandRouter:
         paths: ProfilePaths,
         *,
         allowed_user_ids: tuple[int, ...],
-        free_text: FreeText | None = None,
+        desk: Desk | None = None,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._control = control
         self._paths = paths
         self._allowed = frozenset(allowed_user_ids)
-        self._free_text = free_text
+        self._desk = desk
         self._clock = clock
         self._pending: dict[tuple[int, str], _Pending] = {}
         self._strangers: dict[int, float] = {}
@@ -97,9 +107,9 @@ class CommandRouter:
     def _dispatch(self, message: IncomingMessage) -> str:
         text = message.text.strip()
         if not text.startswith("/"):
-            if self._free_text is None:
-                return "Free chat with the agent is not enabled yet. Use commands:\n" + HELP
-            return self._free_text(message)
+            if self._desk is None:
+                return "Free chat needs an LLM in this profile (llm + key). Use commands:\n" + HELP
+            return self._desk.submit(message)
         command, *args = text.split()
         name = command[1:].split("@", 1)[0].lower()
         arg = args[0] if args else None
@@ -111,6 +121,7 @@ class CommandRouter:
             "why": self._why,
             "kill": self._kill,
             "help": lambda _a: HELP,
+            "new": lambda _a: self._new(message.chat_id),
             "start": lambda _a: HELP,
         }
         if name in simple:
@@ -170,7 +181,18 @@ class CommandRouter:
 
     # --- kendali ---------------------------------------------------------------------------
 
+    def _new(self, chat: int) -> str:
+        if self._desk is None:
+            return "Free chat is not enabled in this profile."
+        self._desk.reset(chat)
+        return "Started a new conversation."
+
+    def _interrupt(self, why: str) -> None:
+        if self._desk is not None:
+            self._desk.interrupt(why)  # giliran agent berhenti; kendali tidak menunggu agent
+
     def _kill(self, venue: str | None) -> str:
+        self._interrupt("kill switch")
         done = _json(self._control.kill)({"venue": venue} if venue else {})
         return (
             f"Kill switch ON ({venue or 'global'}). {done['cancelled']} order(s) cancelled;"
@@ -198,6 +220,7 @@ class CommandRouter:
             return "Unknown or expired confirmation code."
         params: dict[str, object] = {"venue": pending.venue} if pending.venue else {}
         if pending.action == "panic":
+            self._interrupt("panic")
             done = _json(self._control.panic)(params)
             return (
                 f"Panic ON. {done['cancelled']} order(s) cancelled, {done['closed']} position(s)"

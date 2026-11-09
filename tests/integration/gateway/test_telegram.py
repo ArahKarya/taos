@@ -434,3 +434,42 @@ def test_stranger_logging_is_rate_limited(
             _say(service, telegram, "spam", user=777)
 
     assert caplog.text.count("777") == 1
+
+
+def test_taos_run_routes_free_text_to_the_agent(telegram: FakeTelegram) -> None:
+    import threading  # noqa: PLC0415
+    import time  # noqa: PLC0415
+
+    from taos.llm.scripted import ScriptedModelClient  # noqa: PLC0415
+    from taos.llm.types import NormalizedResponse, Usage  # noqa: PLC0415
+    from taos.run import RunOptions, run_profile  # noqa: PLC0415
+
+    paths = init_profile("demo").paths
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n"
+        f"gateway:\n  telegram:\n    allowed_user_ids: [{OPERATOR}]\n    poll_interval_s: 1\n",
+        encoding="utf-8",
+    )
+    paths.env.write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
+    paths.env.chmod(0o600)
+    model = ScriptedModelClient((NormalizedResponse("Market is calm.", (), "stop", Usage(1, 1),
+                                                    "m"),))  # fmt: skip
+    telegram.message("how is the market?")
+    stop = threading.Event()
+    output: list[str] = []
+    thread = threading.Thread(target=lambda: run_profile(
+        RunOptions("demo", tick_interval_s=0.01), write=output.append, stop=stop,
+        market_source=FakeSource(), telegram_client=telegram.client(), model=model,  # type: ignore[arg-type]
+    ))  # fmt: skip
+    thread.start()
+    try:
+        deadline = time.monotonic() + 10
+        while "Market is calm." not in telegram.replies() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    finally:
+        stop.set()
+        thread.join(20)
+
+    assert "Thinking..." in telegram.replies()
+    assert "Market is calm." in telegram.replies()
+    assert any("free chat on" in line for line in output)
