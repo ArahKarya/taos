@@ -46,6 +46,9 @@ class Status:
     positions: list[dict[str, str]] = field(default_factory=list[dict[str, str]])
     open_orders: int = 0
     running_pid: int | None = None
+    reconciliation: dict[str, dict[str, object]] = field(
+        default_factory=dict[str, dict[str, object]]
+    )
 
 
 def _check_venue(profile: str, venue: str | None) -> None:
@@ -254,6 +257,7 @@ def status(profile: str) -> Status:
             positions=positions,
             open_orders=len(journal.active_orders()),
             running_pid=running_pid(paths),
+            reconciliation=journal.latest_reconciliations(),
         )
     finally:
         connection.close()

@@ -1,12 +1,12 @@
 """Adapter Binance spot (F3-1) di atas tiruan REST: tanpa float, idempoten, error bersih."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import ccxt
 import pytest
 
-from taos.venues.base import OrderRequest, VenueError
+from taos.venues.base import OrderRequest, PartialFillsError, VenueBackoffError, VenueError
 from taos.venues.binance import BinanceVenue
 from tests.integration.venues.fake_binance import FakeBinance
 
@@ -278,7 +278,8 @@ def test_transient_error_while_mapping_a_fill_fails_the_sync() -> None:
     original = fake.private_get_order
 
     def flaky(params):  # type: ignore[no-untyped-def]
-        raise ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}')
+        # Error sementara biasa (429 kini memicu backoff; lihat test backoff di bawah).
+        raise ccxt.RequestTimeout("binance GET /api/v3/order timed out")
 
     fake.private_get_order = flaky  # type: ignore[method-assign]
     with pytest.raises(VenueError) as caught:
@@ -394,3 +395,74 @@ def test_errors_carry_no_exception_chain() -> None:
         _venue(fake).balances()
     assert caught.value.__context__ is None
     assert caught.value.__cause__ is None
+
+
+# --- review silang #64: backoff rate limit --------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = datetime(2026, 11, 9, tzinfo=UTC)
+
+    def __call__(self) -> datetime:
+        return self.now
+
+
+def test_rate_limit_slows_polling_but_lets_orders_and_cancels_through() -> None:
+    # 429 = peringatan: polling ditahan 30 s, tetapi penutupan/stop/cancel tetap bisa dikirim
+    # (review #64, N2). Kalau tidak, satu 429 berujung guardian gagal menutup -> kill switch.
+    fake = FakeBinance()
+    clock = _Clock()
+    venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
+    fake.fail_next = ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}')
+    with pytest.raises(VenueError):
+        venue.balances()
+
+    with pytest.raises(VenueBackoffError, match="backing off"):
+        venue.balances()
+    ack = venue.place(_buy())
+    assert ack.accepted
+    assert venue.cancel(ack.client_order_id).client_order_id == ack.client_order_id
+
+    clock.now += timedelta(seconds=30)
+    assert "USDT" in venue.balances()
+
+
+def test_ip_ban_blocks_everything_without_sending() -> None:
+    fake = FakeBinance()
+    clock = _Clock()
+    venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
+    fake.fail_next = ccxt.DDoSProtection("binance 418 I'm a teapot")
+    with pytest.raises(VenueError):
+        venue.balances()
+
+    fake.fail_next = RuntimeError("binance must not be called during an IP ban")
+    with pytest.raises(VenueBackoffError, match="backing off"):
+        venue.balances()
+    with pytest.raises(VenueBackoffError, match="backing off"):
+        venue.place(_buy())
+    assert fake.fail_next is not None  # tidak ada request yang terkirim
+
+    fake.fail_next = None
+    clock.now += timedelta(seconds=120)
+    assert venue.place(_buy()).accepted
+
+
+def test_partial_fill_failure_returns_what_was_read_and_says_so() -> None:
+    # Review #64: satu simbol gagal tidak boleh terlihat seperti 'semua fill sudah ditarik'.
+    fake = FakeBinance()
+    venue = BinanceVenue("binance", fake, (SYMBOL, "ETH/USDT"))
+    venue.place(_buy())
+    original = fake.private_get_mytrades
+
+    def eth_fails(params):  # type: ignore[no-untyped-def]
+        if params["symbol"] == "ETHUSDT":
+            raise ccxt.RequestTimeout("binance GET /api/v3/myTrades timed out")
+        return original(params)
+
+    fake.private_get_mytrades = eth_fails  # type: ignore[method-assign]
+    with pytest.raises(PartialFillsError) as caught:
+        venue.fetch_fills(datetime(1970, 1, 1, tzinfo=UTC))
+
+    assert caught.value.transient
+    assert [f.symbol for f in caught.value.fills] == [SYMBOL]

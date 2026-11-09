@@ -5,18 +5,34 @@
 2. Fill disinkronkan.
 3. Saldo base asset di venue dibandingkan dengan posisi tercatat. Selisih di bawah minimum venue
    adalah dust; selisih lain membuat venue tidak sehat (R5 menolak order pembuka).
+4. Order terbuka di venue dibandingkan dengan journal (F3-3): order ber-awalan TAOS yang tidak
+   dikenal journal, dan order aktif di journal yang tidak terbuka di venue, adalah mismatch. Tidak
+   ada yang diadopsi diam-diam. Order manual operator (tanpa awalan TAOS) hanya dicatat di log:
+   koinnya milik operator (B22), dan fill-nya tetap tertangkap oleh perbandingan saldo.
+
+`ReconcileLoop` menjalankan semua ini tiap 60 detik di runtime.
 """
 
 import logging
+from collections.abc import Callable
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
 from taos.domain.rounding import floor_to_step
-from taos.domain.types import MarketRules
+from taos.domain.types import MarketRules, VenueOrder
+from taos.oms.ids import profile_prefix
 from taos.oms.oms import Oms
+from taos.oms.periodic import Periodic, utcnow
+from taos.oms.state_machine import ACTIVE
+from taos.venues.base import VenueError
 
 _log = logging.getLogger("taos.oms")
 ReconcileStatus = Literal["ok", "dust_only", "mismatch", "error"]
+RECONCILE_INTERVAL_S = 60
+# R5 menolak bila rekonsiliasi terakhir lebih tua dari ini (loop mati/macet, review #64).
+RECONCILE_MAX_AGE_S = 3 * RECONCILE_INTERVAL_S
+TAOS_ORDER_PREFIX = "taos-"
 
 
 def reconcile(oms: Oms) -> ReconcileStatus:
@@ -29,9 +45,14 @@ def _reconcile(oms: Oms) -> ReconcileStatus:
     venue = oms.venue
     try:
         _resolve_submitting(oms)
+        # Diambil SEBELUM sync: order yang terisi di sela dua panggilan ini diselesaikan oleh sync,
+        # dan order yang dipasang selama sync (stop baru) tidak ada di `before`.
+        before = {r.client_order_id for r in oms.journal.active_orders(venue.name)}
+        venue_open = oms.venue.open_orders()
         oms.sync()
         _ensure_baseline(oms)
         diffs, dust = _compare(oms)
+        diffs.extend(_compare_orders(oms, before, venue_open))
     except Exception as exc:
         _log.exception("reconciliation failed")
         oms.journal.record_reconciliation(venue.name, "error", [{"error": type(exc).__name__}], [])
@@ -102,3 +123,85 @@ def _is_dust(delta: Decimal, rules: MarketRules, oms: Oms, symbol: str) -> bool:
     price = quote.mid
     tradable = floor_to_step(delta, rules.lot_size)
     return tradable < rules.min_qty or delta * price < rules.min_notional
+
+
+def _compare_orders(
+    oms: Oms, before: set[str], venue_open: tuple[VenueOrder, ...]
+) -> list[dict[str, str]]:
+    symbols = set(oms.builder.symbols())
+    diffs: list[dict[str, str]] = []
+    open_ids = {o.client_order_id for o in venue_open}
+    for order in venue_open:
+        if order.symbol in symbols:
+            diff = _check_open_order(oms, order)
+            if diff is not None:
+                diffs.append(diff)
+    after = {r.client_order_id: r for r in oms.journal.active_orders(oms.venue.name)}
+    for cid in sorted((before & after.keys()) - open_ids):
+        record = after[cid]
+        issue = f"{record.status} in the journal but not open at venue"
+        diffs.append({"symbol": record.symbol, "client_order_id": cid, "issue": issue})
+    return diffs
+
+
+def _check_open_order(oms: Oms, order: VenueOrder) -> dict[str, str] | None:
+    cid = order.client_order_id
+    record = oms.journal.order_by_client_id(cid)
+    if record is None:
+        if not cid.startswith(TAOS_ORDER_PREFIX):
+            _log.warning("operator order %s on %s is not managed by TAOS", cid, order.symbol)
+            return None
+        return {"symbol": order.symbol, "client_order_id": cid,
+                "issue": "open at venue but not in the journal"}  # fmt: skip
+    if record.status == "SUBMITTING":
+        # Status belum pasti (venue tak bisa ditanya): tidak pernah 'ok' (review #64, M3).
+        return {"symbol": order.symbol, "client_order_id": cid,
+                "issue": "SUBMITTING in the journal (unresolved) but open at venue"}  # fmt: skip
+    if record.status in ACTIVE or not _still_open(oms, cid):
+        return None  # daftar order terbuka bisa basi: order yang baru terisi sudah tidak terbuka
+    # Journal menganggap order ini selesai, tetapi masih hidup di venue (mis. kirim timeout lalu
+    # mendarat terlambat). Milik profil ini: dibatalkan agar tidak terisi tanpa tercatat.
+    issue = f"open at venue but {record.status} in the journal"
+    if cid.startswith(profile_prefix(oms.profile)):
+        issue += "; " + _cancel_stray(oms, cid)
+    return {"symbol": order.symbol, "client_order_id": cid, "issue": issue}
+
+
+def _still_open(oms: Oms, cid: str) -> bool:
+    try:
+        current = oms.venue.get_order(cid)
+    except VenueError:
+        return True  # tak bisa dipastikan: anggap masih terbuka (fail-closed)
+    return current is not None and current.status in ACTIVE
+
+
+def _cancel_stray(oms: Oms, cid: str) -> str:
+    try:
+        ack = oms.cancel(cid)
+    except VenueError as exc:
+        _log.error("cancelling stray order %s failed: %s", cid, exc)
+        return "cancel failed"
+    _log.error("cancelled stray order %s (%s)", cid, ack.status)
+    return "cancelled" if ack.accepted else f"cancel {ack.status}"
+
+
+class ReconcileLoop(Periodic):
+    """Rekonsiliasi berkala (F3-3); hasilnya dibaca R5 lewat journal."""
+
+    def __init__(
+        self,
+        oms: Oms,
+        *,
+        interval_s: int = RECONCILE_INTERVAL_S,
+        clock: Callable[[], datetime] = utcnow,
+        run: Callable[[Oms], ReconcileStatus] = reconcile,
+        check_interval_s: int = 1,
+    ) -> None:
+        super().__init__(
+            "taos-reconcile", interval_s=interval_s, clock=clock, check_interval_s=check_interval_s
+        )
+        self._oms = oms
+        self._run_once = run
+
+    def tick(self) -> ReconcileStatus | None:
+        return self._run_once(self._oms) if self._due() else None

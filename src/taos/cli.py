@@ -2,10 +2,12 @@
 
 import dataclasses
 import json
+import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 
@@ -14,8 +16,16 @@ from taos import operator
 from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
-from taos.config.profile import ProfileError, init_profile
+from taos.config.profile import ProfileError, init_profile, profile_paths
 from taos.doctor import render_table, report_to_dict, run_doctor
+from taos.eval.compare import (
+    SignalDecision,
+    SignalKey,
+    compare,
+    render_comparison,
+    signal_decisions,
+)
+from taos.promote import promote
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
@@ -145,7 +155,7 @@ def _non_negative(value: str, option: str) -> Decimal:
 
 
 @app.command("report")
-def report_command(
+def report_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
     strategy: Annotated[
         str | None, typer.Option("--strategy", help="Hanya strategi ini (semua versinya).")
@@ -157,6 +167,9 @@ def report_command(
         bool, typer.Option("--baselines/--no-baselines", help="Hitung baseline (data pasar).")
     ] = True,
     as_json: Annotated[bool, typer.Option("--json", help="Keluaran JSON.")] = False,
+    compare_with: Annotated[
+        str | None, typer.Option("--compare", help="Bandingkan sinyal/keputusan dengan profil ini.")
+    ] = None,
 ) -> None:
     """Metrik evaluasi dari journal: return, drawdown, Sharpe, biaya LLM, baseline."""
     try:
@@ -164,8 +177,32 @@ def report_command(
     except ValueError as exc:
         typer.echo(f"Error: --since: {exc}")
         raise typer.Exit(1) from None
+    if compare_with is not None:
+        raise typer.Exit(_compare_profiles(profile, compare_with, start))
     request = ReportRequest(profile=profile, strategy=strategy, since=start, baselines=baselines)
     raise typer.Exit(report_profile(request, write=typer.echo, as_json=as_json))
+
+
+def _compare_profiles(a: str, b: str, since: datetime | None) -> int:
+    """Shadow vs paper (F3-2): sinyal per candle dan keputusan Risk Engine kedua profil."""
+    start = since or datetime.now(UTC) - timedelta(days=7)
+    decisions: list[dict[SignalKey, SignalDecision]] = []
+    try:
+        for name in (a, b):
+            path = profile_paths(name).trades_db
+            if not path.exists():
+                raise ProfileError(f"profile {name!r} has no trading journal")
+            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                decisions.append(signal_decisions(conn, since=start))
+            finally:
+                conn.close()
+    except (ProfileError, sqlite3.Error) as exc:
+        typer.echo(f"Error: {exc}")
+        return 1
+    for line in render_comparison(compare(decisions[0], decisions[1]), a, b):
+        typer.echo(line)
+    return 0
 
 
 @app.command("chat")
@@ -309,6 +346,54 @@ def status_command(
                 **position
             )
         )
+    for venue, outcome in result.reconciliation.items():
+        _echo_reconciliation(profile, venue, outcome)
+
+
+def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -> None:
+    state = outcome["status"]
+    typer.echo(f"reconciliation {venue}: {state} at {outcome['at']}")
+    diffs = outcome.get("diffs")
+    rows: list[object] = list(diffs) if isinstance(diffs, list) else []  # pyright: ignore[reportUnknownArgumentType]
+    for row in rows:
+        if isinstance(row, dict):
+            fields = cast(dict[str, object], row)
+            typer.echo("  " + " ".join(f"{k}={v}" for k, v in sorted(fields.items())))
+    if state not in {"ok", "dust_only"}:
+        typer.echo(
+            "  opening orders are blocked until this is resolved (R5). After a deposit or"
+            f" withdrawal outside TAOS run: taos baseline --profile {profile} --accept --yes"
+        )
+
+
+profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")
+app.add_typer(profile_app, name="profile")
+
+
+@profile_app.command("promote")
+def promote_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Profil yang dinaikkan.")],
+    paper: Annotated[
+        str | None, typer.Option("--paper", help="Profil paper pembanding (untuk shadow).")
+    ] = None,
+    yes: YesOption = False,
+) -> None:
+    """Tampilkan syarat naik mode (PRD 9); dengan --yes terapkan bila semua terpenuhi."""
+    try:
+        result = promote(profile, paper_profile=paper, yes=yes)
+    except (ProfileError, ConfigError, sqlite3.Error, ValueError) as exc:
+        typer.echo(f"Error: {exc}")
+        raise typer.Exit(1) from None
+    typer.echo(f"Profile {profile}: {result.current} -> {result.target or '(none)'}")
+    for criterion in result.criteria:
+        typer.echo(f"  {'✓' if criterion.ok else '✗'} {criterion.name}: {criterion.detail}")
+    if result.comparison is not None:
+        for line in render_comparison(result.comparison, profile, paper or "paper")[2:]:
+            typer.echo(line)
+    typer.echo(result.guidance)
+    if result.applied:
+        typer.echo(f"Applied: {profile} is now in mode {result.target}. Restart taos run.")
+    raise typer.Exit(0 if result.ready or result.target is None else 1)
 
 
 def main() -> None:
