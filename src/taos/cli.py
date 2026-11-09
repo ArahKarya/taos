@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, cast
 
 import typer
 
@@ -308,6 +308,24 @@ def status_command(
             "  {venue} {symbol} qty={qty} entry={avg_entry} stop={stop} ({stop_mode})".format(
                 **position
             )
+        )
+    for venue, outcome in result.reconciliation.items():
+        _echo_reconciliation(profile, venue, outcome)
+
+
+def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -> None:
+    state = outcome["status"]
+    typer.echo(f"reconciliation {venue}: {state} at {outcome['at']}")
+    diffs = outcome.get("diffs")
+    rows: list[object] = list(diffs) if isinstance(diffs, list) else []  # pyright: ignore[reportUnknownArgumentType]
+    for row in rows:
+        if isinstance(row, dict):
+            fields = cast(dict[str, object], row)
+            typer.echo("  " + " ".join(f"{k}={v}" for k, v in sorted(fields.items())))
+    if state not in {"ok", "dust_only"}:
+        typer.echo(
+            "  opening orders are blocked until this is resolved (R5). After a deposit or"
+            f" withdrawal outside TAOS run: taos baseline --profile {profile} --accept --yes"
         )
 
 

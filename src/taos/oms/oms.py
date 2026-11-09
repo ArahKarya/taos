@@ -17,6 +17,7 @@ from decimal import Decimal
 from taos.domain.rounding import floor_to_step, round_price
 from taos.domain.types import (
     Fill,
+    MarketRules,
     OrderIntent,
     OrderRole,
     OrderStatus,
@@ -442,11 +443,16 @@ class Oms:
 
     def _apply_fill(self, record: OrderRecord, fill: Fill) -> bool:
         rules = self.venue.market_rules(record.symbol)
+        # Saldo venue dibaca SEBELUM transaksi: tidak ada panggilan jaringan selama journal
+        # terkunci (F3-3). Hanya entry beli yang mungkin menggabungkan dust.
+        held = (
+            self._base_total(rules.base) if fill.side == "buy" and record.role == "entry" else _ZERO
+        )
         with self.journal.transaction() as conn:
             if not self.journal.record_fill(conn, record.id, fill):
                 return False
             current = self.journal.position(record.venue, record.symbol)
-            base = self._with_dust(conn, record, current, fill)
+            base = self._with_dust(conn, record, current, fill, rules=rules, held=held)
             update = apply_fill(base, fill, rules, venue=record.venue)
             position = update.position
             if record.role == "entry":
@@ -484,8 +490,15 @@ class Oms:
     def _external(self, asset: str) -> Decimal:
         return (self.journal.external_balances(self.venue.name) or {}).get(asset, _ZERO)
 
-    def _with_dust(
-        self, conn: sqlite3.Connection, record: OrderRecord, current: Position | None, fill: Fill
+    def _with_dust(  # noqa: PLR0913 - rules dan held dibaca dari venue sebelum transaksi
+        self,
+        conn: sqlite3.Connection,
+        record: OrderRecord,
+        current: Position | None,
+        fill: Fill,
+        *,
+        rules: MarketRules,
+        held: Decimal,
     ) -> Position | None:
         """Entry saat flat menggabungkan dust ke posisi baru, dengan biaya asalnya (#50).
 
@@ -499,14 +512,14 @@ class Oms:
         flat = current is None or current.qty <= 0
         if fill.side != "buy" or record.role != "entry" or not flat:
             return current
-        rules = self.venue.market_rules(record.symbol)
         recorded = self.journal.dust_qty(record.venue, record.symbol)
         cap = max(rules.min_notional, rules.lot_size * fill.price) * MAX_DUST_MERGE_FACTOR
         if recorded <= 0 or recorded * fill.price > cap:
             return current
         dust, cost = self.journal.take_dust(conn, record.venue, record.symbol)
-        held = self._base_total(rules.base) - (fill.qty - _base_fee(fill, rules.base))
-        merged = min(dust, max(held, _ZERO))
+        # `held` termasuk fill ini (saldo dibaca setelah fill terjadi di venue).
+        before_fill = held - (fill.qty - _base_fee(fill, rules.base))
+        merged = min(dust, max(before_fill, _ZERO))
         if merged < dust:
             _log.warning(
                 "dust %s for %s not at venue; dropped %s", dust, record.symbol, dust - merged

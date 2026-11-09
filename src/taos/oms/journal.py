@@ -479,6 +479,18 @@ class OmsJournal:
         # Belum pernah direkonsiliasi = tidak sehat (fail-closed sampai rekonsiliasi pertama).
         return bool(row) and row[0] in {"ok", "dust_only"}
 
+    def latest_reconciliations(self) -> dict[str, dict[str, object]]:
+        """Hasil rekonsiliasi terakhir per venue, untuk `taos status`."""
+        rows = self.connection.execute(
+            "SELECT venue, status, diffs_json, at FROM reconciliations r"
+            " WHERE rowid = (SELECT rowid FROM reconciliations r2 WHERE r2.venue = r.venue"
+            "  ORDER BY at DESC, rowid DESC LIMIT 1) ORDER BY venue"
+        ).fetchall()
+        return {
+            str(venue): {"status": str(status), "at": str(at), "diffs": json.loads(diffs)}
+            for venue, status, diffs, at in rows
+        }
+
     def record_pnl(self, profile: str, equity: Decimal, realized: Decimal) -> None:
         with self.transaction() as conn:
             conn.execute(

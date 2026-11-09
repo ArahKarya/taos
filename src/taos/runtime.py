@@ -30,8 +30,9 @@ from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import KillSwitchMonitor
 from taos.oms.pnl import PnlRecorder
-from taos.oms.reconcile import reconcile
+from taos.oms.reconcile import ReconcileLoop
 from taos.oms.snapshot_builder import SnapshotBuilder
+from taos.oms.sync_loop import SyncLoop, sync_interval_s
 from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
@@ -128,6 +129,8 @@ class TradingRuntime:
     monitor: KillSwitchMonitor
     cache: MarketCache | None
     pnl: PnlRecorder
+    reconciler: ReconcileLoop
+    syncer: SyncLoop
 
     def start(self) -> None:
         self.feed.start()
@@ -135,9 +138,12 @@ class TradingRuntime:
         self.guardian.start()
         self.monitor.start()
         self.pnl.start()
+        self.reconciler.start()
+        self.syncer.start()
 
     def stop(self) -> None:
-        for component in (self.pnl, self.monitor, self.guardian, self.guardian_feed, self.feed):
+        loops = (self.syncer, self.reconciler, self.pnl, self.monitor, self.guardian)
+        for component in (*loops, self.guardian_feed, self.feed):
             component.stop()
 
     def close(self) -> None:
@@ -268,11 +274,19 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
         KillSwitchMonitor(oms),
         cache,
         PnlRecorder(oms, clock=clock),
+        ReconcileLoop(oms, clock=clock),
+        SyncLoop(
+            oms,
+            interval_s=sync_interval_s(config.risk.stop_attach_timeout_s),
+            clock=clock,
+            before_sync=venue.process_market if isinstance(venue, PaperVenue) else None,
+        ),
     )
     if reconcile_on_start:
         feed.poll_once()
         guardian_feed.poll_once()
-        reconcile(oms)
+        # Rekonsiliasi pertama lewat loop: putaran berkala berikutnya 60 detik setelahnya.
+        runtime.reconciler.tick()
     return runtime
 
 
