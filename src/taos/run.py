@@ -24,6 +24,8 @@ from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.rpc.handlers import daemon_handlers
+from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
 from taos.skills.runner import StepResult, StrategyRunner
@@ -138,8 +140,23 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     except ValueError as exc:
         raise RunError(f"strategy setup refused: {exc}") from None
     runtime.start()
+    _serve_rpc(paths, runtime, stack, write)
     write(_summary(report, active))
     return runner
+
+
+def _serve_rpc(
+    paths: ProfilePaths, runtime: TradingRuntime, stack: ExitStack, write: Callable[[str], None]
+) -> None:
+    """RPC lokal (F4-1). Gagal dibuka -> peringatan saja: kill/panic tetap bekerja lewat DB."""
+    server = RpcServer(socket_path(paths), daemon_handlers(runtime))
+    try:
+        server.start()
+    except (RpcUnavailableError, OSError) as exc:
+        _log.warning("rpc unavailable: %s", exc)
+        write(f"RPC disabled ({exc}); taos kill/panic still work through the journal.")
+        return
+    stack.callback(server.stop)  # LIFO: berhenti sebelum runtime ditutup
 
 
 def _runtime(

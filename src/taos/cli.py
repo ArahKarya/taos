@@ -249,8 +249,13 @@ def _operator_call(action: Callable[[], object]) -> object:
 @app.command("kill")
 def kill_command(profile: ProfileOption, venue: VenueOption = None) -> None:
     """Kill switch: tolak order baru dan batalkan order penambah posisi; stop tetap aktif."""
-    _operator_call(lambda: operator.kill(profile, venue))
+    outcome = _operator_call(lambda: operator.kill(profile, venue))
+    assert isinstance(outcome, operator.KillOutcome)  # noqa: S101
     typer.echo(f"Kill switch ON ({venue or 'global'}). Stops stay active. Undo: taos resume --yes")
+    if outcome.via_daemon:
+        typer.echo(f"Enforced by the daemon now: {outcome.cancelled} order(s) cancelled.")
+    elif outcome.unconfirmed:
+        typer.echo(f"WARNING: {outcome.unconfirmed}.")
 
 
 @app.command("panic")
@@ -263,7 +268,14 @@ def panic_command(
         raise typer.Exit(1)
     outcome = _operator_call(lambda: operator.panic(profile, venue))
     assert isinstance(outcome, operator.PanicOutcome)  # noqa: S101
-    if outcome.delegated_to_pid is not None:
+    if outcome.via_daemon:
+        typer.echo(
+            f"Panic ON. Enforced by the daemon: {outcome.cancelled} orders cancelled, "
+            f"{outcome.closed} positions closed, {outcome.remaining_positions} still open."
+        )
+    elif outcome.delegated_to_pid is not None and outcome.unconfirmed:
+        typer.echo(f"Panic ON (recorded). WARNING: {outcome.unconfirmed}. Check: taos status")
+    elif outcome.delegated_to_pid is not None:
         typer.echo(f"Panic ON. 'taos run' (pid {outcome.delegated_to_pid}) enforces it within 1s.")
     else:
         typer.echo(
@@ -339,6 +351,8 @@ def status_command(
         result.global_mode or ", ".join(f"{v}={m}" for v, m in result.venue_modes.items()) or "off"
     )
     runner = f"pid {result.running_pid}" if result.running_pid else "not running"
+    if result.via_daemon:
+        runner += " (via daemon)"
     typer.echo(f"kill switch: {kill} | taos run: {runner} | open orders: {result.open_orders}")
     for position in result.positions:
         typer.echo(
