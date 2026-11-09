@@ -1,0 +1,169 @@
+"""F4-3 (#69): chat bebas ke agent lewat Telegram."""
+
+import threading
+import time
+from collections.abc import Iterator
+from decimal import Decimal
+from typing import Any
+
+import pytest
+
+from taos.config.profile import init_profile
+from taos.config.schema import TaosConfig
+from taos.gateway.agent_chat import AgentDesk, build_agent_factory
+from taos.gateway.base import IncomingMessage
+from taos.gateway.commands import CommandRouter
+from taos.llm.scripted import ScriptedModelClient
+from taos.llm.types import NormalizedResponse, Usage
+from taos.oms.costs import LlmCostLedger
+from taos.rpc.handlers import DaemonControl
+from taos.runtime import TradingRuntime, build_paper_runtime
+from tests.integration.gateway.fake_telegram import OPERATOR
+from tests.integration.test_operator import FakeSource
+
+D = Decimal
+
+
+def say(text: str) -> NormalizedResponse:
+    return NormalizedResponse(text, (), "stop", Usage(1, 1), "m")
+
+
+@pytest.fixture
+def runtime() -> Iterator[TradingRuntime]:
+    paths = init_profile("demo").paths
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n", encoding="utf-8"
+    )
+    built = build_paper_runtime("demo", source=FakeSource(), with_cache=False)
+    yield built
+    built.close()
+
+
+class Outbox:
+    def __init__(self) -> None:
+        self.sent: list[tuple[int, str]] = []
+        self.event = threading.Event()
+
+    def send(self, chat: int, text: str) -> None:
+        self.sent.append((chat, text))
+        self.event.set()
+
+    def wait(self, count: int) -> list[str]:
+        deadline = time.monotonic() + 5
+        while len(self.sent) < count and time.monotonic() < deadline:
+            time.sleep(0.02)
+        return [text for _chat, text in self.sent]
+
+
+def _desk(runtime: TradingRuntime, outbox: Outbox, *responses: NormalizedResponse,
+          config: TaosConfig | None = None, **kw: Any) -> AgentDesk:  # fmt: skip
+    cfg = config or runtime.config
+    factory = build_agent_factory(runtime, cfg, ScriptedModelClient(responses))
+    desk = AgentDesk(factory, outbox.send, runtime=runtime, config=cfg, **kw)
+    desk.start()
+    return desk
+
+
+def _msg(text: str) -> IncomingMessage:
+    return IncomingMessage(OPERATOR, OPERATOR, "private", text, int(time.time()))
+
+
+def test_free_text_gets_the_agent_reply(runtime: TradingRuntime) -> None:
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, say("BTC is flat today."))
+    try:
+        ack = desk.submit(_msg("how is BTC?"))
+        replies = outbox.wait(1)
+    finally:
+        desk.stop()
+
+    assert "Thinking" in ack
+    assert replies == ["BTC is flat today."]
+
+
+def test_conversation_continues_until_new(runtime: TradingRuntime) -> None:
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, say("one"), say("two"), say("three"))
+    try:
+        desk.submit(_msg("a"))
+        outbox.wait(1)
+        first = desk.session_of(OPERATOR)
+        desk.submit(_msg("b"))
+        outbox.wait(2)
+        assert desk.session_of(OPERATOR) == first
+        desk.reset(OPERATOR)
+        desk.submit(_msg("c"))
+        outbox.wait(3)
+        assert desk.session_of(OPERATOR) not in {None, first}
+    finally:
+        desk.stop()
+
+
+def test_default_tools_are_read_only(runtime: TradingRuntime) -> None:
+    factory = build_agent_factory(runtime, runtime.config, ScriptedModelClient(()))
+    from taos.core.session_store import SessionStore  # noqa: PLC0415
+
+    store = SessionStore.open(runtime.paths.state_db)
+    try:
+        agent = factory(store)
+        names = {tool.name for tool in agent._tools}  # pyright: ignore[reportPrivateUsage]
+    finally:
+        store.close()
+
+    assert "propose_order" not in names
+    assert "close_position" not in names
+    assert names  # market/account/journal tersedia
+
+
+def test_spent_budget_refuses_without_calling_the_model(runtime: TradingRuntime) -> None:
+    LlmCostLedger.for_oms(runtime.oms).record(
+        session_id="s", model="m", task="agent", input_tokens=1, output_tokens=1,
+        cost_usd=D(25), priced=True,
+    )  # fmt: skip
+    outbox = Outbox()
+    desk = _desk(runtime, outbox)  # tanpa respons: model dipanggil = error
+    try:
+        reply = desk.submit(_msg("hello"))
+    finally:
+        desk.stop()
+
+    assert "LLM budget" in reply
+    assert outbox.sent == []
+
+
+def test_queue_is_bounded(runtime: TradingRuntime) -> None:
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, max_queue=1)  # worker tidak distart ulang: antrian penuh
+    desk.stop()
+
+    first = desk.submit(_msg("a"))
+    second = desk.submit(_msg("b"))
+
+    assert "Thinking" in first
+    assert "busy" in second.lower()
+
+
+def test_kill_interrupts_the_running_turn(runtime: TradingRuntime) -> None:
+    calls: list[str] = []
+
+    class Desk:
+        def submit(self, message: IncomingMessage) -> str:
+            return "Thinking..."
+
+        def interrupt(self, reason: str) -> None:
+            calls.append(reason)
+
+        def reset(self, chat: int) -> None:
+            calls.append(f"reset {chat}")
+
+    router = CommandRouter(DaemonControl(runtime), runtime.paths, allowed_user_ids=(OPERATOR,),
+                           desk=Desk())  # type: ignore[arg-type]  # fmt: skip
+
+    router.handle(_msg("/kill"))
+    reply = router.handle(_msg("/new"))
+
+    assert calls[0].startswith("kill")
+    assert calls[1] == f"reset {OPERATOR}"
+    assert reply is not None
+    assert "new conversation" in reply.lower()
+    assert router.handle(_msg("hello")) == "Thinking..."

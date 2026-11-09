@@ -21,6 +21,7 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
+from taos.gateway.agent_chat import AgentDesk, build_agent_factory
 from taos.gateway.commands import CommandRouter
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
@@ -148,7 +149,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
         raise RunError(f"strategy setup refused: {exc}") from None
     runtime.start()
     _serve_rpc(paths, runtime, stack, write)
-    _serve_gateway(paths, config, runtime, stack, write, client=telegram_client)
+    _serve_gateway(paths, config, runtime, stack, write, client=telegram_client, model=model)
     write(_summary(report, active))
     return runner
 
@@ -161,6 +162,7 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
     write: Callable[[str], None],
     *,
     client: httpx.Client | None,
+    model: ModelClient | None = None,
 ) -> None:
     """Gateway Telegram (F4-3) bila ada operator di allowlist. Tanpa token atau jaringan:
     peringatan saja; trading tidak pernah bergantung pada gateway."""
@@ -173,13 +175,35 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
         write(f"Telegram gateway off: TELEGRAM_BOT_TOKEN missing in {paths.env}")
         return
     adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
+    stack.callback(adapter.close)
+    desk = _agent_desk(paths, config, runtime, adapter.send, model)
+    if desk is not None:
+        desk.start()
+        stack.callback(desk.stop)
     control = DaemonControl(runtime, actor="operator:telegram")
-    router = CommandRouter(control, paths, allowed_user_ids=telegram.allowed_user_ids)
+    router = CommandRouter(control, paths, allowed_user_ids=telegram.allowed_user_ids, desk=desk)
     service = GatewayService(adapter, router, poll_interval_s=telegram.poll_interval_s)
     service.start()
-    stack.callback(adapter.close)
-    stack.callback(service.stop)  # LIFO: loop berhenti sebelum klien HTTP ditutup
-    write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s))")
+    stack.callback(service.stop)  # LIFO: loop berhenti dulu, lalu desk, lalu klien HTTP
+    chat = "free chat on" if desk is not None else "free chat off (no LLM key)"
+    write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s), {chat})")
+
+
+def _agent_desk(
+    paths: ProfilePaths,
+    config: TaosConfig,
+    runtime: TradingRuntime,
+    send: Callable[[int, str], None],
+    model: ModelClient | None,
+) -> AgentDesk | None:
+    if model is None:
+        try:
+            model = LlmClient.from_config(config, load_secrets(paths.env))
+        except (SecretsError, KeyError, ValueError) as exc:
+            _log.info("gateway free chat off: %s", type(exc).__name__)
+            return None
+    factory = build_agent_factory(runtime, config, model)
+    return AgentDesk(factory, send, runtime=runtime, config=config)
 
 
 def _serve_rpc(

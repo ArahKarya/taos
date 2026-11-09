@@ -11,18 +11,16 @@ terbuka tetap dilindungi stop dan guardian, yang tidak memakai LLM.
 import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from taos.config.schema import TaosConfig
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.core.stop_gate import StopChecker
 from taos.cost_tracking import CostRecordingModel
-from taos.journal.decimal_codec import from_db
 from taos.llm.types import ModelClient
+from taos.llm_budget import budget_reason
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
-from taos.risk.snapshot import RiskLimits
 from taos.skills.library import SignalOutcome
 from taos.skills.loader import Strategy
 from taos.skills.runner import Candidate, Review
@@ -96,24 +94,7 @@ class StrategyAgents:
         return f"{result.status}: {result.text[:200]}"
 
     def _over_budget(self) -> str | None:
-        """Alasan menolak membangunkan agent, atau None bila budget hari ini masih tersisa."""
-        oms = self.trading.oms
-        spent, _unpriced = LlmCostLedger.for_oms(oms, clock=self.trading.clock).today()
-        budget = RiskLimits.from_config(self.config).llm_budget(self.config.mode, self._equity())
-        if spent < budget:
-            return None
-        reason = f"LLM budget for today is used up ({spent} of {budget} USD)"
-        _log.error("%s; agent not woken", reason)  # F4-4 meneruskan ini ke Telegram
-        return reason
-
-    def _equity(self) -> Decimal:
-        """Ekuitas terakhir dari pencatat PnL (murah, tanpa jaringan); awal: alokasi profil."""
-        oms = self.trading.oms
-        with oms.lock:
-            row = oms.journal.connection.execute(
-                "SELECT equity FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
-            ).fetchone()
-        return from_db(row[0]) if row else self.config.equity_allocation
+        return budget_reason(self.trading.oms, self.config, self.trading.clock)
 
     def _agent(
         self,
