@@ -56,6 +56,13 @@ class VenueError(Exception):
         self.transient = transient
 
 
+class VenueBackoffError(VenueError):
+    """Request ditahan di sisi TAOS selama jeda batas laju: pasti TIDAK terkirim ke venue."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=True)
+
+
 class Venue(Protocol):
     name: str
 

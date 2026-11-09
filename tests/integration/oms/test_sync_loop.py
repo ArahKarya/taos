@@ -2,11 +2,15 @@
 dan guardian menutup setiap posisi ~10 detik setelah dibuka (ditemukan di testnet)."""
 
 from collections.abc import Iterator
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from taos.domain.types import OrderIntent
 from taos.oms.sync_loop import SyncLoop, sync_interval_s
+from taos.venues.base import VenueBackoffError, VenueError
 from tests.integration.oms.stack import SYMBOL, Stack, make_stack
 
 
@@ -131,3 +135,54 @@ def test_failing_paper_hook_still_verifies_stops(stack: Stack) -> None:
     position = stack.journal.position("paper", SYMBOL)
     assert position is not None
     assert position.qty > 0
+
+
+def test_failed_fill_fetch_is_retried_until_the_position_is_protected(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # N1 (review #64): status order sudah FILLED, tetapi penarikan fill gagal sekali. Putaran
+    # berikutnya harus tetap menarik fill, bukan diam sampai rekonsiliasi 60 detik.
+    intent = OrderIntent(
+        venue="paper", symbol=SYMBOL, side="buy", type="limit", qty=Decimal("0.1"),
+        limit_price=Decimal("99.00"), attached_stop_loss=Decimal("97.00"),
+        created_at=stack.clock(),
+    )  # fmt: skip
+    assert stack.oms.submit(intent).accepted
+    stack.set_price("98.90", "98.95")
+    stack.venue.process_market()
+    real_fetch = stack.venue.fetch_fills
+    failures = [1]
+
+    def flaky(since: Any) -> Any:
+        if failures[0]:
+            failures[0] -= 1
+            raise VenueError("fills timed out", transient=True)
+        return real_fetch(since)
+
+    monkeypatch.setattr(stack.venue, "fetch_fills", flaky)
+    loop = SyncLoop(stack.oms, interval_s=3, clock=stack.clock)
+
+    for _ in range(2):
+        stack.clock.advance(3)
+        loop.tick()
+
+    position = stack.journal.position("paper", SYMBOL)
+    assert position is not None
+    assert position.stop_mode == "native"
+
+
+def test_backoff_on_place_is_a_clean_rejection(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Tidak pernah dikirim: bukan 'tidak pasti' (SUBMITTING) dan bukan error venue (breaker).
+    def blocked(order: Any) -> Any:
+        raise VenueBackoffError("binance rate limited; backing off 100s")
+
+    monkeypatch.setattr(stack.venue, "place", blocked)
+    for _ in range(6):
+        stack.clock.advance(61)
+        stack.refresh()
+        result = stack.buy("0.06")
+        assert result.status == "VENUE_REJECTED"
+    assert stack.killswitch.state().global_mode is None
+    assert stack.killswitch.state().venues == {}

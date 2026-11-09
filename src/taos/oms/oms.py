@@ -35,7 +35,7 @@ from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, RiskSnapshot
-from taos.venues.base import OrderRequest, Venue, VenueError
+from taos.venues.base import OrderRequest, Venue, VenueBackoffError, VenueError
 
 _log = logging.getLogger("taos.oms")
 _ZERO = Decimal(0)
@@ -103,6 +103,8 @@ class Oms:
         # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
         # terlalu lama dianggap tidak ada oleh stop guardian).
         self._verified_at: dict[str, datetime] = {}
+        # Penarikan fill terakhir gagal: quick_sync memaksa sync penuh sampai berhasil (#64 N1).
+        self._fills_pending = True
 
     @property
     def lock(self) -> threading.RLock:
@@ -210,6 +212,11 @@ class Oms:
 
     def _send_failed(self, order_id: str, cid: str, exc: VenueError) -> OrderStatus:
         _log.warning("placing order %s failed: %s", order_id, exc)
+        if isinstance(exc, VenueBackoffError):
+            # Ditahan sebelum terkirim: pasti tidak ada di venue, bukan error venue (#64 N2).
+            with self.journal.transaction() as conn:
+                self.journal.transition(conn, order_id, "VENUE_REJECTED", {"error": str(exc)})
+            return "VENUE_REJECTED"
         if self._venue_breaker.record_error(self.venue.name):
             self._kill_venue("breaker:venue_errors")
         if not exc.transient:
@@ -402,7 +409,10 @@ class Oms:
             except VenueError as exc:
                 # Venue tak bisa dihubungi: state lokal dibiarkan; sync berikutnya mencoba lagi.
                 _log.warning("fetching fills failed: %s", exc)
+                self._fills_pending = True
                 fills = ()
+            else:
+                self._fills_pending = False
             for fill in fills:
                 record = self.journal.order_by_client_id(fill.client_order_id)
                 if record is None:
@@ -428,9 +438,9 @@ class Oms:
             name = self.venue.name
             active = self.journal.active_orders(name)
             positions = [p for p in self.journal.positions() if p.venue == name and p.qty > 0]
-            if not active and not positions:
+            if not active and not positions and not self._fills_pending:
                 return False
-            changed = self._refresh_statuses()
+            changed = self._fills_pending or self._refresh_statuses()
             uncertain = any(r.status == "SUBMITTING" for r in active)
             if changed or uncertain or any(self._needs_stop(p) for p in positions):
                 self.sync()

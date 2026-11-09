@@ -26,7 +26,8 @@ import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -46,7 +47,7 @@ from taos.domain.types import (
     VenueOrder,
 )
 from taos.marketdata.binance_public import to_venue_symbol
-from taos.venues.base import OrderRequest, VenueCapabilities, VenueError
+from taos.venues.base import OrderRequest, VenueBackoffError, VenueCapabilities, VenueError
 
 _log = logging.getLogger("taos.venues")
 _ZERO = Decimal(0)
@@ -140,6 +141,8 @@ class BinanceVenue:
         self._scanned: dict[str, datetime] = {}  # simbol -> akhir pemindaian fill yang sukses
         self._lock = threading.Lock()
         self._backoff_until: datetime | None = None
+        self._banned = False  # 418: semua request ditahan; 429: hanya polling
+        self._local = threading.local()  # penanda per thread: request kritis (order, cancel)
 
     # --- aturan pasar dan kemampuan -------------------------------------------------------
 
@@ -236,6 +239,10 @@ class BinanceVenue:
     # --- order -----------------------------------------------------------------------------
 
     def place(self, order: OrderRequest) -> VenueAck:
+        with self._critical():
+            return self._place(order)
+
+    def _place(self, order: OrderRequest) -> VenueAck:
         params = self._order_params(order)
         if isinstance(params, VenueAck):
             return params
@@ -329,6 +336,10 @@ class BinanceVenue:
                         f"{order.symbol} allows no stop order type")  # fmt: skip
 
     def cancel(self, client_order_id: str) -> VenueAck:
+        with self._critical():
+            return self._cancel(client_order_id)
+
+    def _cancel(self, client_order_id: str) -> VenueAck:
         symbol = self._symbol_of(client_order_id)
         if symbol is None:
             return VenueAck(client_order_id, False, "VENUE_REJECTED", None, "unknown order")
@@ -564,19 +575,38 @@ class BinanceVenue:
             raise error
         raise VenueError("binance clock sync did not help", transient=True)
 
+    @contextmanager
+    def _critical(self) -> Generator[None]:
+        """Order dan cancel (juga pemeriksaan get_order di dalamnya) tetap jalan saat 429."""
+        previous = getattr(self._local, "critical", False)
+        self._local.critical = True
+        try:
+            yield
+        finally:
+            self._local.critical = previous
+
     def _check_backoff(self) -> None:
+        """Jeda batas laju (review #64): 429 menahan polling saja, 418 menahan semuanya.
+
+        Penutupan, stop, dan cancel tidak boleh tertahan oleh 429 (peringatan): kalau tertahan,
+        guardian gagal menutup dan kill switch aktif tanpa alasan.
+        """
         until = self._backoff_until
         if until is None:
             return
         left = until - self._clock()
-        if left > timedelta(0):
-            raise VenueError(
-                f"binance rate limited; backing off {int(left.total_seconds())}s", transient=True
+        if left <= timedelta(0):
+            self._backoff_until, self._banned = None, False
+            return
+        if self._banned or not getattr(self._local, "critical", False):
+            raise VenueBackoffError(
+                f"binance rate limited; backing off {int(left.total_seconds())}s"
             )
-        self._backoff_until = None
 
     def _limited(self, exc: Exception) -> VenueError:
-        wait = RATE_LIMIT_BACKOFF if isinstance(exc, ccxt.RateLimitExceeded) else IP_BAN_BACKOFF
+        banned = not isinstance(exc, ccxt.RateLimitExceeded)
+        wait = IP_BAN_BACKOFF if banned else RATE_LIMIT_BACKOFF
+        self._banned = self._banned or banned
         self._backoff_until = self._clock() + wait
         _log.error("binance rate limit hit; pausing requests for %ss", int(wait.total_seconds()))
         return _venue_error(exc)

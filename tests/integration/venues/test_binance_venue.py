@@ -6,7 +6,7 @@ from decimal import Decimal
 import ccxt
 import pytest
 
-from taos.venues.base import OrderRequest, VenueError
+from taos.venues.base import OrderRequest, VenueBackoffError, VenueError
 from taos.venues.binance import BinanceVenue
 from tests.integration.venues.fake_binance import FakeBinance
 
@@ -408,28 +408,41 @@ class _Clock:
         return self.now
 
 
-@pytest.mark.parametrize(
-    ("error", "wait_s"),
-    [
-        (ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}'), 30),
-        (ccxt.DDoSProtection("binance 418 I'm a teapot"), 120),
-    ],
-)
-def test_rate_limit_backs_off_without_calling_binance(error: Exception, wait_s: int) -> None:
+def test_rate_limit_slows_polling_but_lets_orders_and_cancels_through() -> None:
+    # 429 = peringatan: polling ditahan 30 s, tetapi penutupan/stop/cancel tetap bisa dikirim
+    # (review #64, N2). Kalau tidak, satu 429 berujung guardian gagal menutup -> kill switch.
     fake = FakeBinance()
     clock = _Clock()
     venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
-    fake.fail_next = error
-    with pytest.raises(VenueError, match=r"Too many|418|teapot|RateLimit|DDoS"):
+    fake.fail_next = ccxt.RateLimitExceeded('binance {"code":-1003,"msg":"Too many requests"}')
+    with pytest.raises(VenueError):
         venue.balances()
 
-    fake.fail_next = RuntimeError("binance must not be called during backoff")
-    with pytest.raises(VenueError, match="backing off"):
+    with pytest.raises(VenueBackoffError, match="backing off"):
         venue.balances()
-    with pytest.raises(VenueError, match="backing off"):
+    ack = venue.place(_buy())
+    assert ack.accepted
+    assert venue.cancel(ack.client_order_id).client_order_id == ack.client_order_id
+
+    clock.now += timedelta(seconds=30)
+    assert "USDT" in venue.balances()
+
+
+def test_ip_ban_blocks_everything_without_sending() -> None:
+    fake = FakeBinance()
+    clock = _Clock()
+    venue = BinanceVenue("binance", fake, (SYMBOL,), clock=clock)
+    fake.fail_next = ccxt.DDoSProtection("binance 418 I'm a teapot")
+    with pytest.raises(VenueError):
+        venue.balances()
+
+    fake.fail_next = RuntimeError("binance must not be called during an IP ban")
+    with pytest.raises(VenueBackoffError, match="backing off"):
+        venue.balances()
+    with pytest.raises(VenueBackoffError, match="backing off"):
         venue.place(_buy())
     assert fake.fail_next is not None  # tidak ada request yang terkirim
 
     fake.fail_next = None
-    clock.now += timedelta(seconds=wait_s)
-    assert "USDT" in venue.balances()
+    clock.now += timedelta(seconds=120)
+    assert venue.place(_buy()).accepted
