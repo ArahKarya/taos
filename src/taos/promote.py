@@ -1,0 +1,168 @@
+"""`taos profile promote` (PRD 9, F3-2): syarat naik mode dan konfirmasi operator.
+
+Naik mode tidak pernah otomatis. Urutannya paper -> shadow -> live_micro; `live` penuh ditolak
+sampai modal live diputuskan (T3).
+- paper -> shadow: profil BARU di samping profil paper (journal live harus bersih, dan paper terus
+  berjalan berdampingan untuk perbandingan). Perintah ini hanya menilai syarat dan memandu.
+- shadow -> live_micro: profil yang sama; `mode` di config.yaml diganti setelah syarat terpenuhi
+  dan operator mengonfirmasi.
+"""
+
+import re
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime, timedelta
+
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfilePaths, profile_paths
+from taos.eval.compare import Comparison, compare, signal_decisions
+
+PAPER_DAYS = 14
+PAPER_TRADES = 30
+SHADOW_DAYS = 7
+# Hanya nilai yang diganti; komentar di baris yang sama tetap.
+_MODE_LINE = re.compile(r"^(mode:[ \t]*)[^\s#]+", re.MULTILINE)
+
+
+@dataclass(frozen=True)
+class Criterion:
+    name: str
+    ok: bool
+    detail: str
+
+
+@dataclass(frozen=True)
+class Promotion:
+    profile: str
+    current: str
+    target: str | None
+    criteria: tuple[Criterion, ...]
+    guidance: str
+    comparison: Comparison | None = None
+    applied: bool = False
+
+    @property
+    def ready(self) -> bool:
+        return self.target is not None and all(c.ok for c in self.criteria)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def promote(
+    profile: str,
+    *,
+    paper_profile: str | None = None,
+    yes: bool = False,
+    now: Callable[[], datetime] = _utcnow,
+) -> Promotion:
+    paths = profile_paths(profile)
+    if not paths.config.exists() or not paths.trades_db.exists():
+        raise ValueError(f"profile {profile!r} not found or has no trading journal")
+    config = load_config(paths.config)
+    mode = config.mode
+    conn = sqlite3.connect(f"{paths.trades_db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        if mode == "paper":
+            return _paper(profile, conn, now())
+        if mode == "shadow":
+            result = _shadow(profile, conn, now(), paper_profile)
+        else:
+            reason = (
+                "full live needs the live capital decision (T3) first"
+                if mode == "live_micro"
+                else "already at the highest mode"
+            )
+            return Promotion(profile, mode, None, (), reason)
+    finally:
+        conn.close()
+    if yes and result.ready:
+        _rewrite_mode(paths, "live_micro")
+        return replace(result, applied=True)
+    return result
+
+
+def _paper(profile: str, conn: sqlite3.Connection, now: datetime) -> Promotion:
+    first = _first(conn, "SELECT MIN(at) FROM pnl_snapshots")
+    days = (now - first).days if first else 0
+    trades = int(
+        conn.execute("SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL").fetchone()[0]
+    )
+    criteria = (
+        Criterion("days running", days >= PAPER_DAYS, f"{days} of {PAPER_DAYS} days"),
+        Criterion("closed trades", trades >= PAPER_TRADES, f"{trades} of {PAPER_TRADES} trades"),
+    )
+    guidance = (
+        "Shadow runs as a NEW profile next to this paper profile (live journals start clean and "
+        f"paper keeps running for comparison): taos init {profile}-shadow, set mode: shadow and a "
+        "Binance venue in its config.yaml, add the keys to its .env, copy the strategy SKILL.md, "
+        f"then: taos doctor --profile {profile}-shadow --live. Also confirm the strategy passed "
+        "taos backtest and no critical bug is open."
+    )
+    return Promotion(profile, "paper", "shadow", criteria, guidance)
+
+
+def _shadow(
+    profile: str, conn: sqlite3.Connection, now: datetime, paper_profile: str | None
+) -> Promotion:
+    since = now - timedelta(days=SHADOW_DAYS)
+    started = _first(conn, "SELECT MIN(recorded_at) FROM external_baselines")
+    days = (now - started).days if started else 0
+    bad = int(conn.execute(
+        "SELECT COUNT(*) FROM reconciliations WHERE status IN ('mismatch', 'error') AND at >= ?",
+        (since.isoformat(),),
+    ).fetchone()[0])  # fmt: skip
+    criteria = [
+        Criterion("days in shadow", days >= SHADOW_DAYS, f"{days} of {SHADOW_DAYS} days"),
+        Criterion("clean reconciliation", bad == 0, f"{bad} mismatch/error in the last 7 days"),
+    ]
+    comparison = None
+    if paper_profile is None:
+        criteria.append(Criterion("compared with paper", False, "pass --paper <paper profile>"))
+    else:
+        comparison = _compare_with(conn, paper_profile, since)
+        pct = comparison.agreement_pct
+        criteria.append(Criterion(
+            "behaves like paper", comparison.matched > 0,
+            f"{comparison.agree}/{comparison.matched} shared signals agree"
+            + (f" ({pct:.1f}%)" if pct is not None else "") + "; review the differences",
+        ))  # fmt: skip
+    guidance = (
+        "Promotion switches THIS profile to live_micro: real orders, equity_allocation as capital "
+        "(default USD 300) and the micro caps. Re-run with --yes to apply."
+    )
+    return Promotion(profile, "shadow", "live_micro", tuple(criteria), guidance, comparison)
+
+
+def _compare_with(conn: sqlite3.Connection, paper_profile: str, since: datetime) -> Comparison:
+    paper_paths = profile_paths(paper_profile)
+    if not paper_paths.trades_db.exists():
+        raise ValueError(f"paper profile {paper_profile!r} has no trading journal")
+    paper = sqlite3.connect(f"{paper_paths.trades_db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        return compare(signal_decisions(conn, since=since), signal_decisions(paper, since=since))
+    finally:
+        paper.close()
+
+
+def _first(conn: sqlite3.Connection, query: str) -> datetime | None:
+    row = conn.execute(query).fetchone()
+    return datetime.fromisoformat(row[0]) if row and row[0] else None
+
+
+def _rewrite_mode(paths: ProfilePaths, mode: str) -> None:
+    """Ganti hanya baris `mode:` (komentar dan isi lain config tetap), lalu validasi ulang."""
+    original = paths.config.read_text(encoding="utf-8")
+    updated = (
+        _MODE_LINE.sub(rf"\g<1>{mode}", original, count=1)
+        if _MODE_LINE.search(original)
+        else f"mode: {mode}\n{original}"
+    )
+    paths.config.write_text(updated, encoding="utf-8")
+    try:
+        load_config(paths.config)
+    except ConfigError:
+        paths.config.write_text(original, encoding="utf-8")
+        raise
