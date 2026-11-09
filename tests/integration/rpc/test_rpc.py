@@ -393,3 +393,101 @@ def test_venue_scoped_kill(daemon: Any) -> None:
 
     assert result["mode"] == "kill"
     assert runtime.oms.killswitch.state().venues == {"paper": "kill"}
+
+
+# --- review silang #74 --------------------------------------------------------------------
+
+
+def test_kill_is_recorded_even_when_the_daemon_answers_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # H1: daemon yang menjawab error tidak boleh membuat kill hilang.
+    def busy(_params: dict[str, object]) -> object:
+        raise ValueError("daemon busy; try again")
+
+    path, server = _serve({"kill": busy, "panic": busy, "status": busy})
+    try:
+        killed = runner.invoke(app, ["kill", "-p", "demo"])
+    finally:
+        server.stop()
+
+    assert killed.exit_code == 0, killed.output
+    assert "Kill switch ON" in killed.output
+    assert "did not confirm" in killed.output
+    assert operator.status("demo").global_mode == "kill"
+    del path
+
+
+def test_kill_handler_crash_still_leaves_kill_recorded() -> None:
+    def boom(_params: dict[str, object]) -> object:
+        raise RuntimeError("db locked")
+
+    _path, server = _serve({"kill": boom})
+    try:
+        outcome = operator.kill("demo")
+    finally:
+        server.stop()
+
+    assert outcome.via_daemon is False
+    assert operator.status("demo").global_mode == "kill"
+
+
+def test_status_falls_back_when_the_daemon_errs_or_speaks_another_version() -> None:
+    def boom(_params: dict[str, object]) -> object:
+        raise RuntimeError("broken")
+
+    path, server = _serve({"status": boom})
+    try:
+        assert operator.status("demo").via_daemon is False
+    finally:
+        server.stop()
+
+    newer = {"global_mode": None, "venue_modes": {}, "brand_new_field": 1, "via_daemon": True}
+    server = RpcServer(path, {"status": lambda _p: newer})
+    server.start()
+    try:
+        state = operator.status("demo")
+    finally:
+        server.stop()
+    assert state.via_daemon is True  # field baru dari daemon versi lain diabaikan
+
+
+def test_stop_waits_for_a_running_handler() -> None:
+    # M3: runtime tidak boleh ditutup di bawah handler panic yang masih berjalan.
+    started, finished = threading.Event(), threading.Event()
+
+    def slow(_params: dict[str, object]) -> object:
+        started.set()
+        time.sleep(2)
+        finished.set()
+        return {}
+
+    path, server = _serve({"panic": slow})
+    caller = threading.Thread(target=lambda: call(path, "panic"))
+    caller.start()
+    assert started.wait(5)
+
+    server.stop()
+
+    assert finished.is_set()
+    caller.join(5)
+
+
+def test_client_refuses_a_path_that_is_not_our_socket() -> None:
+    # L2: hanya socket milik user ini (bukan berkas biasa atau symlink).
+    paths = _profile()
+    path = socket_path(paths)
+    path.write_text("not a socket", encoding="utf-8")
+    with pytest.raises(DaemonUnavailableError):
+        call(path, "status", timeout_s=1)
+    path.unlink()
+    target = paths.root / "elsewhere.sock"
+    server = RpcServer(target, {"status": lambda _p: {}})
+    server.start()
+    path.symlink_to(target)
+    try:
+        with pytest.raises(DaemonUnavailableError, match="not a socket"):
+            call(path, "status", timeout_s=1)
+    finally:
+        path.unlink()
+        server.stop()

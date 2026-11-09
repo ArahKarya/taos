@@ -254,6 +254,8 @@ def kill_command(profile: ProfileOption, venue: VenueOption = None) -> None:
     typer.echo(f"Kill switch ON ({venue or 'global'}). Stops stay active. Undo: taos resume --yes")
     if outcome.via_daemon:
         typer.echo(f"Enforced by the daemon now: {outcome.cancelled} order(s) cancelled.")
+    elif outcome.unconfirmed:
+        typer.echo(f"WARNING: {outcome.unconfirmed}.")
 
 
 @app.command("panic")
@@ -271,6 +273,8 @@ def panic_command(
             f"Panic ON. Enforced by the daemon: {outcome.cancelled} orders cancelled, "
             f"{outcome.closed} positions closed, {outcome.remaining_positions} still open."
         )
+    elif outcome.delegated_to_pid is not None and outcome.unconfirmed:
+        typer.echo(f"Panic ON (recorded). WARNING: {outcome.unconfirmed}. Check: taos status")
     elif outcome.delegated_to_pid is not None:
         typer.echo(f"Panic ON. 'taos run' (pid {outcome.delegated_to_pid}) enforces it within 1s.")
     else:

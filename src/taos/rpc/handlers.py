@@ -87,7 +87,12 @@ class DaemonControl:
     def _switch(self, mode: KillMode, venue: str | None) -> dict[str, object]:
         oms = self._runtime.oms
         with oms.lock:
-            oms.killswitch.activate(mode=mode, trigger="operator", actor=self._actor, venue=venue)
+            state = oms.killswitch.state()
+            current = state.global_mode if venue is None else state.venues.get(venue)
+            if current != mode:  # CLI sudah mencatat di DB; jangan gandakan event
+                oms.killswitch.activate(
+                    mode=mode, trigger="operator", actor=self._actor, venue=venue
+                )
             done = enforce(oms)
         return {"mode": done.mode, "cancelled": done.cancelled, "closed": done.closed}
 

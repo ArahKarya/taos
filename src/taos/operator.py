@@ -5,6 +5,7 @@ sedang berjalan, proses itu menegakkannya dalam <= 1 detik. Jika tidak, `panic` 
 dari CLI (mode darurat) agar posisi tetap bisa ditutup.
 """
 
+import dataclasses
 import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -20,7 +21,8 @@ from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import enforce, open_positions
 from taos.risk.killswitch import KillSwitchStore
-from taos.rpc.client import DaemonUnavailableError, RemoteError, call
+from taos.risk.snapshot import KillMode
+from taos.rpc.client import DaemonUnavailableError, NoDaemonError, RemoteError, call
 from taos.rpc.server import socket_path
 from taos.runtime import (
     ProfileBusyError,
@@ -41,12 +43,15 @@ class PanicOutcome:
     closed: int = 0
     remaining_positions: int = 0
     via_daemon: bool = False
+    unconfirmed: str = ""
 
 
 @dataclass(frozen=True)
 class KillOutcome:
     via_daemon: bool
     cancelled: int = 0
+    # Daemon hidup tetapi tidak mengonfirmasi: kill sudah tercatat, penegakan menunggu daemon.
+    unconfirmed: str = ""
 
 
 # Panic menutup posisi di venue (jaringan): beri waktu lebih; lewat batas -> jalur DB/delegasi.
@@ -83,27 +88,50 @@ def _store(profile: str) -> tuple[KillSwitchStore, Callable[[], None]]:
 
 
 def kill(profile: str, venue: str | None = None) -> KillOutcome:
-    """Lewat daemon bila hidup (ditegakkan seketika); tanpa daemon yang menjawab, lewat DB."""
+    """Kill SELALU dicatat di DB dulu (tidak bisa hilang); daemon yang hidup lalu diminta
+    menegakkannya seketika. Kegagalan RPC tidak pernah membatalkan kill (review #74, H1)."""
     _check_venue(profile, venue)
+    _record(profile, "kill", venue)
     try:
         result = _rpc(profile, "kill", venue)
-        return KillOutcome(via_daemon=True, cancelled=_int(result.get("cancelled")))
-    except DaemonUnavailableError:
-        pass
+    except _RpcFailedError as exc:
+        return KillOutcome(via_daemon=False, unconfirmed=_unconfirmed(exc))
+    return KillOutcome(via_daemon=True, cancelled=_int(result.get("cancelled")))
+
+
+def _record(profile: str, mode: KillMode, venue: str | None) -> None:
     store, close = _store(profile)
     try:
-        store.activate(mode="kill", trigger="operator", actor=OPERATOR_ACTOR, venue=venue)
+        store.activate(mode=mode, trigger="operator", actor=OPERATOR_ACTOR, venue=venue)
     finally:
         close()
-    return KillOutcome(via_daemon=False)
+
+
+class _RpcFailedError(Exception):
+    """Daemon tidak ada (`reached=False`), atau ada tetapi tidak menjawab / menjawab error."""
+
+    def __init__(self, message: str, *, reached: bool) -> None:
+        super().__init__(message)
+        self.reached = reached
 
 
 def _rpc(profile: str, method: str, venue: str | None, *, timeout_s: int = 5) -> dict[str, object]:
     params: dict[str, object] = {"venue": venue} if venue is not None else {}
     try:
         return call(socket_path(profile_paths(profile)), method, params, timeout_s=timeout_s)
-    except RemoteError as exc:
-        raise ValueError(f"daemon refused {method}: {exc}") from None
+    except NoDaemonError as exc:
+        raise _RpcFailedError(str(exc), reached=False) from None
+    except (DaemonUnavailableError, RemoteError) as exc:
+        raise _RpcFailedError(str(exc), reached=True) from None
+
+
+def _unconfirmed(exc: _RpcFailedError) -> str:
+    """Pesan jujur: tanpa socket (tanpa daemon, atau daemon tanpa RPC yang monitornya membaca DB)
+    tidak ada yang perlu dikonfirmasi; daemon yang terjangkau tetapi gagal menjawab menegakkan
+    status DB begitu responsif."""
+    if not exc.reached:
+        return ""
+    return f"the running daemon did not confirm ({exc}); it enforces the journal when responsive"
 
 
 def _int(value: object) -> int:
@@ -116,8 +144,8 @@ def resume(profile: str, venue: str | None = None) -> None:
     try:
         _rpc(profile, "resume", venue)
         return
-    except DaemonUnavailableError:
-        pass
+    except _RpcFailedError:
+        pass  # resume lewat DB: daemon membaca status kill switch dari DB tiap snapshot
     store, close = _store(profile)
     try:
         resume_in(store, venue, actor=OPERATOR_ACTOR)
@@ -149,27 +177,25 @@ def panic(
     client_factory: ClientFactory = build_client,
 ) -> PanicOutcome:
     _check_venue(profile, venue)
+    _record(profile, "panic", venue)  # dulu, agar panic tidak bisa hilang (review #74, H1)
     try:
         result = _rpc(profile, "panic", venue, timeout_s=PANIC_RPC_TIMEOUT_S)
+    except _RpcFailedError as exc:
+        unconfirmed = _unconfirmed(exc)
+    else:
         return PanicOutcome(
             delegated_to_pid=None, cancelled=_int(result.get("cancelled")),
             closed=_int(result.get("closed")),
             remaining_positions=_int(result.get("remaining_positions")), via_daemon=True,
         )  # fmt: skip
-    except DaemonUnavailableError:
-        pass
-    store, close = _store(profile)
-    try:
-        store.activate(mode="panic", trigger="operator", actor=OPERATOR_ACTOR, venue=venue)
-    finally:
-        close()
     paths = profile_paths(profile)
     try:
         with profile_lock(paths):
             return _panic_directly(profile, source, client_factory)
     except ProfileBusyError:
-        # `taos run` memegang lock profil dan menegakkan panic dalam <= 1 detik.
-        return PanicOutcome(delegated_to_pid=running_pid(paths))
+        # Daemon memegang profil tetapi tidak mengonfirmasi lewat RPC: monitornya menegakkan
+        # panic dari DB begitu responsif. Pesan tidak boleh menjanjikan "1 detik" (#74, M2).
+        return PanicOutcome(delegated_to_pid=running_pid(paths), unconfirmed=unconfirmed)
 
 
 def _panic_directly(
@@ -292,14 +318,19 @@ def status(profile: str) -> Status:
     """Lewat daemon bila hidup (status langsung dari proses); tanpa daemon, dari DB."""
     paths = profile_paths(profile)
     try:
-        return Status(**call(socket_path(paths), "status"))  # pyright: ignore[reportArgumentType]
-    except DaemonUnavailableError:
-        pass
+        return _status_from_daemon(call(socket_path(paths), "status"))
+    except (DaemonUnavailableError, RemoteError, TypeError, ValueError):
+        pass  # daemon error atau versi lain: status dari DB tetap tersedia (review #74, M1)
     connection = db.open_database(paths.trades_db, "trades")
     try:
         return status_from(connection, pid=running_pid(paths))
     finally:
         connection.close()
+
+
+def _status_from_daemon(result: dict[str, object]) -> Status:
+    known = {f.name for f in dataclasses.fields(Status)}
+    return Status(**{k: v for k, v in result.items() if k in known})  # pyright: ignore[reportArgumentType]
 
 
 def status_from(connection: sqlite3.Connection, *, pid: int | None) -> Status:

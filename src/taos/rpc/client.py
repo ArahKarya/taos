@@ -1,7 +1,9 @@
 """Klien RPC untuk CLI: `DaemonUnavailableError` bila tidak ada daemon yang menjawab."""
 
 import json
+import os
 import socket
+import stat
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,6 +14,10 @@ DEFAULT_TIMEOUT_S = 5
 
 class DaemonUnavailableError(RuntimeError):
     """Tidak ada daemon, koneksi ditolak, atau tidak menjawab dalam batas waktu."""
+
+
+class NoDaemonError(DaemonUnavailableError):
+    """Tidak ada socket sama sekali: tidak ada daemon ber-RPC (bukan daemon yang macet)."""
 
 
 class RemoteError(RuntimeError):
@@ -41,8 +47,7 @@ def call(
 
 
 def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
-    if not path.exists():
-        raise DaemonUnavailableError("no daemon socket")
+    _check_socket(path)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout_s)
@@ -54,3 +59,15 @@ def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
     if not line:
         raise DaemonUnavailableError("daemon closed the connection without a reply")
     return line
+
+
+def _check_socket(path: Path) -> None:
+    """Hanya socket milik user ini (bukan symlink atau berkas yang ditanam orang lain)."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        raise NoDaemonError("no daemon socket") from None
+    if not stat.S_ISSOCK(info.st_mode):
+        raise DaemonUnavailableError(f"{path.name} is not a socket")
+    if info.st_uid != os.geteuid():
+        raise DaemonUnavailableError(f"{path.name} is owned by another user")

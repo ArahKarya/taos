@@ -22,6 +22,8 @@ SOCKET_FILE = "rpc.sock"
 MAX_SOCKET_PATH = 100
 CONNECTION_TIMEOUT_S = 5
 MAX_CONNECTIONS = 8
+# Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup.
+DRAIN_TIMEOUT_S = 30
 
 Handler = Callable[[dict[str, object]], object]
 
@@ -42,6 +44,8 @@ class RpcServer:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._workers: set[threading.Thread] = set()
+        self._workers_lock = threading.Lock()
 
     def start(self) -> None:
         if len(str(self._path).encode()) > MAX_SOCKET_PATH:
@@ -49,12 +53,15 @@ class RpcServer:
         with contextlib.suppress(FileNotFoundError):
             self._path.unlink()
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        old = os.umask(0o177)  # socket langsung 600: tidak ada jendela izin longgar
         try:
             sock.bind(str(self._path))
-        finally:
-            os.umask(old)
-        sock.listen(MAX_CONNECTIONS)
+            # chmod, bukan umask (umask berlaku untuk seluruh proses dan thread lain). Sebelum
+            # chmod, user lain tetap tidak bisa connect: folder profil 700 dan socket tanpa w.
+            os.chmod(self._path, 0o600)
+            sock.listen(MAX_CONNECTIONS)
+        except OSError:
+            sock.close()
+            raise
         sock.settimeout(0.5)  # agar loop accept memeriksa permintaan berhenti
         self._sock = sock
         self._stop.clear()
@@ -71,6 +78,12 @@ class RpcServer:
             self._sock = None
         with contextlib.suppress(FileNotFoundError):
             self._path.unlink()
+        with self._workers_lock:
+            workers = list(self._workers)
+        for worker in workers:  # handler yang sedang berjalan (mis. panic) diselesaikan dulu
+            worker.join(DRAIN_TIMEOUT_S)
+            if worker.is_alive():
+                _log.error("rpc handler still running after %ss at shutdown", DRAIN_TIMEOUT_S)
 
     def _accept_loop(self) -> None:
         assert self._sock is not None  # noqa: S101
@@ -87,7 +100,10 @@ class RpcServer:
                 self._reply(conn, {"ok": False, "error": "daemon busy; try again"})
                 conn.close()
                 continue
-            threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            worker = threading.Thread(target=self._serve, args=(conn,), daemon=True)
+            with self._workers_lock:
+                self._workers.add(worker)
+            worker.start()
 
     def _serve(self, conn: socket.socket) -> None:
         try:
@@ -99,6 +115,8 @@ class RpcServer:
         finally:
             conn.close()
             self._slots.release()
+            with self._workers_lock:
+                self._workers.discard(threading.current_thread())
 
     def _dispatch(self, line: bytes) -> dict[str, object]:
         try:
