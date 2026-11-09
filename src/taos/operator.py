@@ -5,17 +5,28 @@ sedang berjalan, proses itu menegakkannya dalam <= 1 detik. Jika tidak, `panic` 
 dari CLI (mode darurat) agar posisi tetap bisa ditutup.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal
 
 from taos.config.loader import load_config
 from taos.config.profile import profile_paths
+from taos.domain.types import Balance
 from taos.journal import db
+from taos.live_runtime import LIVE_MODES, ClientFactory, build_live_runtime
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
+from taos.oms.oms import Oms
 from taos.oms.panic import enforce, open_positions
 from taos.risk.killswitch import KillSwitchStore
-from taos.runtime import ProfileBusyError, build_paper_runtime, profile_lock, running_pid
+from taos.runtime import (
+    ProfileBusyError,
+    RuntimeConfigError,
+    build_paper_runtime,
+    profile_lock,
+    running_pid,
+)
+from taos.venues.binance_setup import build_client
 
 OPERATOR_ACTOR = "operator:cli"
 
@@ -78,8 +89,16 @@ def resume(profile: str, venue: str | None = None) -> None:
         close()
 
 
+class PanicNotExecutedError(RuntimeError):
+    """Panic aktif di DB tetapi tidak bisa dieksekusi langsung (venue tak terjangkau, dsb.)."""
+
+
 def panic(
-    profile: str, venue: str | None = None, *, source: MarketDataSource | None = None
+    profile: str,
+    venue: str | None = None,
+    *,
+    source: MarketDataSource | None = None,
+    client_factory: ClientFactory = build_client,
 ) -> PanicOutcome:
     _check_venue(profile, venue)
     store, close = _store(profile)
@@ -90,17 +109,37 @@ def panic(
     paths = profile_paths(profile)
     try:
         with profile_lock(paths):
-            return _panic_directly(profile, source)
+            return _panic_directly(profile, source, client_factory)
     except ProfileBusyError:
         # `taos run` memegang lock profil dan menegakkan panic dalam <= 1 detik.
         return PanicOutcome(delegated_to_pid=running_pid(paths))
 
 
-def _panic_directly(profile: str, source: MarketDataSource | None) -> PanicOutcome:
-    """Mode darurat: tidak ada proses yang menegakkan, jalankan sendiri sekarang."""
-    runtime = build_paper_runtime(
-        profile, source=source, with_cache=False, reconcile_on_start=False
-    )
+def _panic_directly(
+    profile: str, source: MarketDataSource | None, client_factory: ClientFactory
+) -> PanicOutcome:
+    """Mode darurat: tidak ada proses yang menegakkan, jalankan sendiri sekarang.
+
+    Runtime mengikuti mode profil: profil live ditutup di venue live, bukan di paper venue
+    (review silang #62). Bila venue tak bisa dirakit, operator diberi tahu dengan jelas bahwa
+    panic aktif tetapi BELUM dieksekusi.
+    """
+    config = load_config(profile_paths(profile).config)
+    try:
+        if config.mode in LIVE_MODES:
+            runtime, _note = build_live_runtime(
+                profile, config=config, client_factory=client_factory, source=source,
+                with_cache=False, reconcile_on_start=False,
+            )  # fmt: skip
+        else:
+            runtime = build_paper_runtime(
+                profile, source=source, with_cache=False, reconcile_on_start=False, config=config
+            )
+    except RuntimeConfigError as exc:
+        raise PanicNotExecutedError(
+            f"panic is ON but NOT executed ({exc}); open positions are protected only by their"
+            " native stops. Fix the problem and run taos panic again."
+        ) from None
     try:
         runtime.feed.poll_once()  # gagal pun tidak masalah: origin operator melewati R4/R7/R13
         result = enforce(runtime.oms)
@@ -108,6 +147,88 @@ def _panic_directly(profile: str, source: MarketDataSource | None) -> PanicOutco
         return PanicOutcome(None, result.cancelled, result.closed, remaining)
     finally:
         runtime.close()
+
+
+@dataclass(frozen=True)
+class BaselineProposal:
+    venue: str
+    current: dict[str, Decimal]
+    proposed: dict[str, Decimal]
+    relevant: frozenset[str]
+    applied: bool
+
+
+def baseline(
+    profile: str, *, accept: bool = False, client_factory: ClientFactory = build_client
+) -> BaselineProposal:
+    """Baseline saldo milik operator (B22). Usulan baru = saldo sekarang dikurangi bagian TAOS:
+    posisi + dust untuk aset base, kas TAOS (alokasi + realized - biaya posisi) untuk mata uang
+    dasar. Hanya diterapkan dengan `accept` dan saat `taos run` tidak berjalan."""
+    paths = profile_paths(profile)
+    config = load_config(paths.config)
+    if config.mode not in LIVE_MODES:
+        raise ValueError("baseline applies to shadow/live_micro profiles only")
+    try:
+        with profile_lock(paths):
+            runtime, _note = build_live_runtime(
+                profile, config=config, client_factory=client_factory, with_cache=False,
+                reconcile_on_start=False,
+            )  # fmt: skip
+            try:
+                return _baseline(runtime.oms, config.base_currency, config.equity_allocation,
+                                 accept=accept)  # fmt: skip
+            finally:
+                runtime.close()
+    except ProfileBusyError:
+        raise ValueError(
+            "stop 'taos run' for this profile first, then accept the baseline"
+        ) from None
+
+
+def _baseline(oms: Oms, quote: str, allocation: Decimal, *, accept: bool) -> BaselineProposal:
+    name = oms.venue.name
+    with oms.lock:
+        current = oms.journal.external_balances(name) or {}
+        balances = oms.venue.balances()
+        positions = [p for p in oms.journal.positions() if p.venue == name and p.qty > 0]
+        owned: dict[str, Decimal] = {}
+        for symbol in oms.builder.symbols():
+            base = oms.venue.market_rules(symbol).base
+            position = next((p for p in positions if p.symbol == symbol), None)
+            owned[base] = (position.qty if position else Decimal(0)) + oms.journal.dust_qty(
+                name, symbol
+            )
+        cost = sum((p.qty * p.avg_entry for p in positions), Decimal(0))
+        owned[quote] = max(allocation + oms.journal.realized_total(name) - cost, Decimal(0))
+        missing = [
+            f"{asset} (TAOS expects {qty.normalize():f}, only "
+            f"{_taos_part(balances, current, asset).normalize():f} is outside the baseline)"
+            for asset, qty in owned.items()
+            if asset != quote and _taos_part(balances, current, asset) < qty
+        ]
+        if missing and accept:
+            # Koin TAOS hilang di luar TAOS: menerima baseline akan membuat penutupan menjual koin
+            # operator (review #62). Posisi journal harus diselesaikan dulu.
+            raise ValueError(
+                "refusing: the account holds less than TAOS's recorded positions for "
+                + ", ".join(missing)
+                + ". Resolve those positions first (they were changed outside TAOS)."
+            )
+        proposed = {
+            asset: max(b.total - owned.get(asset, Decimal(0)), Decimal(0))
+            for asset, b in balances.items()
+        }
+        if accept:
+            oms.journal.set_external_balances(name, proposed, note="accepted by operator")
+    return BaselineProposal(name, current, proposed, frozenset(owned), accept)
+
+
+def _taos_part(
+    balances: Mapping[str, Balance], baseline: Mapping[str, Decimal], asset: str
+) -> Decimal:
+    """Bagian saldo di luar baseline operator saat ini (yang mungkin milik TAOS)."""
+    total = balances[asset].total if asset in balances else Decimal(0)
+    return total - baseline.get(asset, Decimal(0))
 
 
 def status(profile: str) -> Status:

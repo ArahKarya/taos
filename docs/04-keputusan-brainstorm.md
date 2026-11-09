@@ -27,6 +27,8 @@ dari log ini.
 | B19 | 2026-11-08 | Lokasi shadow/live (F3) | **Raspberry Pi 5 di rumah**, bukan VPS | `api.binance.com` diblokir DNS di Indonesia: jalur jaringan diatur operator di level Pi; TAOS hanya menyediakan base URL yang bisa diatur dan cek konektivitas, tanpa mengakali blokir di kode. Kepatuhan regulasi tanggung jawab operator. Stop native Binance tetap aktif saat Pi mati |
 | B20 | 2026-11-08 | Uji F3 | **Binance Spot Testnet dulu** (kunci dibuat operator) | Uji stop ≤ 10 detik dan S6 di testnet sebelum shadow di akun asli |
 | B21 | 2026-11-08 | Dead-man notification | **Ditunda ke F4** (Telegram) | Selama F3 pemantauan manual; mitigasi stop native wajib dan systemd `Restart=on-failure` |
+| B22 | 2026-11-09 | Saldo akun di luar TAOS (F3) | **Dicatat sebagai baseline milik operator** saat start pertama di journal yang belum pernah men-trade | Tidak pernah dijual atau dihitung sebagai posisi. Deposit/penarikan berikutnya = mismatch (R5 memblokir order pembuka) sampai operator menerimanya lewat perintah |
+| B23 | 2026-11-09 | Ekuitas untuk batas risiko live (F3) | **Alokasi profil + PnL TAOS**, dibatasi nilai akun sebenarnya | `equity_allocation` (mis. USD 300 di live_micro) + realized + unrealized posisi TAOS. Saldo operator tidak ikut menentukan ukuran order, rugi harian, atau drawdown |
 
 ## Topik terbuka (didiskusikan terpisah)
 

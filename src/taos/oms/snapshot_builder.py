@@ -4,7 +4,7 @@ Hanya kode yang mengisi snapshot; tidak ada nilai yang berasal dari LLM.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -61,6 +61,15 @@ class SnapshotBuilder:
         return self._market.quote(symbol)
 
     @property
+    def venue_kind(self) -> VenueKind:
+        return self._kind
+
+    @property
+    def allocation(self) -> tuple[str, Decimal]:
+        """(mata uang dasar, modal yang dialokasikan ke TAOS di profil ini)."""
+        return self._config.base_currency, self._config.equity_allocation
+
+    @property
     def max_price_age_s(self) -> int:
         return self._config.risk.max_price_age_s
 
@@ -68,15 +77,37 @@ class SnapshotBuilder:
         return self._config.risk.allowlist.get(self._venue.name, ())
 
     def valuation(self) -> Valuation:
-        """Ekuitas = saldo quote + aset base dinilai di mid (atau harga masuk tanpa quote)."""
+        """Paper: seluruh saldo dinilai di mid. Live (B23): alokasi profil + PnL TAOS, dibatasi
+        nilai akun sebenarnya, sehingga saldo milik operator tidak ikut menentukan ukuran order."""
         quote_asset = self._config.base_currency
         positions = {p.symbol: p for p in self._journal.positions()}
-        equity = _ZERO
+        account = _ZERO
         for asset, balance in self._venue.balances().items():
-            equity += self._value(asset, balance, quote_asset, positions)
+            account += self._value(asset, balance, quote_asset, positions)
         realized = sum((p.realized_pnl for p in positions.values()), _ZERO)
         complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty > 0)
-        return Valuation(equity=equity, realized=realized, complete=complete)
+        if self._kind != "ccxt":
+            return Valuation(equity=account, realized=realized, complete=complete)
+        # Batas atas: nilai saldo milik TAOS saja (total dikurangi baseline operator, B22).
+        external = self._journal.external_balances(self._venue.name) or {}
+        owned = _ZERO
+        for asset, balance in self._venue.balances().items():
+            taos_total = max(balance.total - external.get(asset, _ZERO), _ZERO)
+            owned += self._value(asset, Balance(asset, taos_total), quote_asset, positions)
+        allocated = (
+            self._config.equity_allocation
+            + self._journal.realized_total(self._venue.name)
+            + self._unrealized(positions.values())
+        )
+        return Valuation(equity=min(allocated, owned), realized=realized, complete=complete)
+
+    def _unrealized(self, positions: Iterable[Position]) -> Decimal:
+        total = _ZERO
+        for position in positions:
+            quote = self._market.quote(position.symbol)
+            if position.qty > 0 and quote is not None:
+                total += (quote.mid - position.avg_entry) * position.qty
+        return total
 
     def _fresh(self, symbol: str) -> bool:
         quote = self._market.quote(symbol)

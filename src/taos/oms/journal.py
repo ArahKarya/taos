@@ -488,6 +488,52 @@ class OmsJournal:
                 (uuid.uuid4().hex, profile, to_db(equity), to_db(realized), self._now()),
             )
 
+    def external_balances(self, venue: str) -> dict[str, Decimal] | None:
+        """Baseline saldo milik operator (B22); None bila belum pernah dicatat untuk venue ini."""
+        rows = self.connection.execute(
+            "SELECT asset, qty FROM external_balances WHERE venue = ?", (venue,)
+        ).fetchall()
+        marker = self.connection.execute(
+            "SELECT 1 FROM external_baselines WHERE venue = ?", (venue,)
+        ).fetchone()
+        if not rows and marker is None:
+            return None
+        return {str(asset): from_db(qty) for asset, qty in rows}
+
+    def set_external_balances(
+        self, venue: str, balances: dict[str, Decimal], *, note: str = ""
+    ) -> None:
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM external_balances WHERE venue = ?", (venue,))
+            for asset, qty in sorted(balances.items()):
+                if qty > 0:
+                    conn.execute(
+                        "INSERT INTO external_balances (venue, asset, qty, recorded_at)"
+                        " VALUES (?, ?, ?, ?)",
+                        (venue, asset, to_db(qty), self._now()),
+                    )
+            conn.execute(
+                "INSERT INTO external_baselines (venue, recorded_at, note) VALUES (?, ?, ?)"
+                " ON CONFLICT (venue) DO UPDATE SET recorded_at = excluded.recorded_at,"
+                " note = excluded.note",
+                (venue, self._now(), note),
+            )
+
+    def has_trading_history(self, venue: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM orders o JOIN order_intents i ON i.id = o.intent_id"
+            " WHERE i.venue = ? LIMIT 1",
+            (venue,),
+        ).fetchone()
+        return row is not None
+
+    def realized_total(self, venue: str) -> Decimal:
+        """PnL terealisasi seluruh posisi venue ini, termasuk yang sudah flat."""
+        rows = self.connection.execute(
+            "SELECT realized_pnl FROM positions WHERE venue = ?", (venue,)
+        ).fetchall()
+        return sum((from_db(r[0]) for r in rows), _ZERO)
+
     def latest_pnl_at(self) -> datetime | None:
         row = self.connection.execute("SELECT MAX(at) FROM pnl_snapshots").fetchone()
         return datetime.fromisoformat(row[0]) if row and row[0] else None

@@ -24,6 +24,7 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.eval import journal as ej
 from taos.eval.metrics import EquityPoint, Metrics, buy_and_hold_pct, compute_metrics
+from taos.live_runtime import live_venue_name
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataError
 from taos.runtime import PAPER_FEE_BPS, RuntimeConfigError, paper_venue_name
@@ -231,7 +232,8 @@ def _script_baseline(
 def _hold_baseline(
     report: Report, paths: ProfilePaths, config: TaosConfig, market: BacktestSource
 ) -> Report:
-    symbols = config.risk.allowlist.get(paper_venue_name(config), ())
+    venue = paper_venue_name(config) if config.mode == "paper" else live_venue_name(config)
+    symbols = config.risk.allowlist.get(venue, ())
     cache, note = open_cache(paths)
     prices: list[tuple[Decimal, Decimal]] = []
     try:

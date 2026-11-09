@@ -19,19 +19,22 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
+from taos.live_runtime import ClientFactory, build_live_runtime
 from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, shutdown_logging
-from taos.runtime import PaperRuntime, RuntimeConfigError, build_paper_runtime, profile_lock
+from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
+from taos.venues.binance_setup import build_client
 
 _log = logging.getLogger("taos.run")
 TICK_INTERVAL_S = 1.0
 _QUIET = frozenset({"no_signal", "ignored", "no_data"})
+RUN_MODES = frozenset({"paper", "shadow", "live_micro"})
 
 
 class RunError(Exception):
@@ -52,6 +55,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     model: ModelClient | None = None,
     stop: threading.Event | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    client_factory: ClientFactory = build_client,
 ) -> int:
     stop = stop or threading.Event()
     try:
@@ -62,7 +66,10 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     configure_logging(paths.logs)
     try:
         with ExitStack() as stack:
-            runner = _assemble(paths, config, stack, write=write, source=market_source, model=model)
+            runner = _assemble(
+                paths, config, stack, write=write, source=market_source, model=model,
+                client_factory=client_factory,
+            )  # fmt: skip
             stack.enter_context(_stop_on_signals(stop))
             write(f"TAOS run · profile {paths.name} · mode {config.mode} · Ctrl-C to stop")
             _loop(runner, stop, options.tick_interval_s, clock, write)
@@ -86,8 +93,11 @@ def _load(profile: str) -> tuple[ProfilePaths, TaosConfig]:
         config = load_config(paths.config)
     except ConfigError as exc:
         raise RunError(f"{exc}\nRun: taos doctor --profile {profile}") from None
-    if config.mode != "paper":
-        raise RunError("taos run supports paper mode only until live venues ship (F3)")
+    if config.mode not in RUN_MODES:
+        raise RunError(
+            f"taos run supports {', '.join(sorted(RUN_MODES))}; full live needs the live capital"
+            " decision (T3)"
+        )
     return paths, config
 
 
@@ -99,6 +109,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     write: Callable[[str], None],
     source: MarketDataSource | None,
     model: ModelClient | None,
+    client_factory: ClientFactory,
 ) -> StrategyRunner:
     report = load_strategies(paths.skills)
     for path, error in report.errors:
@@ -106,7 +117,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     active = report.active()
     try:
         stack.enter_context(profile_lock(paths))
-        runtime = build_paper_runtime(paths.name, source=source, config=config)
+        runtime = _runtime(paths, config, source=source, client_factory=client_factory, write=write)
     except RuntimeConfigError as exc:
         raise RunError(str(exc)) from None
     except Exception as exc:  # startup lain: pesan jelas, bukan traceback (review #36, L6)
@@ -131,7 +142,27 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     return runner
 
 
-def _trading_context(runtime: PaperRuntime, config: TaosConfig) -> TradingContext:
+def _runtime(
+    paths: ProfilePaths,
+    config: TaosConfig,
+    *,
+    source: MarketDataSource | None,
+    client_factory: ClientFactory,
+    write: Callable[[str], None],
+) -> TradingRuntime:
+    if config.mode == "paper":
+        return build_paper_runtime(paths.name, source=source, config=config)
+    runtime, note = build_live_runtime(
+        paths.name, config=config, client_factory=client_factory, source=source
+    )
+    label = (
+        "SHADOW (orders are never sent)" if config.mode == "shadow" else "LIVE MICRO (real orders)"
+    )
+    write(f"{label} · {runtime.venue.name} · {note}")
+    return runtime
+
+
+def _trading_context(runtime: TradingRuntime, config: TaosConfig) -> TradingContext:
     venue = runtime.venue.name
     return TradingContext(
         oms=runtime.oms,

@@ -305,8 +305,7 @@ class Oms:
                 return None
             self.cancel_reducing(venue, symbol)
             rules = self.venue.market_rules(symbol)
-            free = self.venue.balances().get(rules.base)
-            qty = closable_qty(position, free.free if free else _ZERO, rules)
+            qty = closable_qty(position, self._taos_free(rules.base), rules)
             if qty <= 0:
                 return None
             intent = OrderIntent(
@@ -338,9 +337,8 @@ class Oms:
                 return None
             self.cancel_reducing(venue, symbol)
             rules = self.venue.market_rules(symbol)
-            free = self.venue.balances().get(rules.base)
             amount = floor_to_step(
-                min(qty, closable_qty(position, free.free if free else _ZERO, rules)),
+                min(qty, closable_qty(position, self._taos_free(rules.base), rules)),
                 rules.lot_size,
             )
             if amount <= 0:
@@ -470,6 +468,22 @@ class Oms:
             )
         return True
 
+    def _taos_free(self, asset: str) -> Decimal:
+        """Saldo bebas yang boleh dijual TAOS: saldo venue dikurangi baseline milik operator (B22).
+
+        Penutupan, pengurangan, dan stop proteksi tidak pernah menjual koin operator, walau posisi
+        di journal lebih besar dari koin TAOS yang benar-benar ada (review silang #62).
+        """
+        balance = self.venue.balances().get(asset)
+        if balance is None:
+            return _ZERO
+        # min(bebas, total - baseline): koin operator yang terkunci di order operator sendiri
+        # tidak membuat porsi TAOS tampak lebih kecil, dan sebaliknya.
+        return max(min(balance.free, balance.total - self._external(asset)), _ZERO)
+
+    def _external(self, asset: str) -> Decimal:
+        return (self.journal.external_balances(self.venue.name) or {}).get(asset, _ZERO)
+
     def _with_dust(
         self, conn: sqlite3.Connection, record: OrderRecord, current: Position | None, fill: Fill
     ) -> Position | None:
@@ -504,11 +518,12 @@ class Oms:
         return replace(base, qty=merged, avg_entry=cost / merged)
 
     def _base_total(self, asset: str) -> Decimal:
+        """Saldo base milik TAOS (tanpa baseline operator) untuk penggabungan dust."""
         try:
             balance = self.venue.balances().get(asset)
         except VenueError:
             return _ZERO  # saldo tak terbaca: jangan menggabungkan apa pun (fail-closed)
-        return balance.total if balance else _ZERO
+        return max((balance.total if balance else _ZERO) - self._external(asset), _ZERO)
 
     def _refresh_statuses(self) -> None:
         for record in self.journal.active_orders(self.venue.name):
@@ -591,8 +606,7 @@ class Oms:
     def _place_native_stop(self, position: Position) -> bool:
         assert position.stop_price is not None  # noqa: S101
         rules = self.venue.market_rules(position.symbol)
-        free = self.venue.balances().get(rules.base)
-        qty = closable_qty(position, free.free if free else _ZERO, rules)
+        qty = closable_qty(position, self._taos_free(rules.base), rules)
         if qty <= 0:
             return False
         intent = OrderIntent(
