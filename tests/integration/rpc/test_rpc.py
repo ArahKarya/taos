@@ -103,7 +103,16 @@ def test_status_round_trip(daemon: Any) -> None:
 
 def test_only_read_and_emergency_methods_exist() -> None:
     # Aturan #2: tidak ada metode yang mengubah batas risiko, allowlist, config, atau kunci.
-    assert set(METHODS) == {"status", "positions", "pnl", "kill", "panic", "resume", "reconcile"}
+    assert set(METHODS) == {
+        "status",
+        "positions",
+        "pnl",
+        "why",
+        "kill",
+        "panic",
+        "resume",
+        "reconcile",
+    }
 
 
 def test_unknown_method_and_bad_input_are_errors_not_crashes(daemon: Any) -> None:

@@ -8,14 +8,18 @@ import dataclasses
 import os
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
+from taos.journal.decimal_codec import from_db
+from taos.oms.journal import WIB
 from taos.oms.panic import enforce, open_positions
 from taos.oms.reconcile import reconcile
 from taos.operator import OPERATOR_ACTOR, position_rows, resume_in, status_from
 from taos.risk.snapshot import KillMode
 from taos.runtime import TradingRuntime
 
-METHODS = ("status", "positions", "pnl", "kill", "panic", "resume", "reconcile")
+METHODS = ("status", "positions", "pnl", "why", "kill", "panic", "resume", "reconcile")
+_PERIODS = {"today": None, "7d": timedelta(days=7), "30d": timedelta(days=30), "all": None}
 Handler = Callable[[dict[str, object]], object]
 
 
@@ -51,18 +55,48 @@ class DaemonControl:
         with self._runtime.oms.lock:
             return {"positions": position_rows(self._runtime.oms.journal)}
 
-    def pnl(self, _params: dict[str, object]) -> dict[str, object]:
+    def pnl(self, params: dict[str, object]) -> dict[str, object]:
+        period = params.get("period", "today")
+        if period not in _PERIODS:
+            raise ValueError(f"period must be one of {', '.join(_PERIODS)}")
         oms = self._runtime.oms
+        conn = oms.journal.connection
         with oms.lock:
-            row = oms.journal.connection.execute(
+            row = conn.execute(
                 "SELECT equity, at FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
             ).fetchone()
+            first = conn.execute(
+                "SELECT equity FROM pnl_snapshots WHERE at >= ? ORDER BY at, rowid LIMIT 1",
+                (_period_start(str(period)),),
+            ).fetchone()
             realized = oms.journal.realized_total(oms.venue.name)
+        change = from_db(row[0]) - from_db(first[0]) if row and first else None
         return {
             "realized_total": realized,
             "equity": str(row[0]) if row else None,
             "equity_at": str(row[1]) if row else None,
+            "period": period,
+            "change": change,
         }
+
+    def why(self, params: dict[str, object]) -> dict[str, object]:
+        """Alasan sebuah order (FR-GW-03 `/why`): intent, keputusan risk, status. Id boleh
+        awalan (min. 6 karakter) atau client_order_id lengkap."""
+        key = params.get("order")
+        if not isinstance(key, str) or len(key) < 6:
+            raise ValueError("order id must be at least 6 characters")
+        oms = self._runtime.oms
+        # % dan _ diperlakukan harfiah (bukan wildcard): tanpa enumerasi/pemindaian (#77).
+        prefix = key.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        with oms.lock:
+            rows = oms.journal.connection.execute(_WHY_SQL, (prefix, key)).fetchall()
+        if not rows:
+            raise ValueError(f"no order matches {key!r}")
+        if len(rows) > 1:
+            raise ValueError(f"several orders match {key!r}; give more characters")
+        names = ("order", "role", "status", "side", "symbol", "qty", "origin", "rationale",
+                 "decision", "failed_check", "created_at")  # fmt: skip
+        return dict(zip(names, (str(v) if v is not None else "-" for v in rows[0]), strict=True))
 
     # --- kendali darurat -------------------------------------------------------------------
 
@@ -95,6 +129,27 @@ class DaemonControl:
                 )
             done = enforce(oms)
         return {"mode": done.mode, "cancelled": done.cancelled, "closed": done.closed}
+
+
+_WHY_SQL = (
+    "SELECT o.id, o.role, o.status, i.side, i.symbol, i.qty, i.origin, i.rationale,"
+    " d.decision, d.failed_check, o.created_at"
+    " FROM orders o JOIN order_intents i ON i.id = o.intent_id"
+    " LEFT JOIN risk_decisions d ON d.intent_id = i.id"
+    " WHERE o.id LIKE ? ESCAPE '\\' OR o.client_order_id = ?"
+    " GROUP BY o.id LIMIT 2"
+)
+
+
+def _period_start(period: str) -> str:
+    now = datetime.now(UTC)
+    if period == "all":
+        return ""
+    delta = _PERIODS[period]
+    if delta is None:  # hari ini menurut WIB, sama dengan batas rugi harian (R15)
+        local = now + WIB
+        return (local.replace(hour=0, minute=0, second=0, microsecond=0) - WIB).isoformat()
+    return (now - delta).isoformat()
 
 
 def daemon_handlers(runtime: TradingRuntime) -> dict[str, Handler]:
