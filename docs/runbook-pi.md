@@ -176,3 +176,18 @@ lama saat pasar bergejolak.
 | `profile ... is in use` | Profil sedang dijalankan proses lain (layanan, atau `taos run` manual). |
 | Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
 | Rekonsiliasi `mismatch` | Bagian 6. |
+
+## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
+
+| Uji | Hasil |
+|---|---|
+| `taos doctor --profile <p> --live` dari Pi | lulus; jam meleset 49 ms, stop native tersedia |
+| Layanan start (doctor → run) | `active`; strategi script berjalan tanpa kunci LLM |
+| Posisi $6 dengan stop native, layanan berjalan 60 s | posisi tetap terbuka, rekonsiliasi `ok` |
+| `kill -9` proses (meniru crash) | systemd menyalakan lagi (NRestarts=1), rekonsiliasi `ok`, stop utuh |
+| `systemctl restart` (SIGTERM) | berhenti rapi ("Open positions keep their protective stops"), hidup lagi, `ok` |
+| `taos panic --yes` lewat SSH saat layanan berjalan | diteruskan ke proses layanan; posisi ditutup, order terbuka 0 |
+| `systemd-analyze verify` unit | lulus |
+
+Belum diuji: reboot Pi sungguhan (urutan jaringan/jam saat boot) dan `systemctl enable`. Lakukan saat
+Pi bebas dari pekerjaan lain: `sudo systemctl enable taos-run@<p>`, `sudo reboot`, lalu bagian 8.
