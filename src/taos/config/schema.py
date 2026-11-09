@@ -193,6 +193,14 @@ class TelegramConfig(BaseModel):
     notify_level: NotifyLevel = Field(
         default="trades", description="all, trades, errors, atau none"
     )
+    base_url: str = Field(
+        default="https://api.telegram.org",
+        pattern=r"^https?://\S+$",
+        description="alamat Bot API (relay milik operator bila api.telegram.org diblokir, B27)",
+    )
+    poll_interval_s: int = Field(
+        default=3, strict=True, ge=1, le=60, description="jeda antar short-poll (detik)"
+    )
 
 
 class GatewayConfig(BaseModel):

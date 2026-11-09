@@ -14,17 +14,22 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from types import FrameType
 
+import httpx
+
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
+from taos.gateway.commands import CommandRouter
+from taos.gateway.service import GatewayService
+from taos.gateway.telegram import TelegramAdapter
 from taos.live_runtime import ClientFactory, build_live_runtime
 from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, shutdown_logging
-from taos.rpc.handlers import daemon_handlers
+from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
@@ -58,6 +63,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     stop: threading.Event | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     client_factory: ClientFactory = build_client,
+    telegram_client: httpx.Client | None = None,
 ) -> int:
     stop = stop or threading.Event()
     try:
@@ -70,7 +76,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
         with ExitStack() as stack:
             runner = _assemble(
                 paths, config, stack, write=write, source=market_source, model=model,
-                client_factory=client_factory,
+                client_factory=client_factory, telegram_client=telegram_client,
             )  # fmt: skip
             stack.enter_context(_stop_on_signals(stop))
             write(f"TAOS run · profile {paths.name} · mode {config.mode} · Ctrl-C to stop")
@@ -112,6 +118,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     source: MarketDataSource | None,
     model: ModelClient | None,
     client_factory: ClientFactory,
+    telegram_client: httpx.Client | None = None,
 ) -> StrategyRunner:
     report = load_strategies(paths.skills)
     for path, error in report.errors:
@@ -141,8 +148,38 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
         raise RunError(f"strategy setup refused: {exc}") from None
     runtime.start()
     _serve_rpc(paths, runtime, stack, write)
+    _serve_gateway(paths, config, runtime, stack, write, client=telegram_client)
     write(_summary(report, active))
     return runner
+
+
+def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
+    paths: ProfilePaths,
+    config: TaosConfig,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    write: Callable[[str], None],
+    *,
+    client: httpx.Client | None,
+) -> None:
+    """Gateway Telegram (F4-3) bila ada operator di allowlist. Tanpa token atau jaringan:
+    peringatan saja; trading tidak pernah bergantung pada gateway."""
+    telegram = config.gateway.telegram
+    if not telegram.allowed_user_ids:
+        return
+    try:
+        token = load_secrets(paths.env).get("TELEGRAM_BOT_TOKEN")
+    except (SecretsError, KeyError):
+        write(f"Telegram gateway off: TELEGRAM_BOT_TOKEN missing in {paths.env}")
+        return
+    adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
+    control = DaemonControl(runtime, actor="operator:telegram")
+    router = CommandRouter(control, paths, allowed_user_ids=telegram.allowed_user_ids)
+    service = GatewayService(adapter, router, poll_interval_s=telegram.poll_interval_s)
+    service.start()
+    stack.callback(adapter.close)
+    stack.callback(service.stop)  # LIFO: loop berhenti sebelum klien HTTP ditutup
+    write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s))")
 
 
 def _serve_rpc(
