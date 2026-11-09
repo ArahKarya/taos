@@ -43,6 +43,8 @@ class OpenAIChatTransport(HttpJsonTransport):
         payload: JsonObject = {
             "model": request.model,
             "max_tokens": request.max_tokens,
+            # Eksplisit: sebagian server kompatibel (9router, B25) mengirim SSE bila tidak disebut.
+            "stream": False,
             "messages": [
                 {"role": "system", "content": request.system},
                 *(_convert_message(m) for m in request.messages),
