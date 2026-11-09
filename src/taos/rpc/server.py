@@ -10,6 +10,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 
@@ -22,8 +23,9 @@ SOCKET_FILE = "rpc.sock"
 MAX_SOCKET_PATH = 100
 CONNECTION_TIMEOUT_S = 5
 MAX_CONNECTIONS = 8
-# Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup.
-DRAIN_TIMEOUT_S = 30
+# Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup. Satu
+# tenggat total, di bawah TimeoutStopSec systemd (60 s) agar shutdown tidak di-SIGKILL.
+DRAIN_TIMEOUT_S = 20
 
 Handler = Callable[[dict[str, object]], object]
 
@@ -80,8 +82,9 @@ class RpcServer:
             self._path.unlink()
         with self._workers_lock:
             workers = list(self._workers)
+        deadline = time.monotonic() + DRAIN_TIMEOUT_S
         for worker in workers:  # handler yang sedang berjalan (mis. panic) diselesaikan dulu
-            worker.join(DRAIN_TIMEOUT_S)
+            worker.join(max(0.0, deadline - time.monotonic()))
             if worker.is_alive():
                 _log.error("rpc handler still running after %ss at shutdown", DRAIN_TIMEOUT_S)
 

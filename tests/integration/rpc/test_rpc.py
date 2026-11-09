@@ -491,3 +491,16 @@ def test_client_refuses_a_path_that_is_not_our_socket() -> None:
     finally:
         path.unlink()
         server.stop()
+
+
+def test_stale_socket_after_a_crash_counts_as_no_daemon() -> None:
+    paths = _profile()
+    path = socket_path(paths)
+    dead = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    dead.bind(str(path))
+    dead.close()  # berkas socket tertinggal, tidak ada yang mendengarkan
+
+    outcome = operator.kill("demo")
+
+    assert outcome.unconfirmed == ""
+    assert operator.status("demo").global_mode == "kill"

@@ -54,6 +54,9 @@ def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
             sock.connect(str(path))
             sock.sendall(request)
             line = sock.makefile("rb").readline(MAX_LINE + 1)
+    except ConnectionRefusedError:
+        # Socket basi dari daemon yang mati (SIGKILL): tidak ada yang mendengarkan.
+        raise NoDaemonError("stale daemon socket; no daemon is listening") from None
     except (OSError, TimeoutError) as exc:
         raise DaemonUnavailableError(f"daemon did not answer: {type(exc).__name__}") from None
     if not line:
