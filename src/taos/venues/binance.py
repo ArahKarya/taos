@@ -47,7 +47,13 @@ from taos.domain.types import (
     VenueOrder,
 )
 from taos.marketdata.binance_public import to_venue_symbol
-from taos.venues.base import OrderRequest, VenueBackoffError, VenueCapabilities, VenueError
+from taos.venues.base import (
+    OrderRequest,
+    PartialFillsError,
+    VenueBackoffError,
+    VenueCapabilities,
+    VenueError,
+)
 
 _log = logging.getLogger("taos.venues")
 _ZERO = Decimal(0)
@@ -411,9 +417,12 @@ class BinanceVenue:
                 continue
             with self._lock:
                 self._scanned[symbol] = now
+        ordered = tuple(sorted(fills, key=lambda f: (f.at, f.venue_fill_id)))
         if errors and len(errors) == len(self._symbols):
             raise errors[0]
-        return tuple(sorted(fills, key=lambda f: (f.at, f.venue_fill_id)))
+        if errors:
+            raise PartialFillsError(f"{len(errors)} symbol(s) failed: {errors[0]}", fills=ordered)
+        return ordered
 
     def _scan_start(self, symbol: str, since: datetime, now: datetime) -> datetime:
         with self._lock:

@@ -10,7 +10,7 @@ import pytest
 
 from taos.domain.types import OrderIntent
 from taos.oms.sync_loop import SyncLoop, sync_interval_s
-from taos.venues.base import VenueBackoffError, VenueError
+from taos.venues.base import PartialFillsError, VenueBackoffError, VenueError
 from tests.integration.oms.stack import SYMBOL, Stack, make_stack
 
 
@@ -186,3 +186,34 @@ def test_backoff_on_place_is_a_clean_rejection(
         assert result.status == "VENUE_REJECTED"
     assert stack.killswitch.state().global_mode is None
     assert stack.killswitch.state().venues == {}
+
+
+def test_partial_fill_fetch_keeps_retrying(stack: Stack, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review #64: sebagian simbol gagal = fill mungkin tertinggal; sync penuh tetap diulang.
+    intent = OrderIntent(
+        venue="paper", symbol=SYMBOL, side="buy", type="limit", qty=Decimal("0.1"),
+        limit_price=Decimal("99.00"), attached_stop_loss=Decimal("97.00"),
+        created_at=stack.clock(),
+    )  # fmt: skip
+    assert stack.oms.submit(intent).accepted
+    stack.set_price("98.90", "98.95")
+    stack.venue.process_market()
+    real_fetch = stack.venue.fetch_fills
+    failures = [1]
+
+    def partial(since: Any) -> Any:
+        if failures[0]:
+            failures[0] -= 1
+            raise PartialFillsError("ETH/USDT fills timed out", fills=())
+        return real_fetch(since)
+
+    monkeypatch.setattr(stack.venue, "fetch_fills", partial)
+    loop = SyncLoop(stack.oms, interval_s=3, clock=stack.clock)
+
+    for _ in range(2):
+        stack.clock.advance(3)
+        loop.tick()
+
+    position = stack.journal.position("paper", SYMBOL)
+    assert position is not None
+    assert position.stop_mode == "native"

@@ -6,7 +6,7 @@ from decimal import Decimal
 import ccxt
 import pytest
 
-from taos.venues.base import OrderRequest, VenueBackoffError, VenueError
+from taos.venues.base import OrderRequest, PartialFillsError, VenueBackoffError, VenueError
 from taos.venues.binance import BinanceVenue
 from tests.integration.venues.fake_binance import FakeBinance
 
@@ -446,3 +446,23 @@ def test_ip_ban_blocks_everything_without_sending() -> None:
     fake.fail_next = None
     clock.now += timedelta(seconds=120)
     assert venue.place(_buy()).accepted
+
+
+def test_partial_fill_failure_returns_what_was_read_and_says_so() -> None:
+    # Review #64: satu simbol gagal tidak boleh terlihat seperti 'semua fill sudah ditarik'.
+    fake = FakeBinance()
+    venue = BinanceVenue("binance", fake, (SYMBOL, "ETH/USDT"))
+    venue.place(_buy())
+    original = fake.private_get_mytrades
+
+    def eth_fails(params):  # type: ignore[no-untyped-def]
+        if params["symbol"] == "ETHUSDT":
+            raise ccxt.RequestTimeout("binance GET /api/v3/myTrades timed out")
+        return original(params)
+
+    fake.private_get_mytrades = eth_fails  # type: ignore[method-assign]
+    with pytest.raises(PartialFillsError) as caught:
+        venue.fetch_fills(datetime(1970, 1, 1, tzinfo=UTC))
+
+    assert caught.value.transient
+    assert [f.symbol for f in caught.value.fills] == [SYMBOL]

@@ -35,7 +35,13 @@ from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, RiskSnapshot
-from taos.venues.base import OrderRequest, Venue, VenueBackoffError, VenueError
+from taos.venues.base import (
+    OrderRequest,
+    PartialFillsError,
+    Venue,
+    VenueBackoffError,
+    VenueError,
+)
 
 _log = logging.getLogger("taos.oms")
 _ZERO = Decimal(0)
@@ -406,6 +412,11 @@ class Oms:
             entries: set[str] = set()
             try:
                 fills = self.venue.fetch_fills(since)
+            except PartialFillsError as exc:
+                # Yang terbaca diterapkan; sisanya dicoba lagi di putaran berikut (review #64).
+                _log.warning("fetching fills partly failed: %s", exc)
+                self._fills_pending = True
+                fills = exc.fills
             except VenueError as exc:
                 # Venue tak bisa dihubungi: state lokal dibiarkan; sync berikutnya mencoba lagi.
                 _log.warning("fetching fills failed: %s", exc)
