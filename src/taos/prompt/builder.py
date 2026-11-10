@@ -40,6 +40,7 @@ class PromptInputs:
     toolsets: tuple[str, ...]
     started_on: date
     strategies: str = "none"
+    language: str | None = None
 
 
 def inputs_from_config(
@@ -59,6 +60,7 @@ def inputs_from_config(
         toolsets=toolsets,
         started_on=started_on,
         strategies=strategies,
+        language=config.agent.language,
     )
 
 
@@ -131,6 +133,9 @@ def _session(inputs: PromptInputs) -> str:
         f"- Active strategies: {inputs.strategies}",
         "- Memory snapshot: empty",
     ]
+    if inputs.language is not None:
+        # Pesan pendek ("Halo") membuat model menebak bahasa; operator bisa memakunya (#79).
+        lines.append(f"- Always reply in {inputs.language}, whatever language tools return.")
     return "\n".join(lines)
 
 
