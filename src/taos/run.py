@@ -12,6 +12,7 @@ from collections.abc import Callable, Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from types import FrameType
 
 import httpx
@@ -38,6 +39,7 @@ from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.scheduler.daemon import serve_scheduler
 from taos.scheduler.ledger import RunLedger
+from taos.skills.activation import reviewed
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
@@ -129,7 +131,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     report = load_strategies(paths.skills)
     for path, error in report.errors:
         write(f"Skipped strategy {path.parent.name}: {error}")
-    active = _runnable(report.active(), config, write)
+    active = _runnable(report.active(), config, write, paths.state_db)
     try:
         stack.enter_context(profile_lock(paths))
         runtime = _runtime(paths, config, source=source, client_factory=client_factory, write=write)
@@ -165,19 +167,26 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
 
 
 def _runnable(
-    active: tuple[Strategy, ...], config: TaosConfig, write: Callable[[str], None]
+    active: tuple[Strategy, ...],
+    config: TaosConfig,
+    write: Callable[[str], None],
+    state_db: Path | None = None,
 ) -> tuple[Strategy, ...]:
-    """FR-SKL-03: strategi buatan agent hanya berjalan di paper sampai operator mengambil alih
-    (`created_by: operator` setelah ditinjau). Fail-closed: dilewati, bukan dijalankan."""
-    if config.mode == "paper":
-        return active
-    blocked = [s.spec.name for s in active if s.spec.created_by == "agent"]
-    for name in blocked:
-        write(
-            f"Skipped strategy {name}: created by the agent, runs on paper only "
-            "(review it and set created_by: operator to run it here)"
-        )
-    return tuple(s for s in active if s.spec.created_by != "agent")
+    """FR-SKL-03: strategi buatan agent hanya di paper, dan hanya versi yang ditinjau operator
+    lewat `taos skill activate` (hash file cocok). Fail-closed: dilewati, bukan dijalankan."""
+    runnable: list[Strategy] = []
+    for strategy in active:
+        name = strategy.spec.name
+        if strategy.spec.created_by != "agent":
+            runnable.append(strategy)
+        elif config.mode != "paper":
+            write(f"Skipped strategy {name}: created by the agent, runs on paper only")
+        elif state_db is None or not reviewed(state_db, strategy):
+            write(f"Skipped strategy {name}: not reviewed in this exact version;"
+                  f" run `taos skill activate {name}`")  # fmt: skip
+        else:
+            runnable.append(strategy)
+    return tuple(runnable)
 
 
 def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses

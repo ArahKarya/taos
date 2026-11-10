@@ -5,6 +5,9 @@ Agent hanya boleh menambal draft miliknya sendiri; skill operator dan draft yang
 operator tidak bisa ditimpa (buat versi baru dengan nama lain). Hanya operator yang mengaktifkan.
 """
 
+import hashlib
+import os
+import re
 from pathlib import Path
 
 import yaml
@@ -12,6 +15,7 @@ import yaml
 from taos.skills.loader import SKILL_FILE, StrategyError, parse_strategy
 
 MAX_SKILL_BYTES = 20_000
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _FENCE = "---"
 
 
@@ -29,6 +33,9 @@ def write_draft(skills_dir: Path, name: str, content: str) -> Path:
         raise DraftError(f"invalid SKILL.md: {exc}") from None
     if path.exists():
         _check_overwrite(path)
+    elif path.parent.exists():
+        # Folder disiapkan operator (scripts/, references/) tanpa SKILL.md: bukan milik agent.
+        raise DraftError(f"folder {name} already exists without SKILL.md; use another name")
     frontmatter = strategy.spec.model_dump(mode="json", exclude_defaults=False)
     frontmatter.update(status="draft", created_by="agent")
     text = "\n".join(
@@ -37,8 +44,15 @@ def write_draft(skills_dir: Path, name: str, content: str) -> Path:
     )  # fmt: skip
     parse_strategy(text, path)  # hasil tulis ulang harus tetap valid
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    # Atomik: loader/operator tidak pernah membaca file setengah jadi (review #97, L4).
+    tmp = path.with_name(f".{SKILL_FILE}.{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
     return path
+
+
+def file_sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def view_skill(skills_dir: Path, name: str) -> dict[str, object]:
@@ -73,6 +87,8 @@ def list_skills(skills_dir: Path) -> list[dict[str, object]]:
 
 
 def _skill_path(skills_dir: Path, name: str) -> Path:
+    if not _NAME.fullmatch(name):
+        raise DraftError(f"invalid skill name {name!r}")
     root = skills_dir.resolve()
     path = (root / name / SKILL_FILE).resolve()
     if path.parent.parent != root or not name or name.startswith("."):
