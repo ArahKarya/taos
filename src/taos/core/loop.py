@@ -33,6 +33,8 @@ _log = logging.getLogger("taos.core")
 class Compactor(Protocol):
     def maybe_compact(self, store: SessionStore, session_id: str) -> bool: ...
 
+    def trim(self, history: tuple[Message, ...]) -> tuple[Message, ...]: ...
+
 
 @dataclass(frozen=True)
 class AgentSettings:
@@ -128,4 +130,5 @@ class Agent:
             checkers=self._checkers,
             interrupt=self.interrupt,
             budget=IterationBudget(self._settings.max_iterations),
+            trim=self._compressor.trim if self._compressor is not None else None,
         )
