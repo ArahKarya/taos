@@ -68,6 +68,13 @@ class LlmConfig(BaseModel):
     fallback: FallbackConfig | None = Field(
         default=None, description="provider cadangan jika provider utama terus gagal"
     )
+    context_window: int = Field(
+        default=200_000,
+        ge=8_000,
+        le=2_000_000,
+        strict=True,
+        description="jendela konteks model (token); kompresi dipicu di 50% (FR-CORE-08)",
+    )
     pricing: dict[str, ModelPrice] = Field(
         default_factory=dict[str, ModelPrice],
         description="harga per model; isi sendiri dari halaman harga provider",

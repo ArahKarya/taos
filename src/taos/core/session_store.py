@@ -208,12 +208,31 @@ class SessionStore:
         return str(row[0])
 
     def load_messages(self, session_id: str) -> tuple[Message, ...]:
+        return tuple(message for _seq, message in self.load_message_rows(session_id))
+
+    def load_message_rows(self, session_id: str) -> list[tuple[int, Message]]:
+        """Pesan aktif (belum dikompres) dengan seq-nya; ringkasan kompresi paling depan."""
         rows = self.connection.execute(
-            "SELECT role, content, tool_calls_json, tool_call_id, is_error FROM messages"
-            " WHERE session_id = ? ORDER BY seq, created_at, rowid",
+            "SELECT seq, role, content, tool_calls_json, tool_call_id, is_error FROM messages"
+            " WHERE session_id = ? AND compacted = 0"
+            " ORDER BY is_summary DESC, seq, created_at, rowid",
             (session_id,),
         ).fetchall()
-        return tuple(_row_to_message(row) for row in rows)
+        return [(int(row[0] or 0), _row_to_message(row[1:])) for row in rows]
+
+    def compact(self, session_id: str, before_seq: int, summary: str) -> None:
+        """FR-CORE-08: pesan aktif dengan seq < `before_seq` (termasuk ringkasan lama) diganti
+        satu pesan ringkasan. Pesan lama tetap tersimpan untuk audit."""
+        with self._tx() as conn:
+            conn.execute(
+                "UPDATE messages SET compacted = 1 WHERE session_id = ? AND compacted = 0"
+                " AND (seq < ? OR is_summary = 1)",
+                (session_id, before_seq),
+            )
+            message_id = self._insert_message(
+                conn, session_id, Message(role="user", content=summary)
+            )
+            conn.execute("UPDATE messages SET is_summary = 1 WHERE id = ?", (message_id,))
 
     # --- usage -----------------------------------------------------------------------------
 
