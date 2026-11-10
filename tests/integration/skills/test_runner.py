@@ -505,3 +505,28 @@ def test_reactivated_strategy_does_not_catch_up(stack: Stack, tmp_path: Path) ->
     runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
 
     assert runner.tick(datetime(2026, 11, 2, 4, 12, tzinfo=UTC)) == []
+
+
+def test_watch_strategy_only_exits(stack: Stack) -> None:
+    """B28: kurator menaruh strategi di watch -> tidak membuka posisi baru, tetap boleh keluar."""
+    market = ScriptedMarket(stack)
+    active = example(status="active")
+    _run(_runner(stack, active, market), active)  # posisi dibuka saat masih active
+    watched = example(status="watch")
+
+    market.closes = list(CROSS_DOWN)
+    [exit_step] = _run(_runner(stack, watched, market), watched)
+
+    assert exit_step.status == "submitted", exit_step  # type: ignore[attr-defined]
+
+
+def test_watch_strategy_ignores_a_fresh_entry_signal(tmp_path: Path) -> None:
+    stack = make_stack(tmp_path)
+    try:
+        watched = example(status="watch")
+        [step] = _run(_runner(stack, watched, ScriptedMarket(stack)), watched)  # CROSS_UP
+
+        assert (step.status, step.detail) == ("ignored", "watch: exits only")  # type: ignore[attr-defined]
+        assert stack.journal.position("paper", SYMBOL) is None
+    finally:
+        stack.conn.close()

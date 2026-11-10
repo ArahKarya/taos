@@ -273,6 +273,9 @@ class SchedulerConfig(BaseModel):
         default="0 8 * * 1", description="cron evaluasi mingguan (FR-EVAL-05); null = mati"
     )
     monitors: tuple[MonitorConfig, ...] = Field(default=(), description="job mode monitor")
+    curator: str | None = Field(
+        default="30 8 * * 1", description="cron kurator strategi (FR-SKL-04); null = mati"
+    )
 
     @model_validator(mode="after")
     def _valid(self) -> Self:
@@ -280,8 +283,9 @@ class SchedulerConfig(BaseModel):
 
         try:
             Schedule.parse("1m", timezone=self.timezone)
-            if self.weekly_report is not None:
-                Schedule.parse(self.weekly_report, timezone=self.timezone)
+            for cron in (self.weekly_report, self.curator):
+                if cron is not None:
+                    Schedule.parse(cron, timezone=self.timezone)
         except ScheduleError as exc:
             raise ValueError(str(exc)) from None
         names = [m.name for m in self.monitors]

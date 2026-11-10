@@ -100,6 +100,32 @@ def weekly_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
     return Job(WEEKLY_REPORT, schedule, run)
 
 
+CURATOR = "strategy-curator"
+StatusChange = Callable[[str, str], None]
+
+
+def curator_job(
+    paths: ProfilePaths, config: TaosConfig, on_change: StatusChange | None = None
+) -> Job | None:
+    """Kurator mingguan (FR-SKL-04, B28). Berjalan walau tanpa Telegram: status strategi tetap
+    dijaga; laporan dikirim bila ada operator di level `trades`."""
+    cron = config.scheduler.curator
+    if cron is None:
+        return None
+    schedule = Schedule.parse(cron, timezone=config.scheduler.timezone)
+    recipients = _recipients(config)
+
+    def run(slot: datetime) -> str:
+        from taos.skills.curator import Curator  # noqa: PLC0415 - hindari siklus skills↔scheduler
+
+        result = Curator(paths, config).run(slot, on_change)
+        if recipients:
+            _queue(paths, recipients, result.report)
+        return f"{len(result.changes)} status change(s)"
+
+    return Job(CURATOR, schedule, run)
+
+
 # --- mode monitor (FR-SCH-03) -------------------------------------------------------------
 
 

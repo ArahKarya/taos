@@ -201,6 +201,19 @@ taos skill activate <nama> --profile <p>   # menampilkan isi persis + uji jadwal
 Strategi buatan agent hanya berjalan di profil `paper`, dan hanya versi yang persis Anda aktifkan
 (hash file dicatat; tambalan sesudahnya tidak ikut berjalan sampai diaktifkan ulang).
 
+### Kurator strategi (F5)
+
+Tiap Senin 08:30 WIB (`scheduler.curator`), kurator menilai strategi `active`/`watch` yang punya
+>= 30 hari riwayat dan >= 20 trade selesai (50 trade terakhir; expectancy setelah biaya LLM, drawdown
+kurva PnL <= 10% modal):
+
+- `active → watch` bila buruk (watch = hanya menutup posisi, tidak membuka baru);
+- `watch → archived` bila masih buruk minggu berikutnya; `watch → active` bila bagus dua kali;
+- `pinned: true` di frontmatter = tidak pernah diubah; `draft` dan `archived` tidak disentuh.
+
+Perubahan berlaku langsung di `taos run`, folder skill di-backup ke `skills/.backup/`, dan laporan
+dikirim ke Telegram.
+
 ## 7. Upgrade
 
 ```bash

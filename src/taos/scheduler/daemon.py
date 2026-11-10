@@ -15,7 +15,13 @@ from taos.gateway.agent_chat import AGENT_BUSY
 from taos.gateway.notices import Notice, wanted
 from taos.gateway.outbox import queue_texts
 from taos.runtime import TradingRuntime
-from taos.scheduler.jobs import MonitorJob, daily_report_job, weekly_report_job
+from taos.scheduler.jobs import (
+    MonitorJob,
+    StatusChange,
+    curator_job,
+    daily_report_job,
+    weekly_report_job,
+)
 from taos.scheduler.service import Job, Scheduler
 
 _log = logging.getLogger("taos.scheduler")
@@ -33,9 +39,13 @@ def serve_scheduler(  # noqa: PLR0913 - titik perakitan proses
     *,
     write: Callable[[str], None],
     desk: Waker | None,
+    on_status_change: StatusChange | None = None,
 ) -> Scheduler | None:
     try:
         jobs = build_jobs(paths, config, runtime, desk=desk, write=write)
+        curator = curator_job(paths, config, on_status_change)
+        if curator is not None:
+            jobs.append(curator)
         if not jobs:
             return None
         scheduler = Scheduler(paths.state_db, jobs)

@@ -131,7 +131,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     report = load_strategies(paths.skills)
     for path, error in report.errors:
         write(f"Skipped strategy {path.parent.name}: {error}")
-    active = _runnable(report.active(), config, write, paths.state_db)
+    active = _runnable(report.runnable(), config, write, paths.state_db)
     try:
         stack.enter_context(profile_lock(paths))
         runtime = _runtime(paths, config, source=source, client_factory=client_factory, write=write)
@@ -161,7 +161,10 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     runtime.start()
     _serve_rpc(paths, runtime, stack, write)
     desk = _serve_gateway(paths, config, runtime, stack, write, client=telegram_client, model=model)
-    serve_scheduler(paths, config, runtime, stack, write=write, desk=desk)
+    serve_scheduler(
+        paths, config, runtime, stack, write=write, desk=desk,
+        on_status_change=runner.update_status,
+    )  # fmt: skip
     write(_summary(report, active))
     return runner
 
