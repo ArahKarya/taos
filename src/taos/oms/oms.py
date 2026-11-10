@@ -736,10 +736,13 @@ class Oms:
                 _log.warning("pnl snapshot skipped: an open position has no fresh quote")
                 return False
             self.journal.record_pnl(self.profile, valuation.equity, valuation.realized)
-            enforce_loss_limits(
-                self.journal, self.killswitch, self._engine.limits.config, self._clock(),
-                valuation.equity, actor=SYSTEM_ACTOR,
-            )  # fmt: skip
+            try:  # snapshot sudah tercatat; kegagalan di sini tidak boleh membuatnya "gagal"
+                enforce_loss_limits(
+                    self.journal, self.killswitch, self._engine.limits.config, self._clock(),
+                    valuation.equity, actor=SYSTEM_ACTOR,
+                )  # fmt: skip
+            except Exception:
+                _log.exception("loss-limit check failed")
             return True
 
     def _ensure_day_snapshot(self) -> None:

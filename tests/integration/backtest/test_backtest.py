@@ -248,7 +248,7 @@ def test_kill_switch_trip_is_reported_and_blocks_later_entries(tmp_path: Path) -
     )
 
     assert len(result.trades) == 1
-    assert any(r.reason.startswith(("R1:", "R15")) for r in result.rejections)
+    assert any(r.reason.startswith("R1:") for r in result.rejections)  # kill aktif sebelum order
     assert any("kill switch" in note for note in result.notes)
 
 
