@@ -49,12 +49,19 @@ def _accept(store: MemoryStore, proposal_id: int, check: str | None) -> str:
 
 
 def _show(store: MemoryStore) -> str:
-    lines = ["Operator profile:"]
-    lines += [f"- {e}" for e in store.entries(OPERATOR_PROFILE)] or ["(empty)"]
-    lines.append("Agent notes:")
-    lines += [f"- {e}" for e in store.entries(AGENT_NOTES)] or ["(empty)"]
+    """Usulan yang menunggu di depan: pemotongan panjang tidak boleh menyembunyikannya."""
+    lines: list[str] = []
     pending = store.pending()
     if pending:
         lines.append("Pending profile proposals (/memory accept <id> or /memory reject <id>):")
         lines += [f"#{p.id} {p.entry}" for p in pending]
-    return "\n".join(lines)[:SHOW_MAX]
+    lines.append("Operator profile:")
+    lines += [f"- {e}" for e in store.entries(OPERATOR_PROFILE)] or ["(empty)"]
+    lines.append("Agent notes:")
+    lines += [f"- {e}" for e in store.entries(AGENT_NOTES)] or ["(empty)"]
+    text = "\n".join(lines)
+    return (
+        text
+        if len(text) <= SHOW_MAX
+        else text[: SHOW_MAX - 20].rsplit("\n", 1)[0] + "\n…(truncated)"
+    )

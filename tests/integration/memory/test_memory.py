@@ -219,9 +219,11 @@ def test_seed_phrases_are_refused_but_prose_is_not(store: MemoryStore) -> None:
     seed = "abandon ability able about above absent absorb abstract absurd abuse access accident"
     with pytest.raises(MemoryError, match="secret"):
         store.add(AGENT_NOTES, seed)
+    with pytest.raises(MemoryError, match="secret"):
+        store.add(AGENT_NOTES, f"Seed: {seed}.")
 
-    store.add(AGENT_NOTES, "funding spikes precede sol dumps during asian session hours when"
-              " liquidity thins quickly")  # fmt: skip
+    store.add(AGENT_NOTES, "btc breakout above resistance held after retest while funding stayed"
+              " flat across major venues")  # fmt: skip
 
 
 def test_replace_cannot_launder_the_external_mark(store: MemoryStore) -> None:

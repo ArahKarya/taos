@@ -1,8 +1,7 @@
 """Toolset `memory` (F5-1, B29): agent mengelola catatan agent dan mengusulkan profil operator.
 
 Tidak ada tool yang menulis profil operator langsung; usulan menunggu `/memory accept <id>`.
-Di sesi yang juga memegang toolset `research`, setiap tulisan ditandai eksternal karena teks dari
-sumber luar bisa ikut tersalin (NFR-10).
+Toolset ini privat: tidak pernah ada di sesi yang memegang `research` (review #96).
 """
 
 from collections.abc import Callable
@@ -16,9 +15,7 @@ TOOLSET = "memory"
 _TEXT = {"type": "string", "minLength": 1, "maxLength": 270}
 
 
-def register_memory_tools(
-    registry: ToolRegistry, state_db: Path, *, force_external: bool = False
-) -> None:
+def register_memory_tools(registry: ToolRegistry, state_db: Path) -> None:
     def with_store[T](action: Callable[[MemoryStore], T]) -> T:
         store = MemoryStore.open(state_db)  # koneksi per panggilan: tool berjalan di thread lain
         try:
@@ -34,12 +31,11 @@ def register_memory_tools(
         })  # fmt: skip
 
     def add(text: str, external: bool = False) -> dict[str, object]:
-        mark = external or force_external
-        return {"saved": with_store(lambda s: s.add(AGENT_NOTES, text, external=mark))}
+        return {"saved": with_store(lambda s: s.add(AGENT_NOTES, text, external=external))}
 
     def replace(old: str, new: str, external: bool = False) -> dict[str, object]:
-        mark = external or force_external
-        return {"saved": with_store(lambda s: s.replace(AGENT_NOTES, old, new, external=mark))}
+        saved = with_store(lambda s: s.replace(AGENT_NOTES, old, new, external=external))
+        return {"saved": saved}
 
     def remove(old: str) -> dict[str, object]:
         return {"removed": with_store(lambda s: s.remove(AGENT_NOTES, old))}

@@ -142,8 +142,13 @@ class MemoryStore:
             pending = [p.entry for p in self.pending()]
             if entry in pending:
                 raise MemoryError("the same proposal is already waiting for the operator")
+            if entry in self.entries(OPERATOR_PROFILE):
+                raise MemoryError("the operator profile already contains this entry")
             if len(pending) >= MAX_PENDING:
-                raise MemoryError(f"{MAX_PENDING} proposals are already waiting for the operator")
+                raise MemoryError(
+                    f"{MAX_PENDING} proposals are already waiting; ask the operator to review"
+                    " them with /memory (and /memory reject <id>)"
+                )
             cursor = self._conn.execute(
                 "INSERT INTO memory_proposals (kind, entry, status, created_at)"
                 " VALUES ('operator_profile', ?, 'pending', ?)",
@@ -241,10 +246,14 @@ def clean_entry(text: str, *, external: bool) -> str:
 
 
 def looks_like_seed_phrase(text: str) -> bool:
-    """Seluruh entri = 12/15/18/21/24 kata huruf kecil (3-8 huruf): bentuk frasa pemulihan
-    wallet. Kalimat biasa hampir selalu punya kata pendek, angka, atau tanda baca."""
-    words = text.split()
-    return len(words) in SEED_LENGTHS and all(_SEED_WORD.fullmatch(w) for w in words)
+    """Entri (atau bagian setelah label `xxx:`) = 12/15/18/21/24 kata huruf kecil 3-8 huruf:
+    bentuk frasa pemulihan wallet. Jendela geser ditolak: kalimat pasar biasa sering lolos
+    kriteria kata itu. Deteksi penuh butuh daftar kata BIP39 (sisa risiko, review #96)."""
+    for candidate in (text, text.rsplit(":", 1)[-1]):
+        words = candidate.strip(" .,;").lower().split()
+        if len(words) in SEED_LENGTHS and all(_SEED_WORD.fullmatch(w) for w in words):
+            return True
+    return False
 
 
 def _agent_writable(kind: Kind) -> None:

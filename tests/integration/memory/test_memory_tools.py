@@ -65,9 +65,8 @@ def test_agent_saves_a_lesson(paths: ProfilePaths) -> None:
     assert _notes(paths) == ["SOL pumps fade within 2h"]
 
 
-def test_forced_external_marks_every_write(paths: ProfilePaths) -> None:
-    agent = _agent(paths, _call("memory_add", text="ETF flows positive"), _say("ok"),
-                   force_external=True)  # fmt: skip
+def test_agent_marks_outside_text_as_external(paths: ProfilePaths) -> None:
+    agent = _agent(paths, _call("memory_add", text="ETF flows positive", external=True), _say("ok"))
 
     agent.run_turn("save that")
 
@@ -149,3 +148,17 @@ def test_cli_memory_shows_and_decides(paths: ProfilePaths) -> None:
     assert shown.exit_code == 0
     assert "#1 risk-averse" in shown.output
     assert "accepted" in decided.output
+
+
+def test_show_lists_pending_first_even_when_memory_is_full(paths: ProfilePaths) -> None:
+    store = MemoryStore.open(paths.state_db)
+    for i in range(7):
+        store.add(AGENT_NOTES, f"lesson {i} " + "price action matters " * 13)
+    store.propose_profile("prefers spot only")
+    store.close()
+
+    shown = memory_command(paths.state_db, [])
+
+    assert shown.startswith("Pending profile proposals")
+    assert "#1 prefers spot only" in shown
+    assert len(shown) <= 3500
