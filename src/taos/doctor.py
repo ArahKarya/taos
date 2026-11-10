@@ -213,24 +213,32 @@ def _check_pricing(paths: ProfilePaths, config: TaosConfig | None) -> CheckResul
 
 def _check_databases(paths: ProfilePaths) -> CheckResult:
     problems: list[str] = []
+    pending: list[str] = []
     targets: tuple[tuple[Path, db.DatabaseKind], ...] = (
         (paths.trades_db, "trades"),
         (paths.state_db, "state"),
     )
     for path, kind in targets:
-        problem = _database_problem(path, kind)
-        if problem:
+        problem, behind = _database_problem(path, kind)
+        if problem and behind:
+            pending.append(f"{path.name}: {problem}")
+        elif problem:
             problems.append(f"{path.name}: {problem}")
     if problems:
         return CheckResult(
             "databases", "fail", "; ".join(problems), f"taos init {paths.name} --force"
         )
+    if pending:
+        # Migrasi tertunda setelah upgrade: `taos run` menerapkannya saat start (#82).
+        detail = "; ".join(pending) + " (migrated automatically when taos run starts)"
+        return CheckResult("databases", "warn", detail)
     return CheckResult("databases", "ok", "trades.db and state.db are up to date")
 
 
-def _database_problem(path: Path, kind: db.DatabaseKind) -> str | None:
+def _database_problem(path: Path, kind: db.DatabaseKind) -> tuple[str | None, bool]:
+    """(masalah, hanya_tertinggal): tertinggal = versi > 0 tapi di bawah kode, aman dimigrasi."""
     if not path.exists():
-        return "missing"
+        return "missing", False
     try:
         # mode=ro: doctor tidak boleh membuat atau mengubah DB.
         conn = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
@@ -239,10 +247,12 @@ def _database_problem(path: Path, kind: db.DatabaseKind) -> str | None:
         finally:
             conn.close()
     except sqlite3.Error as exc:
-        return f"unreadable ({exc})"
-    if not status.is_current:
-        return f"schema version {status.current}, expected {status.latest}"
-    return None
+        return f"unreadable ({exc})", False
+    if status.is_current:
+        return None, False
+    detail = f"schema version {status.current}, expected {status.latest}"
+    # Versi 0 dengan file ada = tanpa catatan migrasi (rusak); lebih baru = ditolak runtime.
+    return detail, 0 < status.current < status.latest
 
 
 def _check_logs(paths: ProfilePaths) -> CheckResult:
