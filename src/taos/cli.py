@@ -417,6 +417,44 @@ def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -
         )
 
 
+skill_app = typer.Typer(help="Kelola strategi (skill).")
+app.add_typer(skill_app, name="skill")
+
+
+@skill_app.command("activate")
+def skill_activate_command(
+    name: Annotated[str, typer.Argument(help="Nama folder skill.")],
+    profile: ProfileOption,
+    yes: YesOption = False,
+) -> None:
+    """Tinjau lalu aktifkan strategi (wajib untuk strategi buatan agent, FR-SKL-03)."""
+    from taos.config.loader import load_config  # noqa: PLC0415
+    from taos.skills.activation import activate, preview  # noqa: PLC0415
+    from taos.skills.drafts import DraftError  # noqa: PLC0415
+
+    try:
+        paths = profile_paths(profile)
+        config = load_config(paths.config)
+        shown = preview(paths, config, name)
+    except (ProfileError, ConfigError, DraftError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(shown.content)
+    typer.echo(f"sha256: {shown.sha256}")
+    if shown.problems:
+        for problem in shown.problems:
+            typer.echo(f"✗ {problem}")
+        raise typer.Exit(1)
+    if not yes and not typer.confirm("Activate exactly this version?"):
+        raise typer.Exit(1)
+    try:
+        digest = activate(paths, config, name, shown.sha256)
+    except DraftError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"Activated {name} (reviewed sha256 {digest[:12]}). Restart taos run to load it.")
+
+
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")
 app.add_typer(profile_app, name="profile")
 

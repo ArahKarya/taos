@@ -189,6 +189,18 @@ taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 
 - Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
   journal ikut dikirim ke agent sebagai blok berpagar.
 
+### Strategi buatan agent (F5)
+
+Agent bisa membuat draft strategi (`skill_draft`) tetapi tidak pernah mengaktifkannya. Tinjau dan
+aktifkan dengan:
+
+```bash
+taos skill activate <nama> --profile <p>   # menampilkan isi persis + uji jadwal/override/allowlist
+```
+
+Strategi buatan agent hanya berjalan di profil `paper`, dan hanya versi yang persis Anda aktifkan
+(hash file dicatat; tambalan sesudahnya tidak ikut berjalan sampai diaktifkan ulang).
+
 ## 7. Upgrade
 
 ```bash

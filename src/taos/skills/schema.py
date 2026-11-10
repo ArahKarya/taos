@@ -8,7 +8,7 @@ mengubah perilaku strategi.
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from taos.marketdata.source import TIMEFRAMES
 
@@ -93,6 +93,10 @@ class FixedPct(BaseModel):
 
 SizingSpec = Annotated[RiskPerTrade | FixedPct, Field(discriminator="type")]
 DecisionMode = Literal["script", "llm_filter", "llm_full"]
+Symbol = Annotated[
+    str, StringConstraints(pattern=r"^[A-Z0-9]{2,15}/[A-Z0-9]{2,10}(:[A-Z0-9]{2,10})?$")
+]
+VenueName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
 
 
 class StrategySpec(BaseModel):
@@ -107,8 +111,9 @@ class StrategySpec(BaseModel):
     signals: tuple[SignalSpec, ...] = Field(min_length=1, max_length=5)
     stop: StopSpec
     sizing: SizingSpec
-    symbols: tuple[str, ...] = Field(min_length=1)
-    venues: tuple[str, ...] = ()
+    # Pola ketat: nilai ini masuk ke prompt agent strategi lewat indeks (review #97, L3).
+    symbols: tuple[Symbol, ...] = Field(min_length=1, max_length=20)
+    venues: tuple[VenueName, ...] = Field(default=(), max_length=10)
     timeframe: str
     schedule: str = Field(min_length=9)
     risk_overrides: dict[str, Positive] = Field(default_factory=dict[str, Decimal])

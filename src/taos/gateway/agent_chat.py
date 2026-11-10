@@ -27,6 +27,7 @@ from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.runtime import TradingRuntime
 from taos.tools.builtin.memory_tools import register_memory_tools
+from taos.tools.builtin.skill_tools import register_skill_tools
 from taos.tools.builtin.trading import register_trading_tools, unread_order_checker
 from taos.tools.builtin.trading_context import TradingContext
 from taos.tools.dispatch import Dispatcher
@@ -54,6 +55,7 @@ def build_agent_factory(
         registry = ToolRegistry()
         register_trading_tools(registry, trading)
         register_memory_tools(registry, runtime.paths.state_db)
+        register_skill_tools(registry, runtime.paths.skills)
         view = registry.view(toolsets)
         memory = session_memory(runtime.paths, trading.symbols, toolsets)
         inputs = inputs_from_config(
