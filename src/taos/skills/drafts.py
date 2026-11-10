@@ -26,7 +26,7 @@ class DraftError(ValueError):
 def write_draft(skills_dir: Path, name: str, content: str) -> Path:
     if len(content.encode("utf-8")) > MAX_SKILL_BYTES:
         raise DraftError(f"SKILL.md is larger than {MAX_SKILL_BYTES} bytes")
-    path = _skill_path(skills_dir, name)
+    path = skill_path(skills_dir, name)
     try:
         strategy = parse_strategy(content, path)
     except StrategyError as exc:
@@ -56,7 +56,7 @@ def file_sha256(path: Path) -> str:
 
 
 def view_skill(skills_dir: Path, name: str) -> dict[str, object]:
-    path = _skill_path(skills_dir, name)
+    path = skill_path(skills_dir, name)
     if not path.is_file():
         raise DraftError(f"skill {name!r} not found")
     folder = path.parent
@@ -86,7 +86,7 @@ def list_skills(skills_dir: Path) -> list[dict[str, object]]:
     return listed
 
 
-def _skill_path(skills_dir: Path, name: str) -> Path:
+def skill_path(skills_dir: Path, name: str) -> Path:
     if not _NAME.fullmatch(name):
         raise DraftError(f"invalid skill name {name!r}")
     root = skills_dir.resolve()

@@ -243,3 +243,25 @@ def test_symbols_in_the_prompt_index_are_plain_pairs(paths: ProfilePaths) -> Non
 
     with pytest.raises(DraftError, match="symbols"):
         write_draft(paths.skills, "rsi-dip", sneaky)
+
+
+def test_activation_checks_the_venue_and_the_name(paths: ProfilePaths) -> None:
+    from typer.testing import CliRunner  # noqa: PLC0415
+
+    from taos.cli import app  # noqa: PLC0415
+
+    _paper(paths)
+    write_draft(
+        paths.skills,
+        "rsi-dip",
+        DRAFT.replace("symbols: [BTC/USDT]", "symbols: [BTC/USDT]\nvenues: [kraken]"),
+    )
+    runner = CliRunner()
+
+    wrong_venue = runner.invoke(app, ["skill", "activate", "rsi-dip", "--profile", "demo", "--yes"])
+    traversal = runner.invoke(app, ["skill", "activate", "../x", "--profile", "demo", "--yes"])
+
+    assert wrong_venue.exit_code == 1
+    assert "venues kraken" in wrong_venue.output
+    assert traversal.exit_code == 1
+    assert "invalid skill name" in traversal.output

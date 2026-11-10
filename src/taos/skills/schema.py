@@ -93,7 +93,9 @@ class FixedPct(BaseModel):
 
 SizingSpec = Annotated[RiskPerTrade | FixedPct, Field(discriminator="type")]
 DecisionMode = Literal["script", "llm_filter", "llm_full"]
-Symbol = Annotated[str, StringConstraints(pattern=r"^[A-Z0-9]{2,15}/[A-Z0-9]{2,10}$")]
+Symbol = Annotated[
+    str, StringConstraints(pattern=r"^[A-Z0-9]{2,15}/[A-Z0-9]{2,10}(:[A-Z0-9]{2,10})?$")
+]
 VenueName = Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,31}$")]
 
 

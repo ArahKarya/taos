@@ -6,6 +6,8 @@ mencatat sha256 file. `taos run` menjalankan strategi `created_by: agent` hanya 
 ini sama dengan yang ditinjau: tambalan agent sesudah tinjauan tidak pernah ikut berjalan.
 """
 
+import hashlib
+import os
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -16,7 +18,7 @@ from taos.config.schema import TaosConfig
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.risk.snapshot import RiskLimits
-from taos.skills.drafts import DraftError, file_sha256
+from taos.skills.drafts import DraftError, file_sha256, skill_path
 from taos.skills.loader import SKILL_FILE, Strategy, StrategyError, parse_strategy
 from taos.skills.schedule import Cron, CronError
 
@@ -30,15 +32,17 @@ class Preview:
 
 
 def preview(paths: ProfilePaths, config: TaosConfig, name: str) -> Preview:
-    path = paths.skills / name / SKILL_FILE
+    path = skill_path(paths.skills, name)
     if not path.is_file():
         raise DraftError(f"skill {name!r} not found")
-    content = path.read_text(encoding="utf-8")
+    raw = path.read_bytes()  # isi dan hash dari byte yang sama (re-review #97, L2)
+    content = raw.decode("utf-8")
     try:
         strategy = parse_strategy(content, path)
     except StrategyError as exc:
         raise DraftError(f"invalid SKILL.md: {exc}") from None
-    return Preview(name, content, file_sha256(path), tuple(dry_run(strategy, config)))
+    digest = hashlib.sha256(raw).hexdigest()
+    return Preview(name, content, digest, tuple(dry_run(strategy, config)))
 
 
 def dry_run(strategy: Strategy, config: TaosConfig) -> list[str]:
@@ -57,6 +61,10 @@ def dry_run(strategy: Strategy, config: TaosConfig) -> list[str]:
     missing = [s for s in spec.symbols if s not in allowed]
     if missing:
         problems.append(f"symbols not on the profile allowlist: {', '.join(missing)}")
+    venues = set(config.risk.allowlist)
+    if spec.venues and not venues & set(spec.venues):
+        # Runner menolak startup bila venue profil tidak ada di `venues` (re-review #97, M1).
+        problems.append(f"venues {', '.join(spec.venues)} do not include this profile's venue")
     return problems
 
 
@@ -67,7 +75,7 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
         raise DraftError("the file changed since you reviewed it; review it again")
     if shown.problems:
         raise DraftError("cannot activate: " + "; ".join(shown.problems))
-    path = paths.skills / name / SKILL_FILE
+    path = skill_path(paths.skills, name)
     lines = shown.content.split("\n")
     end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
     status = [i for i in range(1, end) if lines[i].startswith("status:")]
@@ -76,8 +84,14 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
     lines[status[0]] = "status: active"
     text = "\n".join(lines)
     parse_strategy(text, path)
-    path.write_text(text, encoding="utf-8")
-    digest = file_sha256(path)
+    raw = text.encode("utf-8")
+    tmp = path.with_name(f".{SKILL_FILE}.activate.tmp")
+    tmp.write_bytes(raw)
+    if file_sha256(path) != expected_sha256:  # diubah tepat sebelum diganti: batalkan
+        tmp.unlink(missing_ok=True)
+        raise DraftError("the file changed while activating; review it again")
+    os.replace(tmp, path)
+    digest = hashlib.sha256(raw).hexdigest()
     _record(paths.state_db, name, digest)
     return digest
 
@@ -85,15 +99,16 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
 def reviewed(state_db: Path, strategy: Strategy) -> bool:
     if not state_db.exists():
         return False
-    conn = sqlite3.connect(f"{state_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
-        row = conn.execute(
-            "SELECT sha256 FROM skill_reviews WHERE name = ?", (strategy.spec.name,)
-        ).fetchone()
-    except sqlite3.OperationalError:
-        return False  # tabel belum ada (DB belum dimigrasi): belum pernah ditinjau
-    finally:
-        conn.close()
+        conn = sqlite3.connect(f"{state_db.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT sha256 FROM skill_reviews WHERE name = ?", (strategy.spec.name,)
+            ).fetchone()
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return False  # tabel belum ada / DB tak terbuka: belum terbukti ditinjau (fail-closed)
     return row is not None and row[0] == file_sha256(strategy.path)
 
 
