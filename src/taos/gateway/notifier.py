@@ -14,16 +14,16 @@ import logging
 import time as _time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import datetime, timedelta
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import NotifyLevel, TaosConfig
-from taos.gateway.digest import build_digest, wib_day
+from taos.gateway.digest import wib_day
 from taos.gateway.health import STALE_AFTER, ReconciliationWatch
 from taos.gateway.notices import SOURCES, Notice, Source, max_rowid, read_new, wanted
-from taos.gateway.outbox import enqueue, transaction
+from taos.gateway.outbox import enqueue
 from taos.journal import db
-from taos.oms.journal import WIB
+from taos.journal.db import transaction
 from taos.oms.periodic import Periodic, utcnow
 
 _log = logging.getLogger("taos.gateway")
@@ -57,8 +57,6 @@ class Notifier(Periodic):
         telegram = config.gateway.telegram
         self._level: NotifyLevel = telegram.notify_level
         self._recipients = telegram.allowed_user_ids
-        self._summary_at = time.fromisoformat(telegram.daily_summary_at)
-        self._currency = config.base_currency
         self._budget = budget
         self._budget_checked: datetime | None = None
         self._started = clock()
@@ -67,10 +65,7 @@ class Notifier(Periodic):
         # Hanya thread notifier yang memakai kedua koneksi ini setelah konstruksi.
         self._trades = db.connect(paths.trades_db, check_same_thread=False)
         self._state = db.open_database(paths.state_db, "state", check_same_thread=False)
-        fresh = self._state.execute("SELECT COUNT(*) FROM notify_cursors").fetchone()[0] == 0
         self._cursors = self._load_cursors()
-        if fresh:
-            self._skip_past_digest(self._started)
 
     def close(self) -> None:
         self.stop()
@@ -88,7 +83,6 @@ class Notifier(Periodic):
             (RECONCILIATIONS, self._reconciliations),
             ("stale", lambda: self._stale(now)),
             ("llm_budget", lambda: self._budget_notice(now)),
-            ("daily_summary", lambda: self._digest(now)),
         ]
         for name, run in stages:
             # Status kesehatan di memori ikut dikembalikan bila tahap gagal (review #81 r2, M1).
@@ -182,19 +176,3 @@ class Notifier(Periodic):
             return _Stage()
         text = f"💸 {reason}. Agents stay asleep until tomorrow (WIB)."
         return _Stage([Notice("errors", text)], daily=[("llm_budget", day)])
-
-    def _digest(self, now: datetime) -> _Stage:
-        local = now + WIB
-        if local.time() < self._summary_at or not wanted(Notice("trades", ""), self._level):
-            return _Stage()
-        day = (wib_day(now) - timedelta(days=1)).isoformat()
-        if self._sent("daily_summary", day):
-            return _Stage()
-        text = build_digest(self._trades, date.fromisoformat(day), currency=self._currency)
-        return _Stage([Notice("trades", text)], daily=[("daily_summary", day)])
-
-    def _skip_past_digest(self, now: datetime) -> None:
-        """Start pertama setelah jam kirim: ringkasan kemarin (sebelum TAOS memantau) dilewati."""
-        if (now + WIB).time() >= self._summary_at:
-            day = (wib_day(now) - timedelta(days=1)).isoformat()
-            self._commit(_Stage(daily=[("daily_summary", day)]), now)

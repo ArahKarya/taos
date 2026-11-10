@@ -36,6 +36,8 @@ from taos.obs.logging import configure_logging, shutdown_logging
 from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
+from taos.scheduler.daemon import serve_scheduler
+from taos.scheduler.ledger import RunLedger
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
@@ -139,8 +141,12 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     stack.callback(runtime.close)
     trading = _trading_context(runtime, config)
     agents = _agents(paths, config, stack, trading=trading, active=active, model=model)
+    # Ledger eksekusi (FR-SCH-02): slot strategi tidak dijalankan ulang setelah restart (#71).
+    ledger = RunLedger.open(paths.state_db)
+    stack.callback(ledger.close)
     try:
         runner = StrategyRunner(
+            ledger=ledger,
             oms=runtime.oms,
             market=runtime.market,
             venue=trading.venue,
@@ -152,7 +158,8 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
         raise RunError(f"strategy setup refused: {exc}") from None
     runtime.start()
     _serve_rpc(paths, runtime, stack, write)
-    _serve_gateway(paths, config, runtime, stack, write, client=telegram_client, model=model)
+    desk = _serve_gateway(paths, config, runtime, stack, write, client=telegram_client, model=model)
+    serve_scheduler(paths, config, runtime, stack, write=write, desk=desk)
     write(_summary(report, active))
     return runner
 
@@ -166,17 +173,18 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
     *,
     client: httpx.Client | None,
     model: ModelClient | None = None,
-) -> None:
+) -> AgentDesk | None:
     """Gateway Telegram (F4-3) bila ada operator di allowlist. Tanpa token atau jaringan:
-    peringatan saja; trading tidak pernah bergantung pada gateway."""
+    peringatan saja; trading tidak pernah bergantung pada gateway. Mengembalikan desk agent
+    (untuk dibangunkan mode monitor), atau None."""
     telegram = config.gateway.telegram
     if not telegram.allowed_user_ids:
-        return
+        return None
     try:
         token = load_secrets(paths.env).get("TELEGRAM_BOT_TOKEN")
     except (SecretsError, KeyError):
         write(f"Telegram gateway off: TELEGRAM_BOT_TOKEN missing in {paths.env}")
-        return
+        return None
     adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
     stack.callback(adapter.close)
     desk = _agent_desk(paths, config, runtime, adapter.send, model)
@@ -193,6 +201,7 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
     stack.callback(service.stop)  # LIFO: loop berhenti dulu, lalu desk, lalu klien HTTP
     chat = "free chat on" if desk is not None else "free chat off (no LLM key)"
     write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s), {chat})")
+    return desk
 
 
 def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
@@ -332,7 +341,14 @@ def _loop(
     write: Callable[[str], None],
 ) -> None:
     while not stop.is_set():
-        for result in runner.tick(clock()):
+        try:
+            results = runner.tick(clock())
+        except Exception:
+            # Loop strategi tidak boleh mati diam-diam; stop guardian dan kill switch berjalan
+            # di thread lain dan tidak bergantung pada loop ini (review #84, H1).
+            _log.exception("strategy tick failed")
+            results = []
+        for result in results:
             _report(result, write)
         stop.wait(interval)
 

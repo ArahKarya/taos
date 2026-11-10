@@ -10,33 +10,18 @@ chat digabung jadi satu pesan, supaya tetap di bawah batas laju Telegram.
 import logging
 import sqlite3
 import threading
-from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
 from taos.gateway.telegram import TelegramError
 from taos.journal import db
+from taos.journal.db import transaction
 
 _log = logging.getLogger("taos.gateway")
 MAX_PENDING = 200  # per chat; yang tertua dibuang dan jumlahnya disebut di pesan berikutnya
 MAX_CHARS = 3500  # di bawah batas 4096 karakter Telegram, termasuk header
 MAX_BACKOFF_S = 60
-
-
-@contextmanager
-def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
-    """Koneksi `db.connect` autocommit: transaksi selalu eksplisit."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield conn
-        conn.execute("COMMIT")
-    except BaseException:
-        # Termasuk COMMIT yang gagal (SQLITE_BUSY): koneksi tidak boleh tertinggal di tengah
-        # transaksi, atau setiap BEGIN berikutnya gagal (review #81 r2, L1).
-        if conn.in_transaction:
-            conn.execute("ROLLBACK")
-        raise
 
 
 def enqueue(
@@ -54,6 +39,16 @@ def enqueue(
             [(chat_id, text[:MAX_CHARS], now) for text in texts],
         )
         _trim(conn, chat_id, max_pending)
+
+
+def queue_texts(state_db: Path, recipients: Sequence[int], texts: Sequence[str]) -> None:
+    """Untuk job di thread sendiri: koneksi sesaat, satu transaksi."""
+    conn = db.open_database(state_db, "state")
+    try:
+        with transaction(conn):
+            enqueue(conn, recipients, texts)
+    finally:
+        conn.close()
 
 
 def _trim(conn: sqlite3.Connection, chat_id: int, max_pending: int) -> None:

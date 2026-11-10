@@ -102,6 +102,18 @@ class _Step:
         return StepResult(self.strategy.spec.name, self.symbol, status, detail, self.signal_id)
 
 
+class SlotLedger(Protocol):
+    """Ledger eksekusi scheduler (FR-SCH-02): satu run per (job, slot), juga lintas restart."""
+
+    def claim(self, job: str, slot: datetime, *, retry_errors: bool = False) -> bool: ...
+
+    def last_slot(self, job: str) -> datetime | None: ...
+
+    def finish(
+        self, job: str, slot: datetime, status: Literal["ok", "error"], detail: str
+    ) -> None: ...
+
+
 Reviewer = Callable[[Candidate], Review]
 FullDecider = Callable[[Strategy, str, SignalOutcome, str], str]
 
@@ -116,14 +128,16 @@ class StrategyRunner:
         strategies: tuple[Strategy, ...],
         reviewer: Reviewer | None = None,
         full_decider: FullDecider | None = None,
+        ledger: SlotLedger | None = None,
     ) -> None:
         self._oms = oms
+        self._ledger = ledger
         self._market = market
         self._venue = venue
         self._reviewer = reviewer
         self._full_decider = full_decider
         self._entries: list[tuple[Strategy, str, Cron]] = []
-        self._due: set[str] = set()
+        self._due: dict[str, datetime] = {}  # strategi -> slot (menit cron) yang belum selesai
         self._last_attempt: dict[str, datetime] = {}
         self._last_tick: datetime | None = None
         for strategy in strategies:
@@ -155,23 +169,97 @@ class StrategyRunner:
 
         Jadwal yang terlewat (tick lambat karena sesi LLM, proses sibuk) dikejar sampai
         `CATCH_UP`; run yang berakhir error dicoba lagi menit berikutnya (review silang #48).
+        Dengan ledger (daemon), slot yang sudah selesai tidak pernah dijalankan ulang setelah
+        restart, dan slot yang terlewat saat daemon mati dikejar sekali (FR-SCH-05, #71).
         """
         minute = now.replace(second=0, microsecond=0)
+        first = self._last_tick is None
         window = self._window(minute)
         self._last_tick = minute
         results: list[StepResult] = []
         for strategy, strategy_id, cron in self._entries:
             name = strategy.spec.name
-            if any(cron.matches(m) for m in window):
-                self._due.add(name)
-            if name not in self._due or self._last_attempt.get(name) == minute:
+            slot = self._latest_match(strategy, cron, window, minute, startup=first)
+            if slot is not None:
+                self._due[name] = slot
+            due = self._due.get(name)
+            if due is None or self._last_attempt.get(name) == minute:
+                continue
+            if not self._claim(name, due):
+                self._due.pop(name, None)
                 continue
             self._last_attempt[name] = minute
             run = self.run_strategy(strategy, strategy_id, now=now)
-            if not any(r.status == "error" for r in run):
-                self._due.discard(name)
+            failed = any(r.status == "error" for r in run)
+            self._finish(name, due, run, failed=failed)
+            if not failed:
+                self._due.pop(name, None)
             results.extend(run)
         return results
+
+    def _latest_match(
+        self,
+        strategy: Strategy,
+        cron: Cron,
+        window: list[datetime],
+        minute: datetime,
+        *,
+        startup: bool,
+    ) -> datetime | None:
+        matches = [m for m in window if cron.matches(m)]
+        if not matches and startup and self._ledger is not None:
+            matches = self._missed_while_stopped(strategy, cron, minute)
+        return matches[-1] if matches else None
+
+    def _missed_while_stopped(
+        self, strategy: Strategy, cron: Cron, minute: datetime
+    ) -> list[datetime]:
+        """Slot cron terakhir sebelum start, bila masih dalam jendela catch-up FR-SCH-05.
+
+        Hanya bila ledger sudah punya riwayat strategi ini (daemon pernah menjalankannya):
+        strategi baru atau deploy pertama tidak dianggap "terlewat" (review #84, H3).
+        """
+        from taos.scheduler.schedule import MAX_CATCH_UP, Schedule, catch_up_window  # noqa: PLC0415
+
+        last = self._ledger_call(lambda lg: lg.last_slot(f"strategy:{strategy.spec.name}"), None)
+        if last is None:
+            return []
+        for back in range(1, int(MAX_CATCH_UP / _MINUTE) + 1):
+            candidate = minute - _MINUTE * back
+            if candidate <= last:
+                return []
+            if cron.matches(candidate):
+                schedule = Schedule.parse(strategy.spec.schedule, timezone="UTC")
+                within = minute - candidate <= catch_up_window(schedule, candidate)
+                # Slot ini harus tepat sesudah run terakhir: strategi yang lama nonaktif lalu
+                # diaktifkan lagi tidak langsung trading karena slot "terlewat" (review #84).
+                adjacent = schedule.next_after(last) == candidate
+                return [candidate] if within and adjacent else []
+        return []
+
+    def _ledger_call[T](self, call: Callable[[SlotLedger], T], fallback: T) -> T:
+        """Ledger hanya pembukuan: error-nya tidak boleh menghentikan loop trading (H1).
+
+        Fail-open: tanpa ledger, strategi tetap jalan; order tetap di-dedupe per candle oleh
+        idempotency key sinyal, dan exit tidak boleh terlewat karena state.db sibuk.
+        """
+        if self._ledger is None:
+            return fallback
+        try:
+            return call(self._ledger)
+        except Exception:
+            _log.exception("scheduler ledger unavailable; strategy runs without it")
+            return fallback
+
+    def _claim(self, name: str, slot: datetime) -> bool:
+        return self._ledger_call(
+            lambda lg: lg.claim(f"strategy:{name}", slot, retry_errors=True), True
+        )
+
+    def _finish(self, name: str, slot: datetime, run: list[StepResult], *, failed: bool) -> None:
+        detail = ", ".join(f"{r.symbol}:{r.status}" for r in run)
+        status: Literal["ok", "error"] = "error" if failed else "ok"
+        self._ledger_call(lambda lg: lg.finish(f"strategy:{name}", slot, status, detail), None)
 
     def _window(self, minute: datetime) -> list[datetime]:
         if self._last_tick is None or minute <= self._last_tick:

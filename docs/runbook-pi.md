@@ -154,6 +154,31 @@ pesan (digabung dan dicoba lagi), tidak pernah menahan trading. Start pertama ti
 riwayat lama. Setiap perintah operator tercatat di `logs/taos.log` sebagai
 `gateway: /status from operator ...` (tanpa isi pesan).
 
+### Scheduler, laporan, dan mode monitor (F4)
+
+```yaml
+scheduler:
+  timezone: Asia/Jakarta          # zona waktu cron job
+  weekly_report: "0 8 * * 1"      # evaluasi mingguan (Senin 08:00); null = mati
+  monitors:
+    - name: btc-watch
+      every: 5m                   # durasi: 5m, 1h, ...
+      symbols: [BTC/USDT]         # harus ada di risk.allowlist
+      move_pct: 2                 # bangunkan agent bila harga bergerak ≥ 2% sejak bangun terakhir
+```
+
+- Laporan harian (`gateway.telegram.daily_summary_at`, WIB) dan evaluasi mingguan dikirim lewat
+  Telegram bila `notify_level` minimal `trades`.
+- Monitor tidak memakai LLM: harga dari feed lokal di-hash; agent chat Telegram dibangunkan hanya
+  bila pergerakan melewati ambang, dengan diff di prompt (budget LLM tetap dicek).
+- Setiap run (job dan strategi) tercatat di ledger `state.db`; slot yang sama tidak pernah jalan
+  dua kali, juga setelah restart. Slot yang terlewat saat daemon mati dijalankan sekali bila
+  terlambat ≤ setengah periode (maks 2 jam), selain itu dicatat `missed`.
+
+```bash
+taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 0"
+```
+
 ## 7. Upgrade
 
 ```bash

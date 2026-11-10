@@ -2,6 +2,8 @@
 
 import re
 import sqlite3
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
@@ -145,3 +147,18 @@ def open_database(
         conn.close()
         raise
     return conn
+
+
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
+    """Koneksi `db.connect` autocommit: transaksi selalu eksplisit."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except BaseException:
+        # Termasuk COMMIT yang gagal (SQLITE_BUSY): koneksi tidak boleh tertinggal di tengah
+        # transaksi, atau setiap BEGIN berikutnya gagal (review #81 r2, L1).
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise

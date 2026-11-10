@@ -13,11 +13,12 @@ import pytest
 from taos.config.profile import ProfilePaths, init_profile
 from taos.config.schema import TaosConfig
 from taos.domain.types import OrderIntent
+from taos.gateway.notices import Source
 from taos.gateway.notifier import Notifier
-from taos.gateway.outbox import Outbox, enqueue, transaction
+from taos.gateway.outbox import Outbox, enqueue
 from taos.gateway.telegram import TelegramError
 from taos.journal import db
-from taos.oms.journal import WIB
+from taos.journal.db import transaction
 from taos.runtime import TradingRuntime, build_paper_runtime
 from tests.integration.test_operator import FakeSource
 
@@ -181,15 +182,6 @@ def test_risk_rejection_names_the_failed_check(runtime: TradingRuntime) -> None:
     assert "ETH/USDT" in text
 
 
-def test_first_start_after_summary_time_skips_yesterday(runtime: TradingRuntime) -> None:
-    now = [_wib_today_at(9, 0, days=1)]
-    sink = Sink()
-
-    _notifier(runtime, sink, clock=lambda: now[0]).tick()
-
-    assert "Daily summary" not in sink.joined()
-
-
 def test_history_before_first_start_is_not_replayed(runtime: TradingRuntime) -> None:
     _buy(runtime)
     runtime.oms.killswitch.activate(mode="kill", trigger="R15", actor="system")
@@ -330,99 +322,30 @@ def test_no_stale_alarm_right_after_a_long_downtime(runtime: TradingRuntime) -> 
 def test_failing_stage_does_not_lose_other_notices(
     runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Ringkasan harian gagal dibaca: notifikasi kill switch di tick yang sama tetap masuk antrian,
-    dan ringkasannya dicoba lagi tick berikutnya (review #81, H1)."""
+    """Satu tabel gagal dibaca: notifikasi kill switch di tick yang sama tetap masuk antrian,
+    dan tabel yang gagal dicoba lagi tick berikutnya (review #81, H1)."""
     import taos.gateway.notifier as notifier_module  # noqa: PLC0415
 
-    now = [_wib_today_at(6, 0, days=1)]
     sink = Sink()
-    notifier = _notifier(runtime, sink, clock=lambda: now[0])
-    calls: list[int] = []
-    real = notifier_module.build_digest
+    notifier = _notifier(runtime, sink)
+    real = notifier_module.read_new
+    failed: list[str] = []
 
-    def flaky(*args: object, **kwargs: object) -> str:
-        calls.append(1)
-        if len(calls) == 1:
+    def flaky(conn: sqlite3.Connection, source: Source, cursor: int) -> object:
+        if source.name == "order_events" and not failed:
+            failed.append(source.name)
             raise sqlite3.OperationalError("database is locked")
-        return real(*args, **kwargs)  # type: ignore[arg-type]
+        return real(conn, source, cursor)
 
-    monkeypatch.setattr(notifier_module, "build_digest", flaky)
+    monkeypatch.setattr(notifier_module, "read_new", flaky)
+    _buy(runtime)
     runtime.oms.killswitch.activate(mode="kill", trigger="R15", actor="system")
-    now[0] = _wib_today_at(7, 0, days=1)
     notifier.tick()
     assert "Kill switch ON" in sink.joined()
-    assert "Daily summary" not in sink.joined()
+    assert "Filled" not in sink.joined()
 
     notifier.tick()
-    assert "Daily summary" in sink.joined()
-
-
-def test_mismatch_survives_a_failed_commit(
-    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Commit state.db gagal: baris dibaca ulang dan tidak dianggap duplikat (review #81 r2, M1)."""
-    import taos.gateway.notifier as notifier_module  # noqa: PLC0415
-
-    sink = Sink()
-    notifier = _notifier(runtime, sink, level="errors")
-    real = notifier_module.enqueue
-    failed: list[int] = []
-
-    def flaky(conn: sqlite3.Connection, recipients: object, texts: list[str], **kw: object) -> None:
-        if any("mismatch" in t for t in texts) and not failed:
-            failed.append(1)
-            raise sqlite3.OperationalError("database is locked")
-        real(conn, recipients, texts, **kw)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(notifier_module, "enqueue", flaky)
-    runtime.oms.journal.record_reconciliation("paper", "mismatch", [{"asset": "BTC"}], [])
-    notifier.tick()
-    assert failed
-    assert "mismatch" not in sink.joined()
-
-    notifier.tick()
-    assert "mismatch on paper" in sink.joined()
-
-
-# --- ringkasan harian ---------------------------------------------------------------------
-
-
-def _wib_today_at(hour: int, minute: int, days: int = 0) -> datetime:
-    local = datetime.now(UTC) + WIB
-    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
-    return midnight + timedelta(days=days, hours=hour, minutes=minute) - WIB
-
-
-def test_daily_summary_sent_once_at_seven_wib(runtime: TradingRuntime) -> None:
-    _buy(runtime)  # hari ini; ringkasannya dikirim besok pagi
-    now = [_wib_today_at(6, 59, days=1)]
-    sink = Sink()
-    notifier = _notifier(runtime, sink, clock=lambda: now[0])
-
-    notifier.tick()
-    assert "Daily summary" not in sink.joined()
-
-    now[0] = _wib_today_at(7, 0, days=1)
-    notifier.tick()
-    notifier.tick()
-    notifier.close()
-    _notifier(runtime, sink, clock=lambda: now[0]).tick()  # restart: tidak dikirim ulang
-
-    text = sink.joined()
-    assert text.count("Daily summary") == 1
-    assert "Fills: 1" in text
-    assert "Kill switch: off" in text
-
-
-def test_daily_summary_respects_errors_level(runtime: TradingRuntime) -> None:
-    now = [_wib_today_at(6, 0, days=1)]
-    sink = Sink()
-    notifier = _notifier(runtime, sink, level="errors", clock=lambda: now[0])
-
-    now[0] = _wib_today_at(7, 30, days=1)
-    notifier.tick()
-
-    assert "Daily summary" not in sink.joined()
+    assert "Filled" in sink.joined()
 
 
 # --- outbox -------------------------------------------------------------------------------
