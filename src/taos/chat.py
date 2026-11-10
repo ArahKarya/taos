@@ -13,6 +13,7 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
+from taos.context.wiring import build_compressor
 from taos.core.loop import Agent, AgentSettings
 from taos.core.phases import TurnResult
 from taos.core.session_store import SessionNotFoundError, SessionRecord, SessionStore
@@ -144,9 +145,11 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         f"mode {setup.config.mode} · model {record.model}\n"
         "Type /exit or press Ctrl-D to end. Ctrl-C stops the current turn."
     )
+    compress_model = model
     if trading is not None:
         # Sesi yang bisa men-trade: biayanya masuk llm_costs, sumber R17 (anggaran LLM harian).
         ledger = LlmCostLedger.for_oms(trading.oms, clock=trading.clock)
+        compress_model = CostRecordingModel(model, ledger, record.id, task="compress")
         model = CostRecordingModel(model, ledger, record.id)
     return Agent(
         session=record,
@@ -161,6 +164,7 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         ),
         stop_checkers=(unread_order_checker,) if trading is not None else (),
         context=session_memory(setup.paths, _symbols(setup), record.toolsets).context,
+        compressor=build_compressor(setup.config, compress_model, trading.oms if trading else None),
     )
 
 

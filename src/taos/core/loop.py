@@ -6,6 +6,7 @@ Dependensi (model, dispatcher, store) disuntikkan; `core/` tidak mengenal transp
 import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from taos.core.budget import IterationBudget
 from taos.core.interrupt import InterruptFlag
@@ -29,6 +30,12 @@ from taos.tools.dispatch import Dispatcher
 _log = logging.getLogger("taos.core")
 
 
+class Compactor(Protocol):
+    def maybe_compact(self, store: SessionStore, session_id: str) -> bool: ...
+
+    def trim(self, history: tuple[Message, ...]) -> tuple[Message, ...]: ...
+
+
 @dataclass(frozen=True)
 class AgentSettings:
     max_iterations: int = 50
@@ -50,6 +57,7 @@ class Agent:
         stop_checkers: Sequence[StopChecker] = (),
         interrupt: InterruptFlag | None = None,
         context: Callable[[str], str] | None = None,
+        compressor: Compactor | None = None,
     ) -> None:
         self._session = session
         self._prompt = prompt
@@ -61,6 +69,7 @@ class Agent:
         self._checkers = tuple(stop_checkers)
         self.interrupt = interrupt or InterruptFlag()
         self._context = context  # memori (FR-MEM-03): blok berpagar ditambahkan ke pesan user
+        self._compressor = compressor  # FR-CORE-08, dicek di awal tiap giliran
 
     @property
     def session_id(self) -> str:
@@ -72,6 +81,7 @@ class Agent:
             return self._run_turn(user_text)
 
     def _run_turn(self, user_text: str) -> TurnResult:
+        self._compact()
         user_text = self._with_context(user_text)
         self._store.append_message(self.session_id, Message(role="user", content=user_text))
         history = self._store.load_messages(self.session_id)
@@ -86,6 +96,14 @@ class Agent:
                 return make_result(verdict.state, verdict.status, verdict.error)
             else:
                 return verdict.result
+
+    def _compact(self) -> None:
+        if self._compressor is None:
+            return
+        try:
+            self._compressor.maybe_compact(self._store, self.session_id)
+        except Exception:
+            _log.exception("context compression failed; turn continues with the full history")
 
     def _with_context(self, user_text: str) -> str:
         if self._context is None:
@@ -112,4 +130,5 @@ class Agent:
             checkers=self._checkers,
             interrupt=self.interrupt,
             budget=IterationBudget(self._settings.max_iterations),
+            trim=self._compressor.trim if self._compressor is not None else None,
         )

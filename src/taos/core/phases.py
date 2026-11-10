@@ -91,6 +91,9 @@ class TurnDeps:
     checkers: Sequence[StopChecker]
     interrupt: InterruptFlag
     budget: IterationBudget
+    # FR-CORE-08 tahap 1: pangkas hasil tool lama sebelum tiap panggilan model (deterministik,
+    # hanya di memori). Menjaga giliran dengan loop tool panjang tetap muat di jendela.
+    trim: Callable[[tuple[Message, ...]], tuple[Message, ...]] | None = None
 
 
 def make_result(state: LoopState, status: TurnStatus, error: str | None = None) -> TurnResult:
@@ -116,7 +119,8 @@ def build_context(state: LoopState, deps: TurnDeps) -> Verdict:
         return Break(state, "interrupted", deps.interrupt.reason)
     if not deps.budget.try_consume():
         return Continue(state, "grace")
-    return Continue(replace(state, iterations=state.iterations + 1), "call_model")
+    history = deps.trim(state.history) if deps.trim is not None else state.history
+    return Continue(replace(state, history=history, iterations=state.iterations + 1), "call_model")
 
 
 def call_model(state: LoopState, deps: TurnDeps) -> Verdict:

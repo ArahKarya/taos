@@ -222,6 +222,13 @@ keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasik
 4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
 masuk ke sesi chat yang memanggilnya.
 
+### Kompresi konteks (F5)
+
+Chat panjang tetap muat: saat riwayat sesi mencapai 50% `llm.context_window` (default 200000),
+pesan lama diringkas model aux `llm.aux.compress`. Posisi, order aktif, dan PnL **tidak**
+diringkas LLM; blok itu dibuat kode dari OMS dan disisipkan apa adanya. Pesan lama tetap tersimpan
+di `state.db` (ditandai `compacted`) untuk audit.
+
 ## 7. Upgrade
 
 ```bash

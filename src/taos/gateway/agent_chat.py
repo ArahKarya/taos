@@ -19,6 +19,7 @@ from taos.agents.wiring import build_delegator
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
+from taos.context.wiring import build_compressor
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.cost_tracking import CostRecordingModel
@@ -96,9 +97,18 @@ def build_agent_factory(
             ),
             stop_checkers=(unread_order_checker,) if "trade" in toolsets else (),
             context=memory.context,
+            compressor=build_compressor(
+                config, _compress_model(model, runtime, record.id), runtime.oms
+            ),
         )
 
     return make
+
+
+def _compress_model(model: ModelClient, runtime: TradingRuntime, session_id: str) -> ModelClient:
+    # Ringkasan kompresi juga biaya LLM sesi ini (R17, FR-EVAL-03).
+    return CostRecordingModel(model, LlmCostLedger.for_oms(runtime.oms), session_id,
+                              task="compress")  # fmt: skip
 
 
 def _secrets(paths: ProfilePaths) -> Secrets | None:
