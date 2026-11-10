@@ -199,6 +199,11 @@ class TelegramConfig(BaseModel):
     notify_level: NotifyLevel = Field(
         default="trades", description="all, trades, errors, atau none"
     )
+    daily_summary_at: str = Field(
+        default="07:00",
+        pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$",
+        description="jam WIB (HH:MM) ringkasan harian hari kemarin dikirim",
+    )
     base_url: str = Field(
         default="https://api.telegram.org",
         pattern=r"^https?://\S+$",

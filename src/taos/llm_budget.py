@@ -18,6 +18,16 @@ def budget_reason(
     oms: Oms, config: TaosConfig, clock: Callable[[], datetime] | None = None
 ) -> str | None:
     """Alasan menolak membangunkan agent, atau None bila budget hari ini masih tersisa."""
+    reason = budget_exhausted(oms, config, clock)
+    if reason is not None:
+        _log.error("%s; agent not woken", reason)
+    return reason
+
+
+def budget_exhausted(
+    oms: Oms, config: TaosConfig, clock: Callable[[], datetime] | None = None
+) -> str | None:
+    """Seperti `budget_reason` tanpa log: dipakai notifier yang memeriksa tiap menit (#70)."""
     ledger = (
         LlmCostLedger.for_oms(oms) if clock is None else LlmCostLedger.for_oms(oms, clock=clock)
     )
@@ -25,9 +35,7 @@ def budget_reason(
     budget = RiskLimits.from_config(config).llm_budget(config.mode, _equity(oms, config))
     if spent < budget:
         return None
-    reason = f"LLM budget for today is used up ({spent} of {budget} USD)"
-    _log.error("%s; agent not woken", reason)  # F4-4 meneruskan ini ke Telegram
-    return reason
+    return f"LLM budget for today is used up ({spent} of {budget} USD)"
 
 
 def _equity(oms: Oms, config: TaosConfig) -> Decimal:

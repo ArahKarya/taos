@@ -129,6 +129,31 @@ Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka dit
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
 `taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
 
+### Telegram dan notifikasi (F4)
+
+```yaml
+gateway:
+  telegram:
+    allowed_user_ids: [123456789]   # user ID Anda (@userinfobot)
+    notify_level: trades            # all | trades | errors | none
+    daily_summary_at: "07:00"       # jam WIB, ringkasan hari kemarin
+agent:
+  language: Indonesian              # bahasa balasan chat bebas
+```
+
+Token bot di `.env`: `TELEGRAM_BOT_TOKEN=...`. Tingkat notifikasi bertingkat:
+
+| Level | Isi |
+|---|---|
+| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, budget LLM habis |
+| `trades` | `errors` + order terisi, ditolak risk/venue, ringkasan harian |
+| `all` | `trades` + order terkirim, dibatalkan, kedaluwarsa |
+
+Notifikasi dibaca dari journal oleh thread terpisah; Telegram yang tidak terjangkau hanya menunda
+pesan (digabung dan dicoba lagi), tidak pernah menahan trading. Start pertama tidak mengirim
+riwayat lama. Setiap perintah operator tercatat di `logs/taos.log` sebagai
+`gateway: /status from operator ...` (tanpa isi pesan).
+
 ## 7. Upgrade
 
 ```bash
