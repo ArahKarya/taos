@@ -208,3 +208,21 @@ def test_monitor_wake_when_busy(runtime: TradingRuntime) -> None:
     desk.wake(OPERATOR, "a")
 
     assert desk.wake(OPERATOR, "b") == "agent busy"
+
+
+def test_desk_calls_after_turn_for_background_review(runtime: TradingRuntime) -> None:
+    outbox = Outbox()
+    turns: list[int] = []
+    cfg = runtime.config
+    factory = build_agent_factory(runtime, cfg, ScriptedModelClient((say("a"), say("b"))))
+    desk = AgentDesk(factory, outbox.send, runtime=runtime, config=cfg,
+                     after_turn=lambda: turns.append(1))  # fmt: skip
+    desk.start()
+    try:
+        desk.submit(_msg("one"))
+        desk.submit(_msg("two"))
+        outbox.wait(2)
+    finally:
+        desk.stop()
+
+    assert len(turns) == 2

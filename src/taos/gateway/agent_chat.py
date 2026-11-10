@@ -120,7 +120,7 @@ def _secrets(paths: ProfilePaths) -> Secrets | None:
 
 
 class AgentDesk:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only kecuali factory/send
         self,
         factory: AgentFactory,
         send: Send,
@@ -128,8 +128,10 @@ class AgentDesk:
         runtime: TradingRuntime,
         config: TaosConfig,
         max_queue: int = 3,
+        after_turn: Callable[[], object] | None = None,
     ) -> None:
         self._factory = factory
+        self._after_turn = after_turn  # review latar belakang (FR-MEM-04)
         self._send = send
         self._runtime = runtime
         self._config = config
@@ -220,6 +222,8 @@ class AgentDesk:
                 self._current = agent
             result = agent.run_turn(text)
             reply = result.text or f"({result.status}) {result.error or 'no answer'}"
+            if self._after_turn is not None:
+                self._after_turn()
         except Exception:
             _log.exception("gateway agent turn failed")
             reply = "The agent failed on this message; see the daemon log."

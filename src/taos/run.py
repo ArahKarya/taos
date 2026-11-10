@@ -25,7 +25,7 @@ from taos.core.session_store import SessionStore
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
-from taos.gateway.outbox import Outbox
+from taos.gateway.outbox import Outbox, queue_texts
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
 from taos.live_runtime import ClientFactory, build_live_runtime
@@ -33,6 +33,7 @@ from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
+from taos.memory.review import BackgroundReviewer
 from taos.obs.logging import configure_logging, shutdown_logging
 from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
@@ -283,7 +284,30 @@ def _agent_desk(
             _log.info("gateway free chat off: %s", type(exc).__name__)
             return None
     factory = build_agent_factory(runtime, config, model)
-    return AgentDesk(factory, send, runtime=runtime, config=config)
+    reviewer = _reviewer(paths, config, runtime, model)
+    return AgentDesk(
+        factory, send, runtime=runtime, config=config,
+        after_turn=reviewer.on_turn if reviewer is not None else None,
+    )  # fmt: skip
+
+
+def _reviewer(
+    paths: ProfilePaths, config: TaosConfig, runtime: TradingRuntime, model: ModelClient
+) -> BackgroundReviewer | None:
+    if config.memory.review_every <= 0:
+        return None
+    telegram = config.gateway.telegram
+    recipients = telegram.allowed_user_ids if telegram.notify_level == "all" else ()
+
+    def notify(text: str) -> None:
+        if recipients:
+            queue_texts(paths.state_db, recipients, [text])
+
+    venue = runtime.venue.name
+    trading = TradingContext(oms=runtime.oms, market=runtime.market, venue=venue,
+                             symbols=tuple(config.risk.allowlist.get(venue, ())))  # fmt: skip
+    return BackgroundReviewer(paths=paths, config=config, trading=trading, model=model,
+                              notify=notify)  # fmt: skip
 
 
 def _serve_rpc(
