@@ -159,7 +159,7 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
             max_output_tokens=agent_config.max_output_tokens,
         ),
         stop_checkers=(unread_order_checker,) if trading is not None else (),
-        context=session_memory(setup.paths, _symbols(setup)).context,
+        context=session_memory(setup.paths, _symbols(setup), record.toolsets).context,
     )
 
 
@@ -202,7 +202,7 @@ def _open_record(
     _validate_toolsets(toolsets, setup)  # validasi toolset sebelum sesi dibuat
     inputs = inputs_from_config(
         setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
-        memory=session_memory(setup.paths, ()).snapshot,
+        memory=session_memory(setup.paths, (), toolsets).snapshot,
     )  # fmt: skip
     prompt = build_system_prompt(inputs)
     return store.create_session(
@@ -219,10 +219,7 @@ def _tool_view(
     _check_combination(toolsets)
     registry = ToolRegistry()
     register_debug_tools(registry)
-    # Teks riset bisa ikut tersalin ke memori: di sesi riset, tulisan memori selalu "eksternal".
-    register_memory_tools(
-        registry, setup.paths.state_db, force_external=RESEARCH_TOOLSET in toolsets
-    )
+    register_memory_tools(registry, setup.paths.state_db)
     if trading is not None:
         register_trading_tools(registry, trading)
     if RESEARCH_TOOLSET in toolsets:
@@ -235,7 +232,8 @@ def _tool_view(
         raise ChatError(str(exc)) from None
 
 
-_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal"})
+# memory: catatan/profil operator bisa memuat detail trade dan preferensi (review #96, M1).
+_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal", "memory"})
 
 
 def _check_combination(toolsets: tuple[str, ...]) -> None:

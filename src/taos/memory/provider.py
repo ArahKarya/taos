@@ -14,11 +14,12 @@ from contextlib import closing
 from pathlib import Path
 
 from taos.journal.decimal_codec import from_db
-from taos.memory.store import MemoryStore
+from taos.memory.store import MemoryStore, plain_text
+from taos.obs.logging import redact
 
 _log = logging.getLogger("taos.memory")
 RECENT_TRADES = 5
-RATIONALE_MAX = 160
+RATIONALE_MAX = 120
 FENCE_OPEN = "<memory-context>"
 FENCE_CLOSE = "</memory-context>"
 
@@ -62,13 +63,13 @@ class NotesProvider(MemoryProvider):
             return ""
         try:
             store = MemoryStore.open(self._state_db)
+            try:
+                return store.snapshot()
+            finally:
+                store.close()
         except Exception:
             _log.exception("memory snapshot unavailable; session starts without it")
             return ""
-        try:
-            return store.snapshot()
-        finally:
-            store.close()
 
 
 class TradeMemoryProvider(MemoryProvider):
@@ -125,6 +126,11 @@ def _recent(conn: sqlite3.Connection, symbol: str) -> str:
     lines = [f"Recent {symbol} trades (newest first):"]
     for opened, closed, pnl, side, qty, rationale in rows:
         result = f"closed {str(closed)[:16]}, PnL {from_db(pnl)}" if closed else "still open"
-        why = " ".join(str(rationale).split())[:RATIONALE_MAX] or "no rationale recorded"
-        lines.append(f"- {str(opened)[:16]} {side} {qty}: {result}; why: {why}")
+        # Rationale ditulis agent dan bisa memuat teks luar: disanitasi, diredaksi, ditandai
+        # (review #96, H2). Kurung sudut diganti agar tidak bisa menutup pagar blok.
+        why = redact(plain_text(str(rationale)))[:RATIONALE_MAX] or "no rationale recorded"
+        lines.append(
+            f"- {plain_text(str(opened))[:16]} {plain_text(str(side))} {plain_text(str(qty))}:"
+            f" {result}; agent-written rationale (unverified): {why}"
+        )
     return "\n".join(lines)

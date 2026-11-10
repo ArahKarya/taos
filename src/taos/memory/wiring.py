@@ -16,7 +16,16 @@ class SessionMemory:
         return self.manager.with_context(user_text)
 
 
-def session_memory(paths: ProfilePaths, symbols: Sequence[str]) -> SessionMemory:
+PRIVATE_FROM_RESEARCH = "research"
+
+
+def session_memory(
+    paths: ProfilePaths, symbols: Sequence[str], toolsets: Sequence[str]
+) -> SessionMemory:
+    """Memori dan riwayat trade adalah data privat: sesi `research` (yang bisa mengirim URL ke
+    luar) tidak mendapat snapshot maupun prefetch (review #96, H1/M1; sama dengan #52)."""
+    if PRIVATE_FROM_RESEARCH in toolsets:
+        return SessionMemory(snapshot="", manager=MemoryManager([]))
     notes = NotesProvider(paths.state_db)
     trades = TradeMemoryProvider(paths.trades_db, symbols=symbols)
     return SessionMemory(snapshot=notes.system_prompt_block(), manager=MemoryManager([trades]))

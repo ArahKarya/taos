@@ -55,7 +55,7 @@ def build_agent_factory(
         register_trading_tools(registry, trading)
         register_memory_tools(registry, runtime.paths.state_db)
         view = registry.view(toolsets)
-        memory = session_memory(runtime.paths, trading.symbols)
+        memory = session_memory(runtime.paths, trading.symbols, toolsets)
         inputs = inputs_from_config(
             runtime.paths.name, config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
             memory=memory.snapshot,

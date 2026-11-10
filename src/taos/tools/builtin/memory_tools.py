@@ -12,7 +12,8 @@ from taos.memory.store import AGENT_NOTES, OPERATOR_PROFILE, MemoryStore
 from taos.tools.registry import ToolEntry, ToolRegistry
 
 TOOLSET = "memory"
-_TEXT = {"type": "string", "minLength": 1, "maxLength": 300}
+# Ruang untuk tanda "[external, unverified] " di dalam batas entri 300 karakter (review #96, L4).
+_TEXT = {"type": "string", "minLength": 1, "maxLength": 270}
 
 
 def register_memory_tools(
@@ -48,7 +49,7 @@ def register_memory_tools(
         return {
             "proposal": proposal,
             "status": "pending",
-            "next": f"Tell the operator to approve it with /memory accept {proposal}",
+            "next": "Tell the operator to review it with /memory; it is not saved until approved",
         }
 
     external = {"type": "boolean", "description": "true if the text comes from outside sources"}

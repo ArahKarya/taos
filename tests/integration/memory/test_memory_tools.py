@@ -65,7 +65,7 @@ def test_agent_saves_a_lesson(paths: ProfilePaths) -> None:
     assert _notes(paths) == ["SOL pumps fade within 2h"]
 
 
-def test_research_sessions_mark_every_write_external(paths: ProfilePaths) -> None:
+def test_forced_external_marks_every_write(paths: ProfilePaths) -> None:
     agent = _agent(paths, _call("memory_add", text="ETF flows positive"), _say("ok"),
                    force_external=True)  # fmt: skip
 
@@ -83,7 +83,12 @@ def test_agent_can_only_propose_profile_changes(paths: ProfilePaths) -> None:
     assert _notes(paths, OPERATOR_PROFILE) == []
     shown = memory_command(paths.state_db, [])
     assert "#1 prefers swing trades" in shown
-    assert "accepted" in memory_command(paths.state_db, ["accept", "1"])
+    preview = memory_command(paths.state_db, ["accept", "1"])
+    assert "exactly:\nprefers swing trades" in preview
+    assert _notes(paths, OPERATOR_PROFILE) == []  # belum diterima tanpa kode cek isi
+    code = preview.rsplit(" ", 1)[1]
+    assert "Refused" in memory_command(paths.state_db, ["accept", "1", "000000"])
+    assert "accepted" in memory_command(paths.state_db, ["accept", "1", code])
     assert _notes(paths, OPERATOR_PROFILE) == ["prefers swing trades"]
 
 
@@ -137,7 +142,9 @@ def test_cli_memory_shows_and_decides(paths: ProfilePaths) -> None:
     runner = CliRunner()
 
     shown = runner.invoke(app, ["memory", "--profile", "demo"])
-    decided = runner.invoke(app, ["memory", "--profile", "demo", "accept", "1"])
+    preview = runner.invoke(app, ["memory", "--profile", "demo", "accept", "1"])
+    code = preview.output.strip().rsplit(" ", 1)[1]
+    decided = runner.invoke(app, ["memory", "--profile", "demo", "accept", "1", code])
 
     assert shown.exit_code == 0
     assert "#1 risk-averse" in shown.output

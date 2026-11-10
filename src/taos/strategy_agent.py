@@ -106,7 +106,7 @@ class StrategyAgents:
         *,
         owner: tuple[str | None, str | None],
     ) -> Agent:
-        memory = session_memory(profile_paths(self.profile), self.trading.symbols)
+        memory = session_memory(profile_paths(self.profile), self.trading.symbols, toolsets)
         inputs = inputs_from_config(
             self.profile,
             self.config,
