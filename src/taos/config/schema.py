@@ -353,6 +353,18 @@ class ResearchConfig(BaseModel):
     )
 
 
+class MemoryConfig(BaseModel):
+    model_config = _FROZEN
+
+    review_every: int = Field(
+        default=10,
+        ge=0,
+        le=1000,
+        strict=True,
+        description="review latar belakang tiap N giliran chat (FR-MEM-04); 0 = mati",
+    )
+
+
 class AgentConfig(BaseModel):
     model_config = _FROZEN
 
@@ -385,6 +397,7 @@ class TaosConfig(BaseModel):
     )
     llm: LlmConfig = Field(default_factory=LlmConfig, description="model dan budget LLM")
     agent: AgentConfig = Field(default_factory=AgentConfig, description="perilaku agent loop")
+    memory: MemoryConfig = Field(default_factory=MemoryConfig, description="memori agent (F5)")
     research: ResearchConfig = Field(
         default_factory=ResearchConfig, description="toolset riset (hanya baca, sumber publik)"
     )

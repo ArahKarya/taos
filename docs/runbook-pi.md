@@ -188,6 +188,9 @@ taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 
   di Pi juga `taos memory --profile <p> [accept <id>]`.
 - Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
   journal ikut dikirim ke agent sebagai blok berpagar.
+- Tiap 10 giliran chat (`memory.review_every`, 0 = mati), review latar belakang dengan model aux
+  meninjau trade yang selesai sejak review terakhir lalu menyimpan pelajaran / draft strategi.
+  Tanpa trade baru tidak ada panggilan LLM; budget harian tetap dicek; review tidak bisa trading.
 
 ### Strategi buatan agent (F5)
 
