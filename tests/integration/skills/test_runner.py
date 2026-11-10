@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from taos.domain.types import Candle, PriceQuote
+from taos.scheduler.ledger import RunLedger
 from taos.skills.library import SignalOutcome
 from taos.skills.loader import Strategy, parse_strategy
 from taos.skills.runner import Candidate, Review, StrategyRunner
@@ -399,3 +400,63 @@ def test_journal_writes_wait_for_the_oms_lock(stack: Stack) -> None:
     thread.join()
 
     assert time.monotonic() - started >= 0.25  # menunggu, bukan menulis bersamaan
+
+
+# --- ledger scheduler (#71, FR-SCH-02/05) ----------------------------------------------------
+
+
+def _ledger(tmp_path: Path) -> RunLedger:
+    return RunLedger.open(tmp_path / "state.db")
+
+
+def test_restart_in_the_same_minute_does_not_rerun(stack: Stack, tmp_path: Path) -> None:
+    strategy = example()
+    due = datetime(2026, 11, 2, 4, 5, 10, tzinfo=UTC)
+    ledger = _ledger(tmp_path)
+    first = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
+    assert [r.status for r in first.tick(due)] == ["submitted"]
+
+    restarted = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
+
+    assert restarted.tick(due + timedelta(seconds=20)) == []
+    [run] = ledger.recent(job="strategy:ema-trend-4h")
+    assert (run.slot, run.status) == (due.replace(second=0), "ok")
+
+
+def test_slot_missed_while_stopped_runs_once_on_startup(stack: Stack, tmp_path: Path) -> None:
+    """Jadwal 04:05, daemon hidup 04:50: masih dalam setengah periode (maks 2 jam)."""
+    strategy = example()
+    ledger = _ledger(tmp_path)
+    runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
+    start = datetime(2026, 11, 2, 4, 50, tzinfo=UTC)
+
+    assert [r.status for r in runner.tick(start)] == ["submitted"]
+    assert runner.tick(start + timedelta(minutes=1)) == []
+
+
+def test_slot_missed_beyond_the_window_is_not_run(stack: Stack, tmp_path: Path) -> None:
+    strategy = example()
+    runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=_ledger(tmp_path))
+
+    assert runner.tick(datetime(2026, 11, 2, 7, 6, tzinfo=UTC)) == []  # 04:05 + 3 jam
+
+
+def test_errored_slot_is_retried_through_the_ledger(stack: Stack, tmp_path: Path) -> None:
+    calls = {"n": 0}
+
+    class Flaky(ScriptedMarket):
+        def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("feed blip")
+            return super().candles(symbol, timeframe, limit)
+
+    strategy = example()
+    ledger = _ledger(tmp_path)
+    runner = _runner(stack, strategy, Flaky(stack), ledger=ledger)
+    due = datetime(2026, 11, 2, 4, 5, tzinfo=UTC)
+
+    runner.tick(due)
+    assert [r.status for r in runner.tick(due + timedelta(minutes=1))] == ["submitted"]
+    [run] = ledger.recent(job="strategy:ema-trend-4h")
+    assert (run.status, run.attempts) == ("ok", 2)

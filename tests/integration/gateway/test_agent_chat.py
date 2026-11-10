@@ -167,3 +167,44 @@ def test_kill_interrupts_the_running_turn(runtime: TradingRuntime) -> None:
     assert reply is not None
     assert "new conversation" in reply.lower()
     assert router.handle(_msg("hello")) == "Thinking..."
+
+
+# --- dibangunkan mode monitor (#71, FR-SCH-03) ------------------------------------------------
+
+
+def test_monitor_wake_runs_a_turn_and_replies_to_the_operator(runtime: TradingRuntime) -> None:
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, say("BTC fell 3%; the stop is still in place."))
+    try:
+        reason = desk.wake(OPERATOR, "[Automatic wake-up by monitor 'btc'] BTC -3%")
+        replies = outbox.wait(1)
+    finally:
+        desk.stop()
+
+    assert reason is None
+    assert replies == ["BTC fell 3%; the stop is still in place."]
+
+
+def test_monitor_wake_respects_the_llm_budget(runtime: TradingRuntime) -> None:
+    LlmCostLedger.for_oms(runtime.oms).record(
+        session_id="s", model="m", task="agent", input_tokens=1, output_tokens=1,
+        cost_usd=D(25), priced=True,
+    )  # fmt: skip
+    outbox = Outbox()
+    desk = _desk(runtime, outbox)
+    try:
+        reason = desk.wake(OPERATOR, "wake")
+    finally:
+        desk.stop()
+
+    assert reason is not None
+    assert "LLM budget" in reason
+    assert outbox.sent == []
+
+
+def test_monitor_wake_when_busy(runtime: TradingRuntime) -> None:
+    desk = _desk(runtime, Outbox(), max_queue=1)
+    desk.stop()
+    desk.wake(OPERATOR, "a")
+
+    assert desk.wake(OPERATOR, "b") == "agent busy"

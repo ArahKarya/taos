@@ -114,6 +114,18 @@ class AgentDesk:
             return "Busy: the agent is still working on earlier messages. Try again shortly."
         return "Thinking..."
 
+    def wake(self, chat: int, prompt: str) -> str | None:
+        """Giliran agent yang dipicu sistem (mode monitor, FR-SCH-03); balasan ke `chat`.
+        Mengembalikan alasan bila agent tidak dibangunkan (budget habis / antrian penuh)."""
+        reason = budget_reason(self._runtime.oms, self._config)
+        if reason:
+            return reason
+        try:
+            self._queue.put_nowait((chat, prompt))
+        except queue.Full:
+            return "agent busy"
+        return None
+
     def interrupt(self, reason: str) -> None:
         with self._lock:
             if self._current is not None:

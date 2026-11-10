@@ -1,0 +1,198 @@
+"""Job bawaan (#71): laporan harian, evaluasi mingguan, mode monitor (FR-SCH-03/04)."""
+
+from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+
+import pytest
+
+from taos.config.profile import ProfilePaths, init_profile
+from taos.config.schema import MonitorConfig, TaosConfig
+from taos.domain.types import OrderIntent, PriceQuote
+from taos.journal import db
+from taos.oms.journal import WIB
+from taos.runtime import TradingRuntime, build_paper_runtime
+from taos.scheduler.jobs import MonitorJob, daily_report_job, weekly_report_job
+from tests.integration.test_operator import FakeSource
+
+D = Decimal
+OPERATOR = 42
+
+
+def _write_config(paths: ProfilePaths, level: str = "trades") -> None:
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n"
+        f"gateway:\n  telegram:\n    allowed_user_ids: [{OPERATOR}]\n"
+        f"    notify_level: {level}\n",
+        encoding="utf-8",
+    )
+
+
+@pytest.fixture
+def runtime() -> Iterator[TradingRuntime]:
+    paths = init_profile("demo").paths
+    _write_config(paths)
+    rt = build_paper_runtime("demo", source=FakeSource(), with_cache=False)
+    yield rt
+    rt.close()
+
+
+def _queued(paths: ProfilePaths) -> list[str]:
+    with closing(db.open_database(paths.state_db, "state")) as conn:
+        rows = conn.execute(
+            "SELECT text FROM notify_outbox WHERE chat_id = ? ORDER BY id", (OPERATOR,)
+        ).fetchall()
+    return [str(r[0]) for r in rows]
+
+
+def _buy(rt: TradingRuntime) -> None:
+    intent = OrderIntent(
+        venue="paper", symbol="BTC/USDT", side="buy", type="market", qty=D("0.1"),
+        attached_stop_loss=D(97),
+    )  # fmt: skip
+    assert rt.oms.submit(intent).accepted
+    rt.oms.sync()
+
+
+def _next_wib_morning() -> datetime:
+    """07:00 WIB besok: ringkasan untuk hari ini (WIB)."""
+    local = datetime.now(UTC) + WIB
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight + timedelta(days=1, hours=7) - WIB
+
+
+# --- laporan --------------------------------------------------------------------------------
+
+
+def test_daily_report_job_queues_yesterdays_summary(runtime: TradingRuntime) -> None:
+    _buy(runtime)
+    job = daily_report_job(runtime.paths, runtime.config)
+    assert job is not None
+    assert job.schedule.text == "0 7 * * *"
+    assert job.schedule.timezone == "Asia/Jakarta"
+
+    detail = job.run(_next_wib_morning())
+
+    assert "queued" in detail
+    text = _queued(runtime.paths)[-1]
+    assert "Daily summary" in text
+    assert "Fills: 1" in text
+
+
+def test_report_jobs_follow_notify_level(runtime: TradingRuntime) -> None:
+    _write_config(runtime.paths, level="errors")
+    config = TaosConfig.model_validate(
+        {**runtime.config.model_dump(mode="json"), "gateway": {"telegram": {
+            "allowed_user_ids": [OPERATOR], "notify_level": "errors"}}}
+    )  # fmt: skip
+
+    assert daily_report_job(runtime.paths, config) is None
+    assert weekly_report_job(runtime.paths, config) is None
+
+
+def test_weekly_report_job_queues_the_evaluation(runtime: TradingRuntime) -> None:
+    _buy(runtime)
+    job = weekly_report_job(runtime.paths, runtime.config)
+    assert job is not None
+    assert job.schedule.text == "0 8 * * 1"
+
+    job.run(datetime.now(UTC) + timedelta(minutes=1))
+
+    text = _queued(runtime.paths)[-1]
+    assert text.startswith("📈 Weekly evaluation")
+    assert len(text) <= 3400
+
+
+# --- mode monitor ---------------------------------------------------------------------------
+
+
+class Prices:
+    def __init__(self, mid: str) -> None:
+        self.mid = D(mid)
+
+    def __call__(self, symbol: str) -> PriceQuote | None:
+        now = datetime.now(UTC)
+        spread = D("0.01")
+        return PriceQuote(
+            "binance", symbol, self.mid - spread, self.mid + spread, self.mid, now, now
+        )
+
+
+class Wakes:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def __call__(self, summary: str, prompt: str) -> str:
+        self.calls.append((summary, prompt))
+        return "agent woken"
+
+
+def _monitor(paths: ProfilePaths, prices: Prices, wakes: Wakes) -> MonitorJob:
+    config = MonitorConfig(name="btc-watch", every="5m", symbols=("BTC/USDT",), move_pct=D(2))
+    return MonitorJob(paths, config, prices, wakes)
+
+
+def test_monitor_wakes_the_agent_only_past_the_threshold(runtime: TradingRuntime) -> None:
+    prices, wakes = Prices("100"), Wakes()
+    monitor = _monitor(runtime.paths, prices, wakes)
+    now = datetime.now(UTC)
+
+    assert monitor(now) == "baseline recorded"
+    assert monitor(now) == "unchanged"  # hash sama: tanpa perbandingan lebih lanjut
+    prices.mid = D("98.5")
+    assert monitor(now) == "changed below threshold"
+    assert wakes.calls == []
+
+    prices.mid = D("97")  # -3% dari baseline 100
+    assert monitor(now).startswith("threshold crossed")
+
+    summary, prompt = wakes.calls[0]
+    assert "BTC/USDT 100 → 97" in summary
+    assert "-3.00%" in prompt
+    assert "not typed by the operator" in prompt
+
+
+def test_monitor_baseline_moves_after_a_wake(runtime: TradingRuntime) -> None:
+    prices, wakes = Prices("100"), Wakes()
+    monitor = _monitor(runtime.paths, prices, wakes)
+    now = datetime.now(UTC)
+    monitor(now)
+    prices.mid = D("97")
+    monitor(now)
+
+    prices.mid = D("96")  # hanya -1% dari baseline baru (97)
+    monitor(now)
+
+    assert len(wakes.calls) == 1
+
+
+def test_monitor_includes_open_positions_in_the_prompt(runtime: TradingRuntime) -> None:
+    _buy(runtime)
+    prices, wakes = Prices("100"), Wakes()
+    monitor = _monitor(runtime.paths, prices, wakes)
+    now = datetime.now(UTC)
+    monitor(now)
+    prices.mid = D("103")
+    monitor(now)
+
+    assert "Open positions: BTC/USDT 0.0999" in wakes.calls[0][1]  # fee paper dipotong dari koin
+
+
+def test_monitor_state_survives_restart(runtime: TradingRuntime) -> None:
+    prices, wakes = Prices("100"), Wakes()
+    now = datetime.now(UTC)
+    _monitor(runtime.paths, prices, wakes)(now)
+
+    prices.mid = D("97")
+    _monitor(runtime.paths, prices, wakes)(now)  # instance baru = daemon restart
+
+    assert len(wakes.calls) == 1
+
+
+def test_monitor_without_quotes_does_nothing(runtime: TradingRuntime) -> None:
+    wakes = Wakes()
+    config = MonitorConfig(name="btc-watch", symbols=("BTC/USDT",))
+    monitor = MonitorJob(runtime.paths, config, lambda _s: None, wakes)
+
+    assert monitor(datetime.now(UTC)) == "no fresh quotes"

@@ -364,6 +364,22 @@ def status_command(
         _echo_reconciliation(profile, venue, outcome)
 
 
+@app.command("jobs")
+def jobs_command(
+    profile: ProfileOption, limit: Annotated[int, typer.Option(min=1, max=500)] = 20
+) -> None:
+    """Jadwal job, run terakhir, dan jumlah slot ganda dari ledger scheduler."""
+    from taos.scheduler.report import jobs_report, render_jobs  # noqa: PLC0415
+
+    try:
+        report = jobs_report(profile_paths(profile), limit=limit)
+    except (ProfileError, FileNotFoundError, RuntimeError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for line in render_jobs(report):
+        typer.echo(line)
+
+
 def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -> None:
     state = outcome["status"]
     typer.echo(f"reconciliation {venue}: {state} at {outcome['at']}")

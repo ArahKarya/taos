@@ -246,6 +246,55 @@ class GatewayConfig(BaseModel):
     telegram: TelegramConfig = Field(default_factory=TelegramConfig, description="gateway Telegram")
 
 
+class MonitorConfig(BaseModel):
+    """Mode monitor (FR-SCH-03): skrip murah, agent dibangunkan hanya di atas ambang."""
+
+    model_config = _FROZEN
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="nama job monitor")
+    every: str = Field(default="5m", description="interval durasi, mis. 5m atau 1h")
+    symbols: tuple[str, ...] = Field(min_length=1, max_length=20, description="simbol dipantau")
+    move_pct: Money = Field(
+        default=Decimal("2"), gt=0, le=50, description="ambang pergerakan harga (%) sejak bangun"
+    )
+
+    @model_validator(mode="after")
+    def _duration(self) -> Self:
+        if not _is_duration(self.every):
+            raise ValueError("monitor 'every' must be a duration such as 5m or 1h")
+        return self
+
+
+class SchedulerConfig(BaseModel):
+    model_config = _FROZEN
+
+    timezone: str = Field(default="Asia/Jakarta", description="zona waktu jadwal cron")
+    weekly_report: str | None = Field(
+        default="0 8 * * 1", description="cron evaluasi mingguan (FR-EVAL-05); null = mati"
+    )
+    monitors: tuple[MonitorConfig, ...] = Field(default=(), description="job mode monitor")
+
+    @model_validator(mode="after")
+    def _valid(self) -> Self:
+        from taos.scheduler.schedule import Schedule, ScheduleError  # noqa: PLC0415 - cegah siklus
+
+        try:
+            Schedule.parse("1m", timezone=self.timezone)
+            if self.weekly_report is not None:
+                Schedule.parse(self.weekly_report, timezone=self.timezone)
+        except ScheduleError as exc:
+            raise ValueError(str(exc)) from None
+        names = [m.name for m in self.monitors]
+        if len(names) != len(set(names)):
+            raise ValueError("monitor names must be unique")
+        return self
+
+
+def _is_duration(text: str) -> bool:
+    unit = text[-1:]
+    return unit in {"m", "h", "d"} and text[:-1].isdigit() and int(text[:-1]) > 0
+
+
 class HeartbeatConfig(BaseModel):
     model_config = _FROZEN
 
@@ -331,6 +380,9 @@ class TaosConfig(BaseModel):
     )
     risk: RiskConfig = Field(default_factory=RiskConfig, description="batas Risk Engine")
     gateway: GatewayConfig = Field(default_factory=GatewayConfig, description="gateway operator")
+    scheduler: SchedulerConfig = Field(
+        default_factory=SchedulerConfig, description="penjadwal job (F4-5)"
+    )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
     )
