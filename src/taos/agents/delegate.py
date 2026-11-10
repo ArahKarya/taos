@@ -7,13 +7,15 @@
 - Output child divalidasi sebagai AnalystBrief; tidak valid = kegagalan child.
 """
 
+import re
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from taos.agents.brief import AnalystBrief, BriefError, parse_brief
-from taos.agents.roles import FORBIDDEN_TOOLSETS, ROLES, Role, child_prompt
+from taos.agents.roles import FORBIDDEN_TOOLSETS, RESEARCH_TOPICS, ROLES, Role, child_prompt
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.llm.types import ModelClient
@@ -28,6 +30,9 @@ ITERATION_POOL = 40
 CHILD_ITERATIONS = 8
 GOAL_MAX = 200
 CONTEXT_MAX = 2000
+CHILD_DEADLINE_S = 240  # < CHILD_TIMEOUT_S tool (300 s)
+POOL_WINDOW_S = 900
+_PLAIN_QUESTION = re.compile(r"[A-Za-z ]{0,80}")
 
 
 class DelegationError(RuntimeError):
@@ -40,6 +45,7 @@ class DelegationLimits:
     iteration_pool: int = ITERATION_POOL
     child_iterations: int = CHILD_ITERATIONS
     max_output_tokens: int = 2048
+    deadline_s: int = CHILD_DEADLINE_S
 
 
 class Delegator:
@@ -51,8 +57,11 @@ class Delegator:
         model_name: str,
         model: ModelClient,
         registrars: Mapping[str, Registrar],
+        symbols: tuple[str, ...] = (),
         wrap_model: WrapModel | None = None,
         limits: DelegationLimits | None = None,
+        budget: Callable[[], str | None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._state_db = state_db
         self._profile = profile
@@ -64,42 +73,81 @@ class Delegator:
         self._slots = threading.BoundedSemaphore(self._limits.max_children)
         self._lock = threading.Lock()
         self._remaining = self._limits.iteration_pool
+        self._symbols = symbols
+        self._budget = budget  # budget LLM harian (R17/NFR-11) dicek sebelum tiap child
+        self._clock = clock
+        self._window_start = clock()
 
     @property
     def remaining_iterations(self) -> int:
         with self._lock:
             return self._remaining
 
-    def delegate(self, role: str, goal: str, context: str = "") -> dict[str, object]:
+    def delegate(
+        self,
+        role: str,
+        symbol: str,
+        topic: str = "",
+        question: str = "",
+        context: str = "",
+    ) -> dict[str, object]:
         spec = ROLES.get(role)
         if spec is None:
             raise DelegationError(f"unknown role {role!r}; use one of {', '.join(ROLES)}")
+        task = self._task(spec, symbol, topic, question, context)
+        if self._budget is not None and (reason := self._budget()):
+            raise DelegationError(f"not now: {reason}")
         iterations = self._reserve()
         if not self._slots.acquire(blocking=False):
             self._refund(iterations)
             raise DelegationError(f"at most {self._limits.max_children} analysts at once")
+        used = [0]
         try:
-            used, brief = self._run_child(spec, goal, context, iterations)
+            brief = self._run_child(spec, task, iterations, used)
         finally:
             self._slots.release()
-        self._refund(iterations - used)
-        return {"role": role, "brief": brief.model_dump(mode="json")}
+            # Jatah yang tidak terpakai selalu kembali, juga saat child gagal (review #99, M1).
+            self._refund(iterations - used[0])
+        return {"role": role, "symbol": symbol, "brief": brief.model_dump(mode="json")}
+
+    def _task(self, role: Role, symbol: str, topic: str, question: str, context: str) -> str:
+        if symbol not in self._symbols:
+            raise DelegationError(f"symbol must be one of {', '.join(self._symbols) or '(none)'}")
+        if role.receives_context:
+            lines = [f"Symbol: {symbol}", f"Goal: {' '.join(question.split())[:GOAL_MAX]}"]
+            if context.strip():
+                lines.append(
+                    f"Context from the portfolio manager:\n{context.strip()[:CONTEXT_MAX]}"
+                )
+            return "\n\n".join(lines)
+        if topic not in RESEARCH_TOPICS:
+            raise DelegationError(f"topic must be one of {', '.join(RESEARCH_TOPICS)}")
+        if not _PLAIN_QUESTION.fullmatch(question):
+            raise DelegationError(
+                "research questions may only contain letters and spaces (max 80, no numbers or "
+                "links): analysts that browse the web never receive account data"
+            )
+        base = symbol.split("/", 1)[0]
+        extra = f" Focus: {question.strip()}." if question.strip() else ""
+        return f"Research {base} ({symbol}), topic: {topic.replace('_', ' ')}.{extra}"
 
     def _reserve(self) -> int:
         with self._lock:
+            now = self._clock()
+            if now - self._window_start >= POOL_WINDOW_S:
+                # Kolam per jendela (pendekatan per giliran parent): chat panjang tidak mati.
+                self._window_start, self._remaining = now, self._limits.iteration_pool
             take = min(self._limits.child_iterations, self._remaining)
             if take <= 0:
-                raise DelegationError("delegation iteration budget for this session is used up")
+                raise DelegationError("delegation iteration budget is used up; try again later")
             self._remaining -= take
             return take
 
     def _refund(self, iterations: int) -> None:
         with self._lock:
-            self._remaining += max(0, iterations)
+            self._remaining = min(self._limits.iteration_pool, self._remaining + max(0, iterations))
 
-    def _run_child(
-        self, role: Role, goal: str, context: str, iterations: int
-    ) -> tuple[int, AnalystBrief]:
+    def _run_child(self, role: Role, task: str, iterations: int, used: list[int]) -> AnalystBrief:
         view = self._child_tools(role)
         prompt = SystemPrompt.of(child_prompt(role))
         settings = AgentSettings(
@@ -123,12 +171,20 @@ class Delegator:
                 tools=view.specs(),
                 settings=settings,
             )
-            result = agent.run_turn(_task(role, goal, context))
-            store.end_session(record.id)
+            # Child berhenti sendiri sebelum batas waktu tool parent (review #99, M3).
+            deadline = threading.Timer(self._limits.deadline_s, agent.interrupt.set, ("deadline",))
+            deadline.daemon = True
+            deadline.start()
+            try:
+                result = agent.run_turn(task)
+            finally:
+                deadline.cancel()
+                store.end_session(record.id)
         finally:
             store.close()
+        used[0] = result.iterations
         try:
-            return result.iterations, parse_brief(result.text, role.name)
+            return parse_brief(result.text, role.name)
         except BriefError as exc:
             raise DelegationError(f"{role.name} analyst failed: {exc}") from None
 
@@ -149,10 +205,3 @@ class Delegator:
         if leaked:
             raise DelegationError(f"child view must not contain {', '.join(sorted(leaked))}")
         return view
-
-
-def _task(role: Role, goal: str, context: str) -> str:
-    lines = [f"Goal: {' '.join(goal.split())[:GOAL_MAX]}"]
-    if role.receives_context and context.strip():
-        lines.append(f"Context from the portfolio manager:\n{context.strip()[:CONTEXT_MAX]}")
-    return "\n\n".join(lines)

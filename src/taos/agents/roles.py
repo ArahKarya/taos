@@ -6,6 +6,17 @@ from taos.agents.brief import Domain
 
 # Child tidak pernah memegang eksekusi, memori, delegasi, notifikasi, atau data privat (FR-SUB-02).
 FORBIDDEN_TOOLSETS = frozenset({"trade", "memory", "delegate", "skill", "account", "journal"})
+# Topik riset tetap: child riset tidak pernah menerima teks bebas dari parent, jadi parent yang
+# terkena injeksi tidak bisa menyelundupkan saldo/PnL ke kueri pihak ketiga (review #99, H1).
+RESEARCH_TOPICS = (
+    "price_catalysts",
+    "regulation",
+    "etf_flows",
+    "macro_events",
+    "security_incidents",
+    "developer_activity",
+    "community_sentiment",
+)
 
 
 @dataclass(frozen=True)

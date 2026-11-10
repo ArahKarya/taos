@@ -9,6 +9,7 @@ from taos.config.schema import TaosConfig
 from taos.config.secrets import Secrets
 from taos.cost_tracking import CostRecordingModel
 from taos.llm.types import ModelClient
+from taos.llm_budget import budget_reason
 from taos.oms.costs import LlmCostLedger
 from taos.research.service import build_service
 from taos.tools.builtin.market import register_market_tools
@@ -57,5 +58,7 @@ def build_delegator(  # noqa: PLR0913 - perakitan, keyword-only
         model_name=config.llm.model,
         model=model,
         registrars=registrars,
+        symbols=trading.symbols,
         wrap_model=wrap,
+        budget=lambda: budget_reason(trading.oms, config),
     )
