@@ -95,6 +95,11 @@ src/taos/scheduler/  # job (durasi/cron/sekali), ledger eksekusi, catch-up, mode
   sebagai test integrasi.
 - 72 jam di Pi tanpa job ganda (ledger diperiksa).
 
+**Status (10 Nov 2026):** S2 dan S3 = `tests/acceptance/`. S2 menemukan bug: R15/R16 hanya aktif
+saat ada order baru (#85, diperbaiki: pemeriksaan tiap snapshot PnL). Uji 72 jam dimulai di Pi
+10 Nov 10:07 WIB (profil binance-testnet, shadow); diperiksa dengan
+`taos jobs --profile binance-testnet` (`duplicate slots: 0`, tanpa run `running` macet).
+
 ## Kriteria penerimaan F4
 
 - [ ] CI (lokal) hijau; coverage `rpc/`, `gateway/`, `scheduler/` ≥ 90%; `risk/` dan `oms/` ≥ 95%.
