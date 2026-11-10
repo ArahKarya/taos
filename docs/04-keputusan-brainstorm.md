@@ -33,6 +33,11 @@ dari log ini.
 | B25 | 2026-11-09 | LLM (F4) | **9router di Pi** lewat provider `openai_compat` (`http://127.0.0.1:20128`) | Kunci `OPENAI_API_KEY` diketik operator di `.env` Pi. Setiap model wajib punya `llm.pricing` (boleh 0), karena R17 menolak pemakaian tanpa harga di luar paper |
 | B26 | 2026-11-09 | RPC daemon (F4) | **Unix socket dibangun sekarang** (FR-CLI-03) | CLI memakai RPC bila daemon hidup; `kill`/`panic` tetap punya jalur darurat langsung |
 | B27 | 2026-11-09 | Telegram (F4) | **Bot API mentah via `httpx`, short-poll**; `python-telegram-bot` LGPL dilarang | `api.telegram.org` diblokir dari jaringan rumah Pi: TAOS hanya menyediakan `gateway.telegram.base_url`; jalur jaringan urusan operator (B19) |
+| B28 | 2026-11-10 | Kurator (F5) | **Kurator boleh menaikkan dan menurunkan** status: `active → watch → archived` bila buruk, `watch → active` bila pulih; tidak pernah mengaktifkan `draft` atau menghidupkan `archived`, tidak pernah menghapus | Mingguan (min. 30 hari, 20 trade), `pinned` dikecualikan, backup `skills/.backup/`, laporan Telegram; `watch` = hanya exit |
+| B29 | 2026-11-10 | Memori (F5) | **Agent menulis catatan agent; review latar belakang tiap 10 giliran** dengan model aux | Batas karakter, scan rahasia, profil operator hanya lewat usulan yang dikonfirmasi operator; budget dicek |
+| B30 | 2026-11-10 | Skill buatan agent (F5) | **Draft saja**: agent membuat/menambal SKILL.md berstatus `draft`, `created_by: agent` | Hanya operator yang mengaktifkan; strategi buatan agent hanya jalan di paper sampai dipromosikan (FR-SKL-03) |
+| B31 | 2026-11-10 | Sub-agent (F5) | **Tiga role**: `technical_scanner`, `macro_news`, `sentiment` | `whale_onchain` ditunda ke F7 (belum ada sumber on-chain); child tanpa trade/memory/delegate/notifikasi |
+| B32 | 2026-11-10 | Skrip skill (F5) | **Tetap tidak dieksekusi** (B18 ditinjau ulang, dipertahankan) | `scripts/`/`references/` hanya dibaca `skill_view`; sinyal dari pustaka bawaan |
 
 ## Topik terbuka (didiskusikan terpisah)
 
