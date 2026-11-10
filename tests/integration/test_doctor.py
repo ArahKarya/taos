@@ -405,3 +405,22 @@ def test_live_llm_check_without_key_is_skipped_as_warning() -> None:
 
     assert check.status == "warn"
     assert seen == []
+
+
+def test_pending_migration_only_warns() -> None:
+    """#82: upgrade membawa migrasi baru; `taos run` menerapkannya, doctor (ExecStartPre di Pi)
+    tidak boleh menghalangi layanan start."""
+    paths = _init()
+    conn = sqlite3.connect(paths.state_db)
+    conn.execute(
+        "DELETE FROM schema_version WHERE version = (SELECT MAX(version) FROM schema_version)"
+    )
+    conn.commit()
+    conn.close()
+
+    report = run_doctor("demo")
+    check = _by_name(report)["databases"]
+
+    assert check.status == "warn"
+    assert "state.db" in check.detail
+    assert "migrated" in check.detail
