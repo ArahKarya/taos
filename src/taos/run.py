@@ -211,6 +211,7 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
     telegram = config.gateway.telegram
     if telegram.notify_level == "none":
         return
+    notifier: Notifier | None = None
     try:
         notifier = Notifier(
             paths,
@@ -220,6 +221,8 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
         )
         outbox = Outbox(paths.state_db, send, header=f"TAOS · {paths.name} · {config.mode}")
     except Exception as exc:
+        if notifier is not None:
+            notifier.close()
         _log.exception("notifications could not start")
         write(f"Telegram notifications off: {type(exc).__name__} (see logs)")
         return

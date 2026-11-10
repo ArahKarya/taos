@@ -19,6 +19,13 @@ class ReconciliationWatch:
         self._mismatch: dict[str, str] = {}
         self._stale: set[str] = set()
 
+    def snapshot(self) -> tuple[dict[str, int], dict[str, str], set[str]]:
+        return dict(self._errors), dict(self._mismatch), set(self._stale)
+
+    def restore(self, state: tuple[dict[str, int], dict[str, str], set[str]]) -> None:
+        """Dipanggil bila commit tahap gagal: baris yang sama dibaca ulang tanpa dedupe palsu."""
+        self._errors, self._mismatch, self._stale = dict(state[0]), dict(state[1]), set(state[2])
+
     def read(self, conn: sqlite3.Connection, cursor: int) -> tuple[list[Notice], int]:
         rows = conn.execute(
             "SELECT rowid, venue, status, diffs_json FROM reconciliations"

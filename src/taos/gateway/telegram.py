@@ -39,8 +39,9 @@ class TelegramError(RuntimeError):
 
     @property
     def permanent(self) -> bool:
-        """Chat tidak ada / bot diblokir: mengulang tidak akan pernah berhasil."""
-        return self.status in {400, 403}
+        """Bot diblokir (403) atau chat tidak ada: mengulang tidak akan pernah berhasil. 400 lain
+        (mis. teks rusak) tidak dianggap permanen agar antrian kill switch tidak ikut terhapus."""
+        return self.status == 403 or (self.status == 400 and "chat not found" in str(self))
 
 
 class TelegramAdapter:

@@ -357,6 +357,33 @@ def test_failing_stage_does_not_lose_other_notices(
     assert "Daily summary" in sink.joined()
 
 
+def test_mismatch_survives_a_failed_commit(
+    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Commit state.db gagal: baris dibaca ulang dan tidak dianggap duplikat (review #81 r2, M1)."""
+    import taos.gateway.notifier as notifier_module  # noqa: PLC0415
+
+    sink = Sink()
+    notifier = _notifier(runtime, sink, level="errors")
+    real = notifier_module.enqueue
+    failed: list[int] = []
+
+    def flaky(conn: sqlite3.Connection, recipients: object, texts: list[str], **kw: object) -> None:
+        if any("mismatch" in t for t in texts) and not failed:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        real(conn, recipients, texts, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(notifier_module, "enqueue", flaky)
+    runtime.oms.journal.record_reconciliation("paper", "mismatch", [{"asset": "BTC"}], [])
+    notifier.tick()
+    assert failed
+    assert "mismatch" not in sink.joined()
+
+    notifier.tick()
+    assert "mismatch on paper" in sink.joined()
+
+
 # --- ringkasan harian ---------------------------------------------------------------------
 
 
@@ -496,6 +523,40 @@ def test_outbox_honours_retry_after_and_keeps_retrying() -> None:
     assert 37 in waits
     assert max(waits) <= 60
     assert len(send.sent) == 1
+
+
+def test_transient_failure_for_one_chat_does_not_delay_another() -> None:
+    paths = _profile()
+    _queue(paths, (1, 2), "kill switch on")
+    waits: list[float] = []
+    send = FakeSend(fail={1: TelegramError("sendMessage: ConnectTimeout")})
+
+    _outbox(paths, send, waits).flush_once()
+
+    assert [chat for chat, _ in send.sent] == [2]
+    assert waits == [1]  # hanya jeda laju setelah kirim, bukan backoff
+
+
+def test_other_400_errors_keep_the_queue() -> None:
+    paths = _profile()
+    _queue(paths, (1,), "kill switch on")
+    send = FakeSend(fail={1: TelegramError("sendMessage: HTTP 400 Bad Request", status=400)})
+    outbox = _outbox(paths, send)
+
+    outbox.flush_once()
+    outbox.flush_once()
+
+    assert len(send.sent) == 1
+
+
+def test_failed_commit_does_not_wedge_the_connection() -> None:
+    paths = _profile()
+    with closing(db.open_database(paths.state_db, "state")) as conn:
+        with pytest.raises(sqlite3.IntegrityError), transaction(conn):
+            conn.execute("INSERT INTO notify_dropped (chat_id, count) VALUES (1, -1)")
+        assert not conn.in_transaction
+        with transaction(conn):
+            enqueue(conn, (1,), ["ok"])
 
 
 def test_outbox_drops_oldest_when_full_and_says_so() -> None:

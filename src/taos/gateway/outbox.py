@@ -30,10 +30,13 @@ def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield conn
+        conn.execute("COMMIT")
     except BaseException:
-        conn.execute("ROLLBACK")
+        # Termasuk COMMIT yang gagal (SQLITE_BUSY): koneksi tidak boleh tertinggal di tengah
+        # transaksi, atau setiap BEGIN berikutnya gagal (review #81 r2, L1).
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         raise
-    conn.execute("COMMIT")
 
 
 def enqueue(
@@ -98,14 +101,18 @@ class Outbox:
             "SELECT DISTINCT chat_id FROM notify_outbox ORDER BY chat_id"
         ).fetchall()
         progressed = False
+        failure: TelegramError | None = None
         for (chat_id,) in chats:
             try:
                 progressed = self._flush_chat(int(chat_id)) or progressed
             except TelegramError as exc:
-                self._on_error(int(chat_id), exc)
-                return False
+                # Chat lain tetap dicoba; jeda hanya bila tidak ada yang berhasil (r2, L3).
+                if not self._discard_if_permanent(int(chat_id), exc):
+                    failure = exc
         if progressed:
             self._failures = 0
+        elif failure is not None:
+            self._back_off(failure)
         return progressed
 
     def _flush_chat(self, chat_id: int) -> bool:
@@ -151,13 +158,16 @@ class Outbox:
         parts.extend(texts)
         return "\n\n".join(parts)
 
-    def _on_error(self, chat_id: int, exc: TelegramError) -> None:
-        if exc.permanent:
-            # Bot diblokir / chat tidak ada: tidak akan pernah terkirim, jangan tahan antrian.
-            with transaction(self._conn):
-                self._conn.execute("DELETE FROM notify_outbox WHERE chat_id = ?", (chat_id,))
-            _log.error("notifications to chat %s discarded: %s", chat_id, exc)
-            return
+    def _discard_if_permanent(self, chat_id: int, exc: TelegramError) -> bool:
+        if not exc.permanent:
+            return False
+        # Bot diblokir / chat tidak ada: tidak akan pernah terkirim, jangan tahan antrian.
+        with transaction(self._conn):
+            self._conn.execute("DELETE FROM notify_outbox WHERE chat_id = ?", (chat_id,))
+        _log.error("notifications to chat %s discarded: %s", chat_id, exc)
+        return True
+
+    def _back_off(self, exc: TelegramError) -> None:
         self._failures += 1
         wait = exc.retry_after_s or min(MAX_BACKOFF_S, 2**self._failures)
         _log.warning("notification send failed: %s; retrying in %ss", exc, wait)

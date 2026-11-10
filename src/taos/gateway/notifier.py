@@ -11,7 +11,6 @@ pertama mulai dari baris terakhir, jadi riwayat lama tidak dibanjirkan ke operat
 """
 
 import logging
-import sqlite3
 import time as _time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -92,9 +91,12 @@ class Notifier(Periodic):
             ("daily_summary", lambda: self._digest(now)),
         ]
         for name, run in stages:
+            # Status kesehatan di memori ikut dikembalikan bila tahap gagal (review #81 r2, M1).
+            saved = self._recon.snapshot()
             try:
                 self._commit(run(), now)
-            except (sqlite3.Error, ValueError, TypeError, ArithmeticError):
+            except Exception:  # satu tahap rusak tidak boleh menghentikan tahap lain
+                self._recon.restore(saved)
                 self._log_failure(name)
 
     def _commit(self, stage: _Stage, now: datetime) -> None:
