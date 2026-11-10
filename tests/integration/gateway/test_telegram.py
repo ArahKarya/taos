@@ -473,3 +473,18 @@ def test_taos_run_routes_free_text_to_the_agent(telegram: FakeTelegram) -> None:
     assert "Thinking..." in telegram.replies()
     assert "Market is calm." in telegram.replies()
     assert any("free chat on" in line for line in output)
+
+
+def test_operator_commands_are_logged_without_content(
+    telegram: FakeTelegram, runtime: TradingRuntime, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#70: "kok tidak dibalas" harus bisa ditelusuri dari log, tanpa mencatat isi pesan."""
+    service = _service(telegram, runtime)
+
+    with caplog.at_level(logging.INFO):
+        _say(service, telegram, "/status")
+        _say(service, telegram, "rahasia saya 12345")
+
+    assert "gateway: /status from operator" in caplog.text
+    assert "gateway: free text from operator" in caplog.text
+    assert "rahasia" not in caplog.text

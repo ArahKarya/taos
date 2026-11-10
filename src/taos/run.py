@@ -23,11 +23,14 @@ from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory
 from taos.gateway.commands import CommandRouter
+from taos.gateway.notifier import Notifier
+from taos.gateway.outbox import Outbox
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
 from taos.live_runtime import ClientFactory, build_live_runtime
 from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
+from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
 from taos.obs.logging import configure_logging, shutdown_logging
 from taos.rpc.handlers import DaemonControl, daemon_handlers
@@ -182,11 +185,51 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
         stack.callback(desk.stop)
     control = DaemonControl(runtime, actor="operator:telegram")
     router = CommandRouter(control, paths, allowed_user_ids=telegram.allowed_user_ids, desk=desk)
+    # Kursor notifier dibuat sebelum gateway mulai polling: /kill pertama tidak boleh dianggap
+    # riwayat lama (start pertama mulai dari baris terakhir journal).
+    _serve_notifier(paths, config, runtime, stack, send=adapter.send, write=write)
     service = GatewayService(adapter, router, poll_interval_s=telegram.poll_interval_s)
     service.start()
     stack.callback(service.stop)  # LIFO: loop berhenti dulu, lalu desk, lalu klien HTTP
     chat = "free chat on" if desk is not None else "free chat off (no LLM key)"
     write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s), {chat})")
+
+
+def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
+    paths: ProfilePaths,
+    config: TaosConfig,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    *,
+    send: Callable[[int, str], None],
+    write: Callable[[str], None],
+) -> None:
+    """Notifikasi FR-GW-05 (F4-4): thread notifier + outbox, terpisah dari jalur trading.
+
+    Gagal menyiapkan notifikasi tidak boleh menghentikan daemon trading (review #81, M3).
+    """
+    telegram = config.gateway.telegram
+    if telegram.notify_level == "none":
+        return
+    notifier: Notifier | None = None
+    try:
+        notifier = Notifier(
+            paths,
+            config,
+            venues=(runtime.venue.name,),
+            budget=lambda: budget_exhausted(runtime.oms, config),
+        )
+        outbox = Outbox(paths.state_db, send, header=f"TAOS · {paths.name} · {config.mode}")
+    except Exception as exc:
+        if notifier is not None:
+            notifier.close()
+        _log.exception("notifications could not start")
+        write(f"Telegram notifications off: {type(exc).__name__} (see logs)")
+        return
+    outbox.start()
+    stack.callback(outbox.stop)
+    notifier.start()
+    stack.callback(notifier.close)  # LIFO: notifier berhenti dulu, lalu outbox
 
 
 def _agent_desk(

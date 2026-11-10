@@ -74,6 +74,8 @@ class CommandRouter:
         if message.user_id not in self._allowed or message.chat_id != message.user_id:
             self._note_stranger(message.user_id)
             return None
+        # Hanya nama perintah dari operator, tanpa isi: cukup untuk menelusuri "kok tidak dibalas".
+        _log.info("gateway: %s from operator %s", _kind(message.text), message.user_id)
         stale = self._staleness(message.sent_at)
         if stale:
             return stale
@@ -249,3 +251,11 @@ def _position_line(row: dict[str, str]) -> str:
         f"{row['venue']} {row['symbol']} qty={row['qty']} entry={row['avg_entry']}"
         f" stop={row['stop']} ({row['stop_mode']})"
     )
+
+
+def _kind(text: str) -> str:
+    word = text.strip().split(maxsplit=1)[0] if text.strip() else ""
+    if not word.startswith("/"):
+        return "free text"
+    command = word.split("@", 1)[0][:32]
+    return command if command[1:].isalnum() else "/<invalid>"

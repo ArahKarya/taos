@@ -36,7 +36,7 @@ class GatewayService:
             messages = self._adapter.poll()
         except TelegramError as exc:
             self._backoff = min(MAX_BACKOFF_S, max(MIN_BACKOFF_S, self._backoff * 2))
-            wait = self._adapter.retry_after_s or self._backoff
+            wait = exc.retry_after_s or self._backoff
             _log.warning("gateway poll failed: %s; retrying in %ss", exc, wait)
             self._sleep(wait)
             return
