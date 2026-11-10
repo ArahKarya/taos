@@ -129,7 +129,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     report = load_strategies(paths.skills)
     for path, error in report.errors:
         write(f"Skipped strategy {path.parent.name}: {error}")
-    active = report.active()
+    active = _runnable(report.active(), config, write)
     try:
         stack.enter_context(profile_lock(paths))
         runtime = _runtime(paths, config, source=source, client_factory=client_factory, write=write)
@@ -162,6 +162,22 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     serve_scheduler(paths, config, runtime, stack, write=write, desk=desk)
     write(_summary(report, active))
     return runner
+
+
+def _runnable(
+    active: tuple[Strategy, ...], config: TaosConfig, write: Callable[[str], None]
+) -> tuple[Strategy, ...]:
+    """FR-SKL-03: strategi buatan agent hanya berjalan di paper sampai operator mengambil alih
+    (`created_by: operator` setelah ditinjau). Fail-closed: dilewati, bukan dijalankan."""
+    if config.mode == "paper":
+        return active
+    blocked = [s.spec.name for s in active if s.spec.created_by == "agent"]
+    for name in blocked:
+        write(
+            f"Skipped strategy {name}: created by the agent, runs on paper only "
+            "(review it and set created_by: operator to run it here)"
+        )
+    return tuple(s for s in active if s.spec.created_by != "agent")
 
 
 def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses

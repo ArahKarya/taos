@@ -31,6 +31,7 @@ from taos.tools.builtin.debug import register_debug_tools
 from taos.tools.builtin.memory_tools import register_memory_tools
 from taos.tools.builtin.research import TOOLSET as RESEARCH_TOOLSET
 from taos.tools.builtin.research import register_research_tools
+from taos.tools.builtin.skill_tools import register_skill_tools
 from taos.tools.builtin.trading import (
     TRADING_TOOLSETS,
     register_trading_tools,
@@ -220,6 +221,7 @@ def _tool_view(
     registry = ToolRegistry()
     register_debug_tools(registry)
     register_memory_tools(registry, setup.paths.state_db)
+    register_skill_tools(registry, setup.paths.skills)
     if trading is not None:
         register_trading_tools(registry, trading)
     if RESEARCH_TOOLSET in toolsets:
@@ -233,7 +235,7 @@ def _tool_view(
 
 
 # memory: catatan/profil operator bisa memuat detail trade dan preferensi (review #96, M1).
-_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal", "memory"})
+_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal", "memory", "skill"})
 
 
 def _check_combination(toolsets: tuple[str, ...]) -> None:
