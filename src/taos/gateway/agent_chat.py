@@ -15,7 +15,10 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+from taos.agents.wiring import build_delegator
+from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.config.secrets import Secrets, SecretsError, load_secrets
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.cost_tracking import CostRecordingModel
@@ -26,6 +29,7 @@ from taos.memory.wiring import session_memory
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.runtime import TradingRuntime
+from taos.tools.builtin.delegate_tools import register_delegate_tools
 from taos.tools.builtin.memory_tools import register_memory_tools
 from taos.tools.builtin.skill_tools import register_skill_tools
 from taos.tools.builtin.trading import register_trading_tools, unread_order_checker
@@ -56,7 +60,7 @@ def build_agent_factory(
         register_trading_tools(registry, trading)
         register_memory_tools(registry, runtime.paths.state_db)
         register_skill_tools(registry, runtime.paths.skills)
-        view = registry.view(toolsets)
+        view = registry.view(tuple(t for t in toolsets if t != "delegate"))
         memory = session_memory(runtime.paths, trading.symbols, toolsets)
         inputs = inputs_from_config(
             runtime.paths.name, config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
@@ -69,6 +73,14 @@ def build_agent_factory(
             system_prompt=prompt.text,
             toolsets=toolsets,
         )
+        if "delegate" in toolsets:
+            # Registry baru: delegate butuh id sesi parent untuk mencatat biaya child.
+            delegator = build_delegator(
+                paths=runtime.paths, config=config, secrets=_secrets(runtime.paths),
+                trading=trading, model=model, parent_session_id=record.id,
+            )  # fmt: skip
+            register_delegate_tools(registry, delegator)
+            view = registry.view(toolsets)
         # Biaya chat masuk llm_costs: sumber R17 dan budget harian.
         recording = CostRecordingModel(model, LlmCostLedger.for_oms(runtime.oms), record.id)
         return Agent(
@@ -87,6 +99,14 @@ def build_agent_factory(
         )
 
     return make
+
+
+def _secrets(paths: ProfilePaths) -> Secrets | None:
+    """Child riset butuh kunci sumber riset; tanpa .env yang terbaca, riset tidak tersedia."""
+    try:
+        return load_secrets(paths.env)
+    except SecretsError:
+        return None
 
 
 class AgentDesk:
