@@ -12,3 +12,19 @@ CREATE TABLE notify_daily (
     sent_at TEXT NOT NULL,
     PRIMARY KEY (kind, day)
 ) STRICT;
+
+-- Antrian keluar persisten, satu baris per penerima: dihapus hanya setelah Telegram menerima,
+-- jadi restart atau Telegram yang tak terjangkau tidak menghilangkan notifikasi.
+CREATE TABLE notify_outbox (
+    id         INTEGER PRIMARY KEY,
+    chat_id    INTEGER NOT NULL,
+    text       TEXT NOT NULL,
+    created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX idx_notify_outbox_chat ON notify_outbox (chat_id, id);
+
+-- Jumlah notifikasi yang dibuang karena antrian penuh, disebut di pesan berikutnya.
+CREATE TABLE notify_dropped (
+    chat_id INTEGER PRIMARY KEY,
+    count   INTEGER NOT NULL CHECK (count >= 0)
+) STRICT;

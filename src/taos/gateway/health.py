@@ -12,8 +12,11 @@ STALE_AFTER = timedelta(minutes=10)  # loop rekonsiliasi 60 s; 10 menit tanpa ha
 class ReconciliationWatch:
     """Membaca baris rekonsiliasi baru; menyimpan status beruntun per venue di memori."""
 
-    def __init__(self) -> None:
+    def __init__(self, venues: tuple[str, ...] | None = None) -> None:
+        # None: semua venue di journal; selain itu hanya venue profil (riwayat venue lama diam).
+        self._venues = None if venues is None else frozenset(venues)
         self._errors: dict[str, int] = {}
+        self._mismatch: dict[str, str] = {}
         self._stale: set[str] = set()
 
     def read(self, conn: sqlite3.Connection, cursor: int) -> tuple[list[Notice], int]:
@@ -24,6 +27,8 @@ class ReconciliationWatch:
         ).fetchall()
         notices: list[Notice] = []
         for _rowid, venue, status, diffs in rows:
+            if self._venues is not None and str(venue) not in self._venues:
+                continue
             notice = self._on_result(str(venue), str(status), str(diffs))
             if notice is not None:
                 notices.append(notice)
@@ -31,31 +36,46 @@ class ReconciliationWatch:
 
     def _on_result(self, venue: str, status: str, diffs: str) -> Notice | None:
         if status == "error":
-            count = self._errors.get(venue, 0) + 1
-            self._errors[venue] = count
-            if count == ERROR_STREAK:
-                return Notice(
-                    "errors",
-                    f"⚠️ Venue {venue}: reconciliation failing {count} times in a row"
-                    f" ({_summary(diffs)}). New orders are blocked until it recovers.",
-                )
-            return None
+            return self._on_error(venue, diffs)
         streak = self._errors.pop(venue, 0)
         if status == "mismatch":
-            return Notice(
-                "errors",
-                f"🚨 Reconciliation mismatch on {venue}: {_summary(diffs)}."
-                " New orders on this venue are blocked; check `taos status`.",
-            )
+            return self._on_mismatch(venue, diffs)
+        if self._mismatch.pop(venue, None) is not None:
+            return Notice("errors", f"✅ Venue {venue}: reconciliation matches again")
         if streak >= ERROR_STREAK:
             return Notice("errors", f"✅ Venue {venue}: reconciliation recovered")
         return None
+
+    def _on_error(self, venue: str, diffs: str) -> Notice | None:
+        count = self._errors.get(venue, 0) + 1
+        self._errors[venue] = count
+        if count != ERROR_STREAK:
+            return None
+        return Notice(
+            "errors",
+            f"⚠️ Venue {venue}: reconciliation failing {count} times in a row"
+            f" ({_summary(diffs)}). New orders are blocked until it recovers.",
+        )
+
+    def _on_mismatch(self, venue: str, diffs: str) -> Notice | None:
+        # Loop mencatat tiap 60 s: selisih yang sama tidak diulang tiap menit (review #81, M4).
+        summary = _summary(diffs)
+        if self._mismatch.get(venue) == summary:
+            return None
+        self._mismatch[venue] = summary
+        return Notice(
+            "errors",
+            f"🚨 Reconciliation mismatch on {venue}: {summary}."
+            " New orders on this venue are blocked; check `taos status`.",
+        )
 
     def stale(self, conn: sqlite3.Connection, now: datetime) -> list[Notice]:
         rows = conn.execute("SELECT venue, MAX(at) FROM reconciliations GROUP BY venue").fetchall()
         notices: list[Notice] = []
         for venue, at in rows:
             name = str(venue)
+            if self._venues is not None and name not in self._venues:
+                continue
             age = now - datetime.fromisoformat(str(at))
             if age < STALE_AFTER:
                 self._stale.discard(name)

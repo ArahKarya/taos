@@ -1,9 +1,12 @@
 """F4-4 (#70): notifikasi FR-GW-05 dari journal, notify_level, ringkasan harian."""
 
+import sqlite3
 import threading
 from collections.abc import Callable, Iterator
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
@@ -11,8 +14,9 @@ from taos.config.profile import ProfilePaths, init_profile
 from taos.config.schema import TaosConfig
 from taos.domain.types import OrderIntent
 from taos.gateway.notifier import Notifier
-from taos.gateway.outbox import Outbox
+from taos.gateway.outbox import Outbox, enqueue, transaction
 from taos.gateway.telegram import TelegramError
+from taos.journal import db
 from taos.oms.journal import WIB
 from taos.runtime import TradingRuntime, build_paper_runtime
 from tests.integration.test_operator import FakeSource
@@ -23,13 +27,30 @@ OPERATOR = 42
 
 
 class Sink:
-    """Pengganti Outbox: menampung teks yang lolos filter notify_level."""
+    """Membaca antrian outbox di state.db untuk operator (baris setelah sink dipasang)."""
 
     def __init__(self) -> None:
-        self.texts: list[str] = []
+        self._db: Path | None = None
+        self._after = 0
 
-    def put(self, text: str) -> None:
-        self.texts.append(text)
+    def bind(self, paths: ProfilePaths) -> None:
+        if self._db is not None:
+            return  # sink yang sama dipakai lagi setelah restart: tetap dari titik awal
+        self._db = paths.state_db
+        with closing(db.open_database(paths.state_db, "state")) as conn:
+            self._after = int(
+                conn.execute("SELECT COALESCE(MAX(id), 0) FROM notify_outbox").fetchone()[0]
+            )
+
+    @property
+    def texts(self) -> list[str]:
+        assert self._db is not None
+        with closing(db.open_database(self._db, "state")) as conn:
+            rows = conn.execute(
+                "SELECT text FROM notify_outbox WHERE chat_id = ? AND id > ? ORDER BY id",
+                (OPERATOR, self._after),
+            ).fetchall()
+        return [str(r[0]) for r in rows]
 
     def joined(self) -> str:
         return "\n".join(self.texts)
@@ -68,10 +89,18 @@ def _notifier(
             "gateway": {"telegram": {"allowed_user_ids": [OPERATOR], "notify_level": level}},
         }
     )
+    sink.bind(rt.paths)
     kwargs: dict[str, object] = {}
     if clock is not None:
         kwargs["clock"] = clock
-    return Notifier(rt.paths, config, sink, budget=budget, interval_s=0, **kwargs)  # type: ignore[arg-type]
+    return Notifier(
+        rt.paths,
+        config,
+        venues=("paper",),
+        budget=budget,
+        interval_s=0,
+        **kwargs,  # type: ignore[arg-type]
+    )
 
 
 def _buy(rt: TradingRuntime, symbol: str = SYMBOL) -> bool:
@@ -257,6 +286,77 @@ def test_llm_budget_exhausted_is_reported_once_per_day(runtime: TradingRuntime) 
     assert sink.joined().count("LLM budget") == 1
 
 
+def test_unchanged_mismatch_is_not_repeated_every_minute(runtime: TradingRuntime) -> None:
+    sink = Sink()
+    notifier = _notifier(runtime, sink, level="errors")
+    journal = runtime.oms.journal
+    diffs = [{"asset": "BTC", "journal": "0.1", "venue": "0"}]
+
+    for _ in range(3):
+        journal.record_reconciliation("paper", "mismatch", diffs, [])
+        notifier.tick()
+    journal.record_reconciliation("paper", "ok", [], [])
+    notifier.tick()
+
+    text = sink.joined()
+    assert text.count("mismatch on paper") == 1
+    assert "matches again" in text
+
+
+def test_other_venues_history_is_ignored(runtime: TradingRuntime) -> None:
+    sink = Sink()
+    notifier = _notifier(runtime, sink, level="errors")
+
+    runtime.oms.journal.record_reconciliation("old-venue", "mismatch", [{"a": "1"}], [])
+    notifier.tick()
+
+    assert sink.texts == []
+
+
+def test_no_stale_alarm_right_after_a_long_downtime(runtime: TradingRuntime) -> None:
+    """Restart setelah mati > 10 menit: loop rekonsiliasi belum sempat jalan (review #81, M5)."""
+    runtime.oms.journal.record_reconciliation("paper", "ok", [], [])
+    now = [datetime.now(UTC) + timedelta(hours=2)]
+    sink = Sink()
+    notifier = _notifier(runtime, sink, level="errors", clock=lambda: now[0])
+
+    notifier.tick()
+    now[0] += timedelta(minutes=5)
+    notifier.tick()
+
+    assert "stale" not in sink.joined()
+
+
+def test_failing_stage_does_not_lose_other_notices(
+    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ringkasan harian gagal dibaca: notifikasi kill switch di tick yang sama tetap masuk antrian,
+    dan ringkasannya dicoba lagi tick berikutnya (review #81, H1)."""
+    import taos.gateway.notifier as notifier_module  # noqa: PLC0415
+
+    now = [_wib_today_at(6, 0, days=1)]
+    sink = Sink()
+    notifier = _notifier(runtime, sink, clock=lambda: now[0])
+    calls: list[int] = []
+    real = notifier_module.build_digest
+
+    def flaky(*args: object, **kwargs: object) -> str:
+        calls.append(1)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(notifier_module, "build_digest", flaky)
+    runtime.oms.killswitch.activate(mode="kill", trigger="R15", actor="system")
+    now[0] = _wib_today_at(7, 0, days=1)
+    notifier.tick()
+    assert "Kill switch ON" in sink.joined()
+    assert "Daily summary" not in sink.joined()
+
+    notifier.tick()
+    assert "Daily summary" in sink.joined()
+
+
 # --- ringkasan harian ---------------------------------------------------------------------
 
 
@@ -302,24 +402,35 @@ def test_daily_summary_respects_errors_level(runtime: TradingRuntime) -> None:
 
 
 class FakeSend:
-    def __init__(self, *, fail: int = 0) -> None:
+    def __init__(self, *, fail: dict[int, TelegramError] | None = None) -> None:
         self.sent: list[tuple[int, str]] = []
-        self.fail = fail
+        self.fail = dict(fail or {})
 
     def __call__(self, chat_id: int, text: str) -> None:
-        if self.fail:
-            self.fail -= 1
-            raise TelegramError("sendMessage: ConnectTimeout")
+        error = self.fail.pop(chat_id, None)
+        if error is not None:
+            raise error
         self.sent.append((chat_id, text))
 
 
-def test_outbox_batches_pending_notices_into_one_message() -> None:
-    send = FakeSend()
-    outbox = Outbox(send, (1, 2), header="TAOS demo (paper)", sleep=lambda _s: None)
+def _outbox(paths: ProfilePaths, send: FakeSend, waits: list[float] | None = None) -> Outbox:
+    sleep = waits.append if waits is not None else (lambda _s: None)
+    return Outbox(paths.state_db, send, header="TAOS demo (paper)", sleep=sleep)
 
-    outbox.put("first")
-    outbox.put("second")
-    outbox.flush_once()
+
+def _queue(
+    paths: ProfilePaths, chats: tuple[int, ...], *texts: str, max_pending: int = 200
+) -> None:
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        enqueue(conn, chats, texts, max_pending=max_pending)
+
+
+def test_outbox_batches_pending_notices_into_one_message() -> None:
+    paths = _profile()
+    send = FakeSend()
+    _queue(paths, (1, 2), "first", "second")
+
+    _outbox(paths, send).flush_once()
 
     assert [chat for chat, _ in send.sent] == [1, 2]
     text = send.sent[0][1]
@@ -328,48 +439,76 @@ def test_outbox_batches_pending_notices_into_one_message() -> None:
     assert "second" in text
 
 
-def test_outbox_retries_after_send_failure() -> None:
-    send = FakeSend(fail=1)
-    outbox = Outbox(send, (1,), header="h", sleep=lambda _s: None)
+def test_outbox_survives_restart_until_delivered() -> None:
+    """Telegram tak terjangkau lalu daemon restart: notifikasi tetap terkirim (review #81, M6)."""
+    paths = _profile()
+    _queue(paths, (1,), "kill switch on")
+    down = FakeSend(fail={1: TelegramError("sendMessage: ConnectTimeout")})
+    _outbox(paths, down).flush_once()
 
-    outbox.put("kill switch on")
-    outbox.flush_once()  # gagal: tetap di antrian
+    up = FakeSend()
+    outbox = _outbox(paths, up)
+    outbox.flush_once()
     outbox.flush_once()
 
+    assert len(up.sent) == 1
+    assert "kill switch on" in up.sent[0][1]
+
+
+def test_one_failing_recipient_does_not_duplicate_for_others() -> None:
+    paths = _profile()
+    _queue(paths, (1, 2), "kill switch on")
+    send = FakeSend(fail={2: TelegramError("sendMessage: ConnectTimeout")})
+    outbox = _outbox(paths, send)
+
+    outbox.flush_once()
+    outbox.flush_once()
+
+    assert [chat for chat, _ in send.sent] == [1, 2]
+
+
+def test_blocked_chat_is_discarded_without_blocking_others() -> None:
+    paths = _profile()
+    _queue(paths, (1, 2), "kill switch on")
+    blocked = TelegramError("sendMessage: HTTP 403 Forbidden: bot was blocked", status=403)
+    send = FakeSend(fail={1: blocked})
+    outbox = _outbox(paths, send)
+
+    outbox.flush_once()
+    outbox.flush_once()
+
+    assert [chat for chat, _ in send.sent] == [2]
+
+
+def test_outbox_honours_retry_after_and_keeps_retrying() -> None:
+    paths = _profile()
+    _queue(paths, (1,), "kill switch on")
+    waits: list[float] = []
+    send = FakeSend()
+    outbox = _outbox(paths, send, waits)
+    for _ in range(8):  # jauh melewati batas percobaan lama (5): tidak pernah dibuang
+        send.fail[1] = TelegramError("sendMessage: HTTP 429", status=429, retry_after_s=0)
+        outbox.flush_once()
+    send.fail[1] = TelegramError("sendMessage: HTTP 429", status=429, retry_after_s=37)
+    outbox.flush_once()
+    outbox.flush_once()
+
+    assert 37 in waits
+    assert max(waits) <= 60
     assert len(send.sent) == 1
 
 
 def test_outbox_drops_oldest_when_full_and_says_so() -> None:
+    paths = _profile()
+    _queue(paths, (1,), *(f"n{i}" for i in range(5)), max_pending=3)
     send = FakeSend()
-    outbox = Outbox(send, (1,), header="h", max_pending=3, sleep=lambda _s: None)
 
-    for i in range(5):
-        outbox.put(f"n{i}")
-    outbox.flush_once()
+    _outbox(paths, send).flush_once()
 
     text = send.sent[0][1]
     assert "n0" not in text
     assert "n4" in text
     assert "2 older notification(s) dropped" in text
-
-
-def test_put_never_blocks_while_send_hangs() -> None:
-    release = threading.Event()
-
-    def hanging_send(_chat: int, _text: str) -> None:
-        release.wait(5)
-
-    outbox = Outbox(hanging_send, (1,), header="h")
-    outbox.start()
-    try:
-        outbox.put("first")  # thread outbox tertahan di send
-        started = datetime.now(UTC)
-        for i in range(500):
-            outbox.put(f"n{i}")
-        assert datetime.now(UTC) - started < timedelta(seconds=1)
-    finally:
-        release.set()
-        outbox.stop()
 
 
 # --- perakitan di `taos run` --------------------------------------------------------------
@@ -411,6 +550,44 @@ def test_taos_run_sends_kill_switch_notification() -> None:
     assert notices, (output, telegram.replies())
     assert "Kill switch ON" in notices[0]
     assert "by operator:telegram" in notices[0]
+
+
+def test_taos_run_keeps_trading_when_notifications_fail(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Notifier gagal dibuat (mis. state.db terkunci): daemon tetap jalan (review #81, M3)."""
+    import taos.run as run_module  # noqa: PLC0415
+    from tests.integration.gateway.fake_telegram import OPERATOR as TG_OPERATOR  # noqa: PLC0415
+    from tests.integration.gateway.fake_telegram import TOKEN, FakeTelegram  # noqa: PLC0415
+
+    def broken(*_args: object, **_kwargs: object) -> Notifier:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(run_module, "Notifier", broken)
+    telegram = FakeTelegram()
+    paths = init_profile("demo").paths
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n"
+        f"gateway:\n  telegram:\n    allowed_user_ids: [{TG_OPERATOR}]\n",
+        encoding="utf-8",
+    )
+    paths.env.write_text(f"TELEGRAM_BOT_TOKEN={TOKEN}\n", encoding="utf-8")
+    paths.env.chmod(0o600)
+    stop = threading.Event()
+    output: list[str] = []
+    codes: list[int] = []
+    thread = threading.Thread(target=lambda: codes.append(run_module.run_profile(
+        run_module.RunOptions("demo", tick_interval_s=0.01), write=output.append, stop=stop,
+        market_source=FakeSource(), telegram_client=telegram.client(),  # type: ignore[arg-type]
+    )))  # fmt: skip
+    thread.start()
+    deadline = datetime.now(UTC) + timedelta(seconds=10)
+    while datetime.now(UTC) < deadline and not any("TAOS run" in line for line in output):
+        threading.Event().wait(0.05)
+    stop.set()
+    thread.join(15)
+
+    assert codes == [0], output
+    assert any("Telegram notifications off: OperationalError" in line for line in output)
+    assert any("Telegram gateway on" in line for line in output)
 
 
 def _notices(replies: list[str]) -> list[str]:

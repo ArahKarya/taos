@@ -1,114 +1,167 @@
-"""Antrian keluar notifikasi (F4-4): `put` tidak pernah memblokir, pengiriman di thread sendiri.
+"""Antrian keluar notifikasi (F4-4) di state.db, dikirim oleh thread sendiri.
 
-Beberapa notifikasi yang menunggu digabung jadi satu pesan, supaya tetap di bawah batas laju
-Telegram (sekitar satu pesan per detik per chat) saat banyak event datang bersamaan. Antrian
-dibatasi; bila penuh, yang tertua dibuang dan pesan berikutnya menyebut jumlahnya.
+Notifier menulis antrian dalam transaksi yang sama dengan kursor journal, lalu outbox menghapus
+baris hanya setelah Telegram menerimanya: restart, crash, atau Telegram yang tak terjangkau
+tidak menghilangkan notifikasi (review #81, H1/M6). Satu baris per penerima, jadi penerima yang
+gagal tidak membuat penerima lain menerima pesan ganda (H2). Notifikasi yang menunggu untuk satu
+chat digabung jadi satu pesan, supaya tetap di bawah batas laju Telegram.
 """
 
 import logging
+import sqlite3
 import threading
-from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+
+from taos.gateway.telegram import TelegramError
+from taos.journal import db
 
 _log = logging.getLogger("taos.gateway")
-MAX_PENDING = 200
+MAX_PENDING = 200  # per chat; yang tertua dibuang dan jumlahnya disebut di pesan berikutnya
 MAX_CHARS = 3500  # di bawah batas 4096 karakter Telegram, termasuk header
-MAX_ATTEMPTS = 5
 MAX_BACKOFF_S = 60
 
 
+@contextmanager
+def transaction(conn: sqlite3.Connection) -> Generator[sqlite3.Connection]:
+    """Koneksi `db.connect` autocommit: transaksi selalu eksplisit."""
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield conn
+    except BaseException:
+        conn.execute("ROLLBACK")
+        raise
+    conn.execute("COMMIT")
+
+
+def enqueue(
+    conn: sqlite3.Connection,
+    recipients: Sequence[int],
+    texts: Sequence[str],
+    *,
+    max_pending: int = MAX_PENDING,
+) -> None:
+    """Tambah notifikasi; dipanggil di dalam transaksi pemanggil."""
+    now = datetime.now(UTC).isoformat()
+    for chat_id in recipients:
+        conn.executemany(
+            "INSERT INTO notify_outbox (chat_id, text, created_at) VALUES (?, ?, ?)",
+            [(chat_id, text[:MAX_CHARS], now) for text in texts],
+        )
+        _trim(conn, chat_id, max_pending)
+
+
+def _trim(conn: sqlite3.Connection, chat_id: int, max_pending: int) -> None:
+    excess = int(
+        conn.execute(
+            "SELECT COUNT(*) - ? FROM notify_outbox WHERE chat_id = ?", (max_pending, chat_id)
+        ).fetchone()[0]
+    )
+    if excess <= 0:
+        return
+    conn.execute(
+        "DELETE FROM notify_outbox WHERE id IN (SELECT id FROM notify_outbox WHERE chat_id = ?"
+        " ORDER BY id LIMIT ?)",
+        (chat_id, excess),
+    )
+    conn.execute(
+        "INSERT INTO notify_dropped (chat_id, count) VALUES (?, ?)"
+        " ON CONFLICT (chat_id) DO UPDATE SET count = count + excluded.count",
+        (chat_id, excess),
+    )
+
+
 class Outbox:
-    def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
+    def __init__(
         self,
+        state_db: Path,
         send: Callable[[int, str], None],
-        recipients: tuple[int, ...],
         *,
         header: str,
-        max_pending: int = MAX_PENDING,
         min_interval_s: int = 1,
         sleep: Callable[[float], object] | None = None,
     ) -> None:
+        self._conn = db.open_database(state_db, "state", check_same_thread=False)
         self._send = send
-        self._recipients = recipients
         self._header = header
-        self._max = max_pending
         self._interval = min_interval_s
-        self._pending: deque[str] = deque()
-        self._lock = threading.Lock()
-        self._wake = threading.Event()
         self._stop = threading.Event()
         self._sleep = sleep or self._stop.wait
-        self._dropped = 0
-        self._attempts = 0
+        self._failures = 0
         self._thread: threading.Thread | None = None
 
-    def put(self, text: str) -> None:
-        with self._lock:
-            self._append(text)
-        self._wake.set()
-
-    def _append(self, text: str) -> None:
-        if len(self._pending) >= self._max:
-            self._pending.popleft()
-            self._dropped += 1
-        self._pending.append(text)
-
     def flush_once(self) -> bool:
-        """Kirim satu pesan gabungan. False bila antrian kosong atau pengiriman gagal."""
-        batch, dropped = self._take()
-        if not batch:
+        """Kirim satu pesan gabungan per chat yang menunggu. False bila tidak ada kemajuan."""
+        chats = self._conn.execute(
+            "SELECT DISTINCT chat_id FROM notify_outbox ORDER BY chat_id"
+        ).fetchall()
+        progressed = False
+        for (chat_id,) in chats:
+            try:
+                progressed = self._flush_chat(int(chat_id)) or progressed
+            except TelegramError as exc:
+                self._on_error(int(chat_id), exc)
+                return False
+        if progressed:
+            self._failures = 0
+        return progressed
+
+    def _flush_chat(self, chat_id: int) -> bool:
+        ids, texts = self._batch(chat_id)
+        if not ids:
             return False
-        text = self._compose(batch, dropped)
-        try:
-            for chat_id in self._recipients:
-                self._send(chat_id, text)
-        except Exception as exc:  # kegagalan kirim tidak boleh mematikan thread
-            self._requeue(batch, dropped)
-            self._backoff(exc)
-            return False
-        self._attempts = 0
+        dropped = self._dropped(chat_id)
+        self._send(chat_id, self._compose(texts, dropped))
+        with transaction(self._conn):
+            self._conn.executemany("DELETE FROM notify_outbox WHERE id = ?", [(i,) for i in ids])
+            self._conn.execute(
+                "UPDATE notify_dropped SET count = count - ? WHERE chat_id = ?", (dropped, chat_id)
+            )
         self._sleep(self._interval)
         return True
 
-    def _take(self) -> tuple[list[str], int]:
-        with self._lock:
-            batch: list[str] = []
-            size = 0
-            while self._pending and (not batch or size + len(self._pending[0]) < MAX_CHARS):
-                item = self._pending.popleft()
-                batch.append(item[:MAX_CHARS])
-                size += len(item) + 2
-            dropped, self._dropped = self._dropped, 0
-        return batch, dropped
+    def _batch(self, chat_id: int) -> tuple[list[int], list[str]]:
+        rows = self._conn.execute(
+            "SELECT id, text FROM notify_outbox WHERE chat_id = ? ORDER BY id LIMIT 50",
+            (chat_id,),
+        ).fetchall()
+        ids: list[int] = []
+        texts: list[str] = []
+        size = len(self._header) + 80  # ruang untuk keterangan "dropped"
+        for row_id, text in rows:
+            if texts and size + len(text) + 2 > MAX_CHARS:
+                break
+            ids.append(int(row_id))
+            texts.append(str(text))
+            size += len(text) + 2
+        return ids, texts
 
-    def _compose(self, batch: list[str], dropped: int) -> str:
+    def _dropped(self, chat_id: int) -> int:
+        row = self._conn.execute(
+            "SELECT count FROM notify_dropped WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        return int(row[0]) if row else 0
+
+    def _compose(self, texts: list[str], dropped: int) -> str:
         parts = [self._header]
         if dropped:
-            parts.append(
-                f"({dropped} older notification(s) dropped: outbox full or Telegram unreachable)"
-            )
-        parts.extend(batch)
+            parts.append(f"({dropped} older notification(s) dropped: outbox was full)")
+        parts.extend(texts)
         return "\n\n".join(parts)
 
-    def _requeue(self, batch: list[str], dropped: int) -> None:
-        self._attempts += 1
-        with self._lock:
-            if self._attempts >= MAX_ATTEMPTS:
-                self._dropped += dropped + len(batch)
-                self._attempts = 0
-                return
-            for item in reversed(batch):
-                self._pending.appendleft(item)
-            while len(self._pending) > self._max:
-                self._pending.popleft()
-                dropped += 1
-            self._dropped += dropped
-
-    def _backoff(self, exc: Exception) -> None:
-        wait = min(MAX_BACKOFF_S, 2**self._attempts) if self._attempts else 0
+    def _on_error(self, chat_id: int, exc: TelegramError) -> None:
+        if exc.permanent:
+            # Bot diblokir / chat tidak ada: tidak akan pernah terkirim, jangan tahan antrian.
+            with transaction(self._conn):
+                self._conn.execute("DELETE FROM notify_outbox WHERE chat_id = ?", (chat_id,))
+            _log.error("notifications to chat %s discarded: %s", chat_id, exc)
+            return
+        self._failures += 1
+        wait = exc.retry_after_s or min(MAX_BACKOFF_S, 2**self._failures)
         _log.warning("notification send failed: %s; retrying in %ss", exc, wait)
-        if wait:
-            self._sleep(wait)
+        self._sleep(wait)
 
     def start(self) -> None:
         if self._thread is not None and self._thread.is_alive():
@@ -119,14 +172,18 @@ class Outbox:
 
     def stop(self, timeout_s: int = 5) -> None:
         self._stop.set()
-        self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout_s)
+            if self._thread.is_alive():
+                return  # masih di tengah sendMessage; daemon thread selesai bersama proses
             self._thread = None
+        self._conn.close()
 
     def _run(self) -> None:
         while not self._stop.is_set():
-            self._wake.wait(1)
-            self._wake.clear()
-            while not self._stop.is_set() and self.flush_once():
-                pass
+            try:
+                if not self.flush_once():
+                    self._stop.wait(1)
+            except Exception:
+                _log.exception("outbox loop error")
+                self._stop.wait(5)

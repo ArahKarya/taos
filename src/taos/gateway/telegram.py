@@ -26,7 +26,21 @@ for _noisy in ("httpx", "httpcore"):
 
 
 class TelegramError(RuntimeError):
-    """Panggilan Bot API gagal; pesan tanpa URL (URL memuat token)."""
+    """Panggilan Bot API gagal; pesan tanpa URL (URL memuat token).
+
+    `status` dan `retry_after_s` ada di exception (bukan atribut adapter) karena thread polling
+    dan thread outbox memakai adapter yang sama (review #81, M2).
+    """
+
+    def __init__(self, message: str, *, status: int | None = None, retry_after_s: int = 0) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retry_after_s = retry_after_s
+
+    @property
+    def permanent(self) -> bool:
+        """Chat tidak ada / bot diblokir: mengulang tidak akan pernah berhasil."""
+        return self.status in {400, 403}
 
 
 class TelegramAdapter:
@@ -90,16 +104,25 @@ class TelegramAdapter:
         except ValueError:
             raw = None
         if not isinstance(raw, dict):
-            raise TelegramError(f"{method}: HTTP {response.status_code}, unreadable body")
+            raise TelegramError(
+                f"{method}: HTTP {response.status_code}, unreadable body",
+                status=response.status_code,
+            )
         body = cast("dict[str, Any]", raw)
         if response.status_code == 429:
             retry = cast("dict[str, Any]", body.get("parameters") or {}).get("retry_after")
             # Dibatasi: relay yang rusak tidak boleh membungkam gateway berjam-jam.
-            self.retry_after_s = min(retry, MAX_RETRY_AFTER_S) if isinstance(retry, int) else 30
-            raise TelegramError(f"{method}: HTTP 429, retry after {self.retry_after_s}s")
+            wait = min(retry, MAX_RETRY_AFTER_S) if isinstance(retry, int) else 30
+            self.retry_after_s = wait
+            raise TelegramError(
+                f"{method}: HTTP 429, retry after {wait}s", status=429, retry_after_s=wait
+            )
         if not body.get("ok"):
             description = str(body.get("description", ""))[:120]
-            raise TelegramError(f"{method}: HTTP {response.status_code} {description}".strip())
+            raise TelegramError(
+                f"{method}: HTTP {response.status_code} {description}".strip(),
+                status=response.status_code,
+            )
         return body.get("result")
 
 
