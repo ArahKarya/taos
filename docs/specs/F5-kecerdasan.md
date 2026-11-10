@@ -139,6 +139,12 @@ src/taos/skills/   # + skill_view, skill_draft, kurator
 
 ## Kriteria penerimaan F5
 
-- [ ] CI (lokal) hijau. Coverage `memory/`, `agents/`, `context/` ≥ 90%; `risk/` dan `oms/` ≥ 95%.
-- [ ] Tidak ada test yang memanggil LLM sungguhan.
-- [ ] S4, S5, child-tanpa-trade, dan blok-kompresi-identik lulus.
+- [x] CI (lokal) hijau. Coverage `memory/` 94%, `agents/` 93%, `context/` 93%; `risk/` dan `oms/` ≥ 95%.
+- [x] Tidak ada test yang memanggil LLM sungguhan (semua model tiruan).
+- [x] S4 (`tests/acceptance/test_s4_why.py`), S5 (`tests/acceptance/test_s5_curator.py`),
+  child-tanpa-trade (`tests/integration/agents/test_delegate.py::test_child_cannot_call_trade`), dan
+  blok-kompresi-identik (`tests/integration/context/test_compress.py::
+  test_oms_block_in_the_compressed_history_is_exact`) lulus.
+
+**F5 selesai 10 Nov 2026** (PR #95-#101 + #102). Catatan sisa: `delegate` belum ada di `taos chat`
+CLI (hanya chat Telegram); kompresi dicek di awal giliran + pemangkasan hasil tool tiap panggilan.
