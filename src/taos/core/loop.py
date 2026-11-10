@@ -3,7 +3,8 @@
 Dependensi (model, dispatcher, store) disuntikkan; `core/` tidak mengenal transport konkret.
 """
 
-from collections.abc import Sequence
+import logging
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from taos.core.budget import IterationBudget
@@ -24,6 +25,8 @@ from taos.llm.types import Message, ModelClient, ToolSpec
 from taos.obs.logging import session_context
 from taos.prompt.builder import SystemPrompt
 from taos.tools.dispatch import Dispatcher
+
+_log = logging.getLogger("taos.core")
 
 
 @dataclass(frozen=True)
@@ -46,6 +49,7 @@ class Agent:
         settings: AgentSettings | None = None,
         stop_checkers: Sequence[StopChecker] = (),
         interrupt: InterruptFlag | None = None,
+        context: Callable[[str], str] | None = None,
     ) -> None:
         self._session = session
         self._prompt = prompt
@@ -56,6 +60,7 @@ class Agent:
         self._settings = settings or AgentSettings()
         self._checkers = tuple(stop_checkers)
         self.interrupt = interrupt or InterruptFlag()
+        self._context = context  # memori (FR-MEM-03): blok berpagar ditambahkan ke pesan user
 
     @property
     def session_id(self) -> str:
@@ -67,6 +72,7 @@ class Agent:
             return self._run_turn(user_text)
 
     def _run_turn(self, user_text: str) -> TurnResult:
+        user_text = self._with_context(user_text)
         self._store.append_message(self.session_id, Message(role="user", content=user_text))
         history = self._store.load_messages(self.session_id)
         state = LoopState(history=history, turn_start=len(history) - 1)
@@ -80,6 +86,16 @@ class Agent:
                 return make_result(verdict.state, verdict.status, verdict.error)
             else:
                 return verdict.result
+
+    def _with_context(self, user_text: str) -> str:
+        if self._context is None:
+            return user_text
+        try:
+            return self._context(user_text)
+        except Exception:
+            # Memori pelengkap: gagal membacanya tidak boleh menggagalkan giliran agent.
+            _log.exception("memory context failed; turn continues without it")
+            return user_text
 
     def _deps(self) -> TurnDeps:
         return TurnDeps(

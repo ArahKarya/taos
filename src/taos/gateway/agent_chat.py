@@ -22,9 +22,11 @@ from taos.cost_tracking import CostRecordingModel
 from taos.gateway.base import IncomingMessage
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_reason
+from taos.memory.wiring import session_memory
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.runtime import TradingRuntime
+from taos.tools.builtin.memory_tools import register_memory_tools
 from taos.tools.builtin.trading import register_trading_tools, unread_order_checker
 from taos.tools.builtin.trading_context import TradingContext
 from taos.tools.dispatch import Dispatcher
@@ -51,10 +53,13 @@ def build_agent_factory(
     def make(store: SessionStore) -> Agent:
         registry = ToolRegistry()
         register_trading_tools(registry, trading)
+        register_memory_tools(registry, runtime.paths.state_db)
         view = registry.view(toolsets)
+        memory = session_memory(runtime.paths, trading.symbols)
         inputs = inputs_from_config(
-            runtime.paths.name, config, toolsets=toolsets, started_on=datetime.now(UTC).date()
-        )
+            runtime.paths.name, config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
+            memory=memory.snapshot,
+        )  # fmt: skip
         prompt = build_system_prompt(inputs)
         record = store.create_session(
             profile=runtime.paths.name,
@@ -76,6 +81,7 @@ def build_agent_factory(
                 max_output_tokens=config.agent.max_output_tokens,
             ),
             stop_checkers=(unread_order_checker,) if "trade" in toolsets else (),
+            context=memory.context,
         )
 
     return make
