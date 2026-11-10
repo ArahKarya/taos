@@ -427,7 +427,7 @@ def test_slot_missed_while_stopped_runs_once_on_startup(stack: Stack, tmp_path: 
     """Jadwal 04:05, daemon hidup 04:50: masih dalam setengah periode (maks 2 jam)."""
     strategy = example()
     ledger = _ledger(tmp_path)
-    previous = datetime(2026, 11, 2, 0, 5, tzinfo=UTC)  # daemon pernah menjalankannya
+    previous = datetime(2026, 11, 2, 0, 5, tzinfo=UTC)  # slot sebelumnya dijalankan daemon
     ledger.claim("strategy:ema-trend-4h", previous)
     ledger.finish("strategy:ema-trend-4h", previous, "ok", "")
     runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
@@ -493,3 +493,15 @@ def test_broken_ledger_does_not_stop_the_strategy(stack: Stack) -> None:
     results = runner.tick(datetime(2026, 11, 2, 4, 5, tzinfo=UTC))
 
     assert [r.status for r in results] == ["submitted"]
+
+
+def test_reactivated_strategy_does_not_catch_up(stack: Stack, tmp_path: Path) -> None:
+    """Run terakhir seminggu lalu: slot 04:05 bukan 'terlewat karena daemon mati'."""
+    strategy = example()
+    ledger = _ledger(tmp_path)
+    week_ago = datetime(2026, 10, 26, 4, 5, tzinfo=UTC)
+    ledger.claim("strategy:ema-trend-4h", week_ago)
+    ledger.finish("strategy:ema-trend-4h", week_ago, "ok", "")
+    runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
+
+    assert runner.tick(datetime(2026, 11, 2, 4, 12, tzinfo=UTC)) == []

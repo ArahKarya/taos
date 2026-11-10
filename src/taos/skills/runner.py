@@ -231,7 +231,10 @@ class StrategyRunner:
             if cron.matches(candidate):
                 schedule = Schedule.parse(strategy.spec.schedule, timezone="UTC")
                 within = minute - candidate <= catch_up_window(schedule, candidate)
-                return [candidate] if within else []
+                # Slot ini harus tepat sesudah run terakhir: strategi yang lama nonaktif lalu
+                # diaktifkan lagi tidak langsung trading karena slot "terlewat" (review #84).
+                adjacent = schedule.next_after(last) == candidate
+                return [candidate] if within and adjacent else []
         return []
 
     def _ledger_call[T](self, call: Callable[[SlotLedger], T], fallback: T) -> T:
