@@ -36,6 +36,10 @@ class LoadReport:
     def active(self) -> tuple[Strategy, ...]:
         return tuple(s for s in self.strategies if s.spec.status == "active")
 
+    def runnable(self) -> tuple[Strategy, ...]:
+        """`active` dan `watch` (B28: watch hanya boleh menutup posisinya)."""
+        return tuple(s for s in self.strategies if s.spec.status in {"active", "watch"})
+
 
 def parse_strategy(text: str, path: Path) -> Strategy:
     lines = text.replace("\r\n", "\n").split("\n")

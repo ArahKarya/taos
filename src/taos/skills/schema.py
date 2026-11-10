@@ -106,6 +106,7 @@ class StrategySpec(BaseModel):
     description: str = Field(min_length=1, max_length=300)
     version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     status: Literal["draft", "active", "watch", "archived"] = "draft"
+    pinned: bool = False  # kurator tidak pernah mengubah strategi yang di-pin (FR-SKL-04)
     created_by: Literal["operator", "agent"] = "operator"
     decision_mode: DecisionMode = "script"
     signals: tuple[SignalSpec, ...] = Field(min_length=1, max_length=5)

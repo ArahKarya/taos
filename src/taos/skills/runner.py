@@ -143,6 +143,21 @@ class StrategyRunner:
         for strategy in strategies:
             self._entries.append(self._register(strategy))
 
+    def update_status(self, name: str, status: str) -> None:
+        """Kurator mengubah status (B28): berlaku di tick berikutnya tanpa restart. `archived`
+        berhenti dijalankan; `watch` hanya keluar. Penggantian list atomik (dibaca loop utama)."""
+        updated: list[tuple[Strategy, str, Cron]] = []
+        for strategy, strategy_id, cron in self._entries:
+            current = strategy
+            if strategy.spec.name == name:
+                if status not in {"active", "watch"}:
+                    continue
+                current = replace(
+                    strategy, spec=strategy.spec.model_copy(update={"status": status})
+                )
+            updated.append((current, strategy_id, cron))
+        self._entries = updated
+
     @property
     def strategy_ids(self) -> dict[str, str]:
         return {s.spec.name: sid for s, sid, _ in self._entries}
@@ -292,7 +307,7 @@ class StrategyRunner:
         outcome = self._with_exit_state(
             strategy, symbol, combine([evaluate_signal(s, closed) for s in spec.signals]), closed
         )
-        skip = self._skip_reason(strategy_id, symbol, outcome)
+        skip = self._skip_reason(strategy_id, symbol, outcome, watch=spec.status == "watch")
         if skip is not None:
             return StepResult(spec.name, symbol, *skip)
         step = _Step(strategy, strategy_id, symbol, "", outcome, closed)
@@ -325,10 +340,13 @@ class StrategyRunner:
         return outcome
 
     def _skip_reason(
-        self, strategy_id: str, symbol: str, outcome: SignalOutcome
+        self, strategy_id: str, symbol: str, outcome: SignalOutcome, *, watch: bool = False
     ) -> tuple[StepStatus, str] | None:
         if outcome.direction is None:
             return "no_signal", outcome.rationale
+        if watch and outcome.direction == "long":
+            # Kurator menaruhnya di watch (B28): posisi lama boleh ditutup, posisi baru tidak.
+            return "ignored", "watch: exits only"
         with self._oms.lock:
             position = self._oms.journal.position(self._venue, symbol)
         holding = position is not None and position.qty > 0

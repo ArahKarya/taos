@@ -145,7 +145,7 @@ def test_taos_run_starts_the_scheduler() -> None:
     assert "monitor-btc-watch (5m)" in line
     with closing(db.open_database(paths.state_db, "state")) as conn:
         names = {str(r[0]) for r in conn.execute("SELECT name FROM scheduler_jobs")}
-    assert names == {"daily-report", "weekly-report", "monitor-btc-watch"}
+    assert names == {"daily-report", "weekly-report", "monitor-btc-watch", "strategy-curator"}
 
 
 def test_jobs_command_shows_schedule_runs_and_duplicates(runtime: TradingRuntime) -> None:

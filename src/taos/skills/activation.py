@@ -76,13 +76,7 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
     if shown.problems:
         raise DraftError("cannot activate: " + "; ".join(shown.problems))
     path = skill_path(paths.skills, name)
-    lines = shown.content.split("\n")
-    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
-    status = [i for i in range(1, end) if lines[i].startswith("status:")]
-    if len(status) != 1:
-        raise DraftError("frontmatter must have exactly one 'status:' line")
-    lines[status[0]] = "status: active"
-    text = "\n".join(lines)
+    text = with_status(shown.content, "active")
     parse_strategy(text, path)
     raw = text.encode("utf-8")
     tmp = path.with_name(f".{SKILL_FILE}.activate.tmp")
@@ -94,6 +88,22 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
     digest = hashlib.sha256(raw).hexdigest()
     _record(paths.state_db, name, digest)
     return digest
+
+
+def with_status(content: str, status: str) -> str:
+    """Ganti satu baris `status:` di frontmatter; bagian lain file tidak disentuh."""
+    lines = content.split("\n")
+    end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    found = [i for i in range(1, end) if lines[i].startswith("status:")]
+    if len(found) != 1:
+        raise DraftError("frontmatter must have exactly one 'status:' line")
+    lines[found[0]] = f"status: {status}"
+    return "\n".join(lines)
+
+
+def record_review(state_db: Path, name: str, digest: str) -> None:
+    """Untuk kurator: perubahan status oleh kode tepercaya tidak membatalkan tinjauan operator."""
+    _record(state_db, name, digest)
 
 
 def reviewed(state_db: Path, strategy: Strategy) -> bool:
