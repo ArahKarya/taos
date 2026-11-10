@@ -23,18 +23,18 @@ from tests.integration.oms.stack import SYMBOL, Stack, make_stack
 
 D = Decimal
 OPERATOR = 42
-RISK = {
-    "daily_loss_pct": "3",
-    "max_order_pct": "40",
-    "max_asset_exposure_pct": "40",
-    "max_gross_exposure_pct": "40",
-}
 
 
 @pytest.fixture
 def setup() -> Iterator[tuple[ProfilePaths, Stack]]:
     paths = init_profile("demo").paths
-    stack = make_stack(paths.root, **RISK)
+    stack = make_stack(
+        paths.root,
+        daily_loss_pct="3",
+        max_order_pct="40",
+        max_asset_exposure_pct="40",
+        max_gross_exposure_pct="40",
+    )
     yield paths, stack
     stack.conn.close()
 
