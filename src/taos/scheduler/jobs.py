@@ -118,10 +118,7 @@ def curator_job(
     def run(slot: datetime) -> str:
         from taos.skills.curator import Curator  # noqa: PLC0415 - hindari siklus skills↔scheduler
 
-        result = Curator(paths, config).run(slot)
-        if on_change is not None:
-            for name, status in result.changes:
-                on_change(name, status)
+        result = Curator(paths, config).run(slot, on_change)
         if recipients:
             _queue(paths, recipients, result.report)
         return f"{len(result.changes)} status change(s)"

@@ -37,7 +37,8 @@ def write_draft(skills_dir: Path, name: str, content: str) -> Path:
         # Folder disiapkan operator (scripts/, references/) tanpa SKILL.md: bukan milik agent.
         raise DraftError(f"folder {name} already exists without SKILL.md; use another name")
     frontmatter = strategy.spec.model_dump(mode="json", exclude_defaults=False)
-    frontmatter.update(status="draft", created_by="agent")
+    # pinned hanya keputusan operator: draft agent tidak bisa melindungi diri dari kurator.
+    frontmatter.update(status="draft", created_by="agent", pinned=False)
     text = "\n".join(
         [_FENCE, yaml.safe_dump(frontmatter, sort_keys=False, allow_unicode=True).rstrip(),
          _FENCE, strategy.playbook, ""]

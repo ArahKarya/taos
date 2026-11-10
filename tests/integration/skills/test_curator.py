@@ -133,12 +133,16 @@ def test_recovery_needs_two_good_evaluations(paths: ProfilePaths) -> None:
     _trades(paths, WINNING, start=NOW - timedelta(days=40))
     _set_status(paths, "watch")
 
-    _curator(paths).run_report(NOW)
-    assert _status(paths) == "watch"
-    report = _curator(paths).run_report(NOW + timedelta(days=7))
+    _curator(paths).run_report(NOW)  # operator menaruhnya di watch: belum ada rantai
+    _trades(paths, ["3"], start=NOW + timedelta(days=1))  # exit baru = bukti baru
+    second = _curator(paths).run_report(NOW + timedelta(days=7))
+    assert _status(paths) == "watch"  # bagus pertama kali dalam episode watch
+    _trades(paths, ["2"], start=NOW + timedelta(days=8))
+    third = _curator(paths).run_report(NOW + timedelta(days=14))
 
     assert _status(paths) == "active"
-    assert "watch → active" in report
+    assert "stays watch" in second
+    assert "watch → active" in third
 
 
 def test_too_few_trades_changes_nothing(paths: ProfilePaths) -> None:
@@ -240,3 +244,81 @@ def test_runner_drops_archived_and_marks_watch(tmp_path: object) -> None:
         assert runner._entries == []  # pyright: ignore[reportPrivateUsage]
     finally:
         stack.conn.close()
+
+
+# --- review #98 ---------------------------------------------------------------------------
+
+
+def test_same_data_is_not_counted_twice_for_recovery(paths: ProfilePaths) -> None:
+    _trades(paths, WINNING, start=NOW - timedelta(days=40))
+    _set_status(paths, "watch")
+
+    reports = [_curator(paths).run_report(NOW + timedelta(days=7 * week)) for week in range(3)]
+
+    assert _status(paths) == "watch"
+    assert "no new closed trades" in reports[-1]
+
+
+def test_open_position_defers_archiving(paths: ProfilePaths) -> None:
+    _trades(paths, LOSING, start=NOW - timedelta(days=40))
+    with closing(db.open_database(paths.trades_db, "trades")) as conn:
+        strategy_id = _strategy_id(conn)
+        conn.execute(
+            "INSERT INTO positions (id, venue, symbol, strategy_id, qty, dust_qty, realized_pnl,"
+            " unrealized_pnl, updated_at) VALUES ('p1', 'paper', 'BTC/USDT', ?, '0.1', '0',"
+            " '0', '0', ?)",
+            (strategy_id, NOW.isoformat()),
+        )
+    _curator(paths).run_report(NOW)
+    report = _curator(paths).run_report(NOW + timedelta(days=7))
+
+    assert _status(paths) == "watch"
+    assert "archive after it closes" in report
+
+
+def test_runs_closer_than_a_week_are_skipped(paths: ProfilePaths) -> None:
+    _trades(paths, LOSING, start=NOW - timedelta(days=40))
+    _curator(paths).run_report(NOW)
+
+    report = _curator(paths).run_report(NOW + timedelta(days=1))
+
+    assert _status(paths) == "watch"  # bukan langsung archived
+    assert "skipped until next week" in report
+
+
+def test_one_broken_strategy_does_not_stop_the_others(
+    paths: ProfilePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import taos.skills.curator as curator_module  # noqa: PLC0415
+
+    _trades(paths, LOSING, start=NOW - timedelta(days=40))
+    second = paths.skills / "copy-trend"
+    second.mkdir()
+    text = (paths.skills / NAME / "SKILL.md").read_text(encoding="utf-8")
+    (second / "SKILL.md").write_text(text.replace(f"name: {NAME}", "name: copy-trend"))
+    real = curator_module.Curator._evaluate  # pyright: ignore[reportPrivateUsage]
+
+    def flaky(self: object, name: str, now: datetime, **kw: object) -> object:
+        if name == "copy-trend":
+            raise sqlite3.OperationalError("database is locked")
+        return real(self, name, now, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(curator_module.Curator, "_evaluate", flaky)
+    changes: list[tuple[str, str]] = []
+    result = Curator(paths, TaosConfig()).run(NOW, lambda n, s: changes.append((n, s)))
+
+    assert changes == [(NAME, "watch")]
+    assert "copy-trend: not evaluated (OperationalError)" in result.report
+
+
+def test_agent_drafts_cannot_pin_themselves(paths: ProfilePaths) -> None:
+    from taos.skills.drafts import write_draft  # noqa: PLC0415
+
+    text = (paths.skills / NAME / "SKILL.md").read_text(encoding="utf-8")
+    draft = text.replace(f"name: {NAME}", "name: sneaky").replace("status: active", "status: draft")
+    write_draft(
+        paths.skills, "sneaky", draft.replace("version: 1.0.0", "version: 1.0.0\npinned: true")
+    )
+
+    [spec] = [s.spec for s in load_strategies(paths.skills).strategies if s.spec.name == "sneaky"]
+    assert spec.pinned is False

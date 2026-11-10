@@ -12,12 +12,16 @@ menghapus, dan melewati strategi `pinned`. Folder skill di-backup sebelum peruba
 """
 
 import hashlib
+import logging
+import os
 import shutil
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from taos.config.profile import ProfilePaths
@@ -25,10 +29,13 @@ from taos.config.schema import TaosConfig
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.journal.decimal_codec import from_db
-from taos.skills.activation import record_review, reviewed, with_status
+from taos.skills.activation import record_review, with_status
 from taos.skills.loader import Strategy, load_strategies
 
 Verdict = Literal["good", "bad", "insufficient"]
+StatusChange = Callable[[str, str], None]
+_log = logging.getLogger("taos.skills")
+MIN_INTERVAL = timedelta(days=6)
 MIN_DAYS = 30
 MIN_TRADES = 20
 RECENT_TRADES = 50  # metrik dari 50 trade terakhir: strategi dinilai dari perilakunya sekarang
@@ -69,43 +76,82 @@ class Curator:
         self._paths = paths
         self._config = config
 
-    def run(self, now: datetime) -> CurationResult:
-        """Nilai semua strategi, terapkan perubahan status, kembalikan laporan untuk operator."""
+    def run(self, now: datetime, on_change: StatusChange | None = None) -> CurationResult:
+        """Nilai semua strategi, terapkan perubahan status, kembalikan laporan untuk operator.
+
+        Satu strategi yang gagal tidak menghentikan yang lain, dan `on_change` dipanggil tepat
+        setelah tiap file berubah agar runner tidak pernah tertinggal dari disk (review #98, M4).
+        """
         strategies = [
             s for s in load_strategies(self._paths.skills).strategies
             if s.spec.status in {"active", "watch"}
         ]  # fmt: skip
         lines = [f"🧹 Strategy curator ({now.date().isoformat()})"]
         changes: list[tuple[str, str]] = []
-        backup_done = False
+        state = {"backup": False}
         for strategy in strategies:
-            if strategy.spec.pinned:
-                lines.append(f"{strategy.spec.name}: pinned, skipped")
-                continue
-            evaluation = self._evaluate(strategy.spec.name, now)
-            before = strategy.spec.status
-            after = decide(before, evaluation.verdict, self._previous(strategy.spec.name))
-            if after != before:
-                if not backup_done:
-                    self._backup(now)
-                    backup_done = True
-                self._apply(strategy, after)
-                changes.append((strategy.spec.name, after))
-            self._record(evaluation, before, after, now)
-            lines.append(_line(evaluation, before, after))
+            try:
+                line = self._curate(strategy, now, state, changes, on_change)
+            except Exception as exc:  # satu file rusak/terkunci tidak menghentikan kurasi lain
+                _log.exception("curating %s failed", strategy.spec.name)
+                line = f"{strategy.spec.name}: not evaluated ({type(exc).__name__})"
+            lines.append(line)
         if not strategies:
             lines.append("no active or watched strategies")
         return CurationResult("\n".join(lines), tuple(changes))
+
+    def _curate(
+        self,
+        strategy: Strategy,
+        now: datetime,
+        state: dict[str, bool],
+        changes: list[tuple[str, str]],
+        on_change: StatusChange | None,
+    ) -> str:
+        name, before = strategy.spec.name, strategy.spec.status
+        if strategy.spec.pinned:
+            return f"{name}: pinned, skipped"
+        last = self._last(name)
+        if last is not None and now - last[0] < MIN_INTERVAL:
+            # Jalan manual/catch-up tidak boleh mempercepat watch→archived (review #98, M3).
+            return f"{name}: evaluated {last[0].date().isoformat()}, skipped until next week"
+        evaluation = self._evaluate(name, now, since_last=last[0] if last else None,
+                                    watch=before == "watch")  # fmt: skip
+        previous = last[1] if last is not None and last[2] == "watch" else None
+        after = decide(before, evaluation.verdict, previous)
+        if after == "archived" and self._holding(name):
+            # Posisi terbuka tetap dikelola (exit) sampai flat; arsip menunggu (review #98, M1).
+            after, evaluation = (
+                before,
+                replace(
+                    evaluation,
+                    reason=f"{evaluation.reason}; open position, archive after it closes",
+                ),
+            )
+        if after != before:
+            if not state["backup"]:
+                self._backup(now)
+                state["backup"] = True
+            self._apply(strategy, after)
+            changes.append((name, after))
+            if on_change is not None:
+                on_change(name, after)
+        self._record(evaluation, before, after, now)
+        return _line(evaluation, before, after)
 
     def run_report(self, now: datetime) -> str:
         return self.run(now).report
 
     # --- metrik -----------------------------------------------------------------------------
 
-    def _evaluate(self, name: str, now: datetime) -> Evaluation:
+    def _evaluate(
+        self, name: str, now: datetime, *, since_last: datetime | None = None, watch: bool = False
+    ) -> Evaluation:
         with closing(db.connect(self._paths.trades_db)) as conn:
             pnls, first = _closed_trades(conn, name)
             llm = _llm_cost(conn, name)
+            # Watch tanpa evaluasi sebelumnya (mis. diset operator): belum ada bukti "baru".
+            fresh = _closed_since(conn, name, since_last) if since_last else (0 if watch else 1)
         if first is None or now - first < timedelta(days=MIN_DAYS) or len(pnls) < MIN_TRADES:
             return Evaluation(name, "insufficient", len(pnls), None, None, None,
                               f"not enough history ({len(pnls)} trades)")  # fmt: skip
@@ -120,17 +166,33 @@ class Curator:
         ]
         verdict: Verdict = "bad" if bad else "good"
         reason = ", ".join(bad) or f"expectancy {_q(expectancy)}, drawdown {_q(drawdown)}%"
+        if watch and verdict == "good" and fresh == 0:
+            # Strategi watch tidak membuka posisi: tanpa trade baru, "bagus lagi" hanyalah data
+            # yang sama dihitung dua kali (review #98, M2). Win rate hanya informasi.
+            return Evaluation(name, "insufficient", len(pnls), expectancy, win_rate, drawdown,
+                              "no new closed trades since the last evaluation")  # fmt: skip
         return Evaluation(name, verdict, len(pnls), expectancy, win_rate, drawdown, reason)
 
     # --- state ------------------------------------------------------------------------------
 
-    def _previous(self, name: str) -> Verdict | None:
+    def _last(self, name: str) -> tuple[datetime, Verdict, str] | None:
+        """Evaluasi terakhir: waktu, verdict, dan status sesudahnya."""
         with closing(db.open_database(self._paths.state_db, "state")) as conn:
             row = conn.execute(
-                "SELECT verdict FROM strategy_curation WHERE name = ? ORDER BY id DESC LIMIT 1",
+                "SELECT evaluated_at, verdict, status_after FROM strategy_curation"
+                " WHERE name = ? ORDER BY id DESC LIMIT 1",
                 (name,),
             ).fetchone()
-        return row[0] if row else None
+        return (datetime.fromisoformat(row[0]), row[1], str(row[2])) if row else None
+
+    def _holding(self, name: str) -> bool:
+        with closing(db.connect(self._paths.trades_db)) as conn:
+            rows = conn.execute(
+                "SELECT p.qty FROM positions p JOIN strategies s ON s.id = p.strategy_id"
+                " WHERE s.name = ?",
+                (name,),
+            ).fetchall()
+        return any(from_db(r[0]) != 0 for r in rows)
 
     def _record(self, evaluation: Evaluation, before: str, after: str, now: datetime) -> None:
         with closing(db.open_database(self._paths.state_db, "state")) as conn, transaction(conn):
@@ -151,15 +213,32 @@ class Curator:
             shutil.copy2(skill, destination)
 
     def _apply(self, strategy: Strategy, status: str) -> None:
-        was_reviewed = reviewed(self._paths.state_db, strategy)
-        text = with_status(strategy.path.read_text(encoding="utf-8"), status)
-        strategy.path.write_text(text, encoding="utf-8")
+        raw = strategy.path.read_bytes()  # satu kali baca: cek tinjauan dan isi dari byte sama
+        was_reviewed = _review_matches(self._paths.state_db, strategy.spec.name, raw)
+        text = with_status(raw.decode("utf-8"), status)
+        tmp = strategy.path.with_name(f".{strategy.path.name}.curator.tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, strategy.path)  # atomik (review #98, M5)
         if strategy.spec.created_by == "agent" and was_reviewed:
             # Kurator kode tepercaya: perubahan statusnya tidak membatalkan tinjauan operator.
             record_review(
                 self._paths.state_db, strategy.spec.name,
                 hashlib.sha256(text.encode("utf-8")).hexdigest(),
             )  # fmt: skip
+
+
+def _review_matches(state_db: Path, name: str, raw: bytes) -> bool:
+    with closing(db.open_database(state_db, "state")) as conn:
+        row = conn.execute("SELECT sha256 FROM skill_reviews WHERE name = ?", (name,)).fetchone()
+    return row is not None and row[0] == hashlib.sha256(raw).hexdigest()
+
+
+def _closed_since(conn: sqlite3.Connection, name: str, since: datetime) -> int:
+    return int(conn.execute(
+        "SELECT COUNT(*) FROM trades t JOIN strategies s ON s.id = t.strategy_id"
+        " WHERE s.name = ? AND t.closed_at IS NOT NULL AND t.closed_at > ?",
+        (name, since.isoformat()),
+    ).fetchone()[0])  # fmt: skip
 
 
 def _closed_trades(conn: sqlite3.Connection, name: str) -> tuple[list[Decimal], datetime | None]:
