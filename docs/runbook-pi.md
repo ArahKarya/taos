@@ -214,6 +214,14 @@ kurva PnL <= 10% modal):
 Perubahan berlaku langsung di `taos run`, folder skill di-backup ke `skills/.backup/`, dan laporan
 dikirim ke Telegram.
 
+### Sub-agent analis (F5)
+
+Agent chat Telegram bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
+`macro_news` dan `sentiment` (riset publik). Analis mengembalikan `AnalystBrief` (bias, skor,
+keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasikan lagi, maksimal
+4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
+masuk ke sesi chat yang memanggilnya.
+
 ## 7. Upgrade
 
 ```bash

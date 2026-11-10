@@ -187,7 +187,7 @@ class RiskConfig(BaseModel):
 
 
 # Chat lewat Telegram: data pasar/akun/journal; `trade` opt-in (tetap lewat Risk Engine -> OMS).
-GatewayToolset = Literal["market", "account", "journal", "memory", "skill", "trade"]
+GatewayToolset = Literal["market", "account", "journal", "memory", "skill", "delegate", "trade"]
 
 
 class TelegramConfig(BaseModel):
@@ -213,7 +213,7 @@ class TelegramConfig(BaseModel):
         default=3, strict=True, ge=1, le=60, description="jeda antar short-poll (detik)"
     )
     toolsets: tuple[GatewayToolset, ...] = Field(
-        default=("market", "account", "journal", "memory", "skill"),
+        default=("market", "account", "journal", "memory", "skill", "delegate"),
         description="toolset agent untuk chat bebas; 'trade' harus ditambahkan eksplisit",
     )
 

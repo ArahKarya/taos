@@ -3,6 +3,7 @@
 import threading
 from collections.abc import Iterator
 from decimal import Decimal
+from typing import Any
 
 import pytest
 
@@ -11,7 +12,7 @@ from taos.agents.delegate import DelegationError, DelegationLimits, Delegator
 from taos.config.profile import init_profile
 from taos.core.session_store import SessionStore
 from taos.llm.scripted import ScriptedModelClient
-from taos.llm.types import NormalizedResponse, ToolCall, Usage
+from taos.llm.types import LlmResult, NormalizedResponse, ToolCall, Usage
 from taos.runtime import TradingRuntime, build_paper_runtime
 from taos.tools.builtin.delegate_tools import register_delegate_tools
 from taos.tools.builtin.market import register_market_tools
@@ -170,15 +171,16 @@ def test_concurrent_children_are_capped(runtime: TradingRuntime) -> None:
     release, started = threading.Event(), threading.Event()
 
     class Slow(ScriptedModelClient):
-        def complete(self, **kwargs: object) -> NormalizedResponse:  # type: ignore[override]
+        def complete(self, **kwargs: Any) -> LlmResult:  # type: ignore[override]
             started.set()
             release.wait(5)
-            return say(BRIEF)
+            return super().complete(**kwargs)
 
     ctx = TradingContext(oms=runtime.oms, market=runtime.market, venue="paper",
                          symbols=("BTC/USDT",))  # fmt: skip
     delegator = Delegator(state_db=runtime.paths.state_db, profile="demo", model_name="m",
-                          model=Slow(()), registrars={"market": lambda r: register_market_tools(r, ctx)},
+                          model=Slow((say(BRIEF),)),
+                          registrars={"market": lambda r: register_market_tools(r, ctx)},
                           limits=DelegationLimits(max_children=1))  # fmt: skip
     first = threading.Thread(target=lambda: delegator.delegate("technical_scanner", "slow one"))
     first.start()
@@ -202,3 +204,30 @@ def test_delegate_tool_errors_reach_the_parent_as_results(runtime: TradingRuntim
 
     assert result.status == "failed"
     assert "analyst failed" in result.content
+
+
+def test_telegram_agent_can_delegate_and_child_cost_goes_to_the_parent(
+    runtime: TradingRuntime,
+) -> None:
+    from taos.gateway.agent_chat import build_agent_factory  # noqa: PLC0415
+
+    parent_calls = [
+        call("delegate", role="technical_scanner", goal="BTC trend?"),
+        say(BRIEF),  # jawaban child (model yang sama dipakai bersama)
+        say("Analyst says bullish with low volume."),
+    ]
+    factory = build_agent_factory(runtime, runtime.config, ScriptedModelClient(parent_calls))
+    store = SessionStore.open(runtime.paths.state_db)
+    try:
+        agent = factory(store)
+        result = agent.run_turn("what do analysts think about BTC?")
+    finally:
+        store.close()
+
+    assert result.text == "Analyst says bullish with low volume."
+    assert any(r.name == "delegate" and r.status == "succeeded" for r in result.tool_results)
+    sessions = runtime.oms.journal.connection.execute(
+        "SELECT DISTINCT session_id, task FROM llm_costs ORDER BY task"
+    ).fetchall()
+    assert {task for _s, task in sessions} == {"agent", "delegate"}
+    assert len({s for s, _t in sessions}) == 1  # biaya child dicatat di sesi parent
