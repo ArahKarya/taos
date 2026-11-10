@@ -295,6 +295,12 @@ class AgentConfig(BaseModel):
     toolsets: tuple[str, ...] = Field(
         default=("debug",), description="toolset aktif untuk sesi agent"
     )
+    # Masuk ke prompt sistem, jadi hanya nama bahasa polos (tanpa kalimat/instruksi tambahan).
+    language: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z][A-Za-z ()-]{1,39}$",
+        description="bahasa balasan agent, mis. Indonesian (kosong: ikuti bahasa operator)",
+    )
 
 
 class TaosConfig(BaseModel):
