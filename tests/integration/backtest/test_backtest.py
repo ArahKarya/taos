@@ -232,7 +232,8 @@ def test_symbol_outside_allowlist_is_flagged(tmp_path: Path) -> None:
 
 
 def test_kill_switch_trip_is_reported_and_blocks_later_entries(tmp_path: Path) -> None:
-    # Rugi harian 0.05%: stop pertama memicu R15 saat entry berikutnya dievaluasi.
+    # Rugi harian 0.05%: stop pertama memicu R15. Sejak #85 kill switch aktif di snapshot PnL
+    # berikutnya (tanpa menunggu order baru), jadi entry kedua ditolak R1 (kill switch aktif).
     candles = [
         *sc.stop_case()[:23],
         sc.bar(23, "95", "96", "94", "95"),
@@ -247,7 +248,7 @@ def test_kill_switch_trip_is_reported_and_blocks_later_entries(tmp_path: Path) -
     )
 
     assert len(result.trades) == 1
-    assert any("R15" in r.reason for r in result.rejections)
+    assert any(r.reason.startswith("R1:") for r in result.rejections)  # kill aktif sebelum order
     assert any("kill switch" in note for note in result.notes)
 
 
