@@ -84,6 +84,12 @@ class RunLedger:
                 (status, detail[:DETAIL_MAX], _now(), job, slot.isoformat()),
             )
 
+    def last_slot(self, job: str) -> datetime | None:
+        row = self._conn.execute(
+            "SELECT MAX(slot) FROM scheduler_runs WHERE job = ?", (job,)
+        ).fetchone()
+        return datetime.fromisoformat(str(row[0])) if row and row[0] else None
+
     def recent(self, *, limit: int = 20, job: str | None = None) -> list[RunRecord]:
         sql = (
             "SELECT job, slot, status, attempts, detail, started_at, finished_at"

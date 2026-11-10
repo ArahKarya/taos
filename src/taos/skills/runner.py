@@ -107,6 +107,8 @@ class SlotLedger(Protocol):
 
     def claim(self, job: str, slot: datetime, *, retry_errors: bool = False) -> bool: ...
 
+    def last_slot(self, job: str) -> datetime | None: ...
+
     def finish(
         self, job: str, slot: datetime, status: Literal["ok", "error"], detail: str
     ) -> None: ...
@@ -212,27 +214,49 @@ class StrategyRunner:
     def _missed_while_stopped(
         self, strategy: Strategy, cron: Cron, minute: datetime
     ) -> list[datetime]:
-        """Slot cron terakhir sebelum start, bila masih dalam jendela catch-up FR-SCH-05."""
+        """Slot cron terakhir sebelum start, bila masih dalam jendela catch-up FR-SCH-05.
+
+        Hanya bila ledger sudah punya riwayat strategi ini (daemon pernah menjalankannya):
+        strategi baru atau deploy pertama tidak dianggap "terlewat" (review #84, H3).
+        """
         from taos.scheduler.schedule import MAX_CATCH_UP, Schedule, catch_up_window  # noqa: PLC0415
 
+        last = self._ledger_call(lambda lg: lg.last_slot(f"strategy:{strategy.spec.name}"), None)
+        if last is None:
+            return []
         for back in range(1, int(MAX_CATCH_UP / _MINUTE) + 1):
             candidate = minute - _MINUTE * back
+            if candidate <= last:
+                return []
             if cron.matches(candidate):
                 schedule = Schedule.parse(strategy.spec.schedule, timezone="UTC")
                 within = minute - candidate <= catch_up_window(schedule, candidate)
                 return [candidate] if within else []
         return []
 
-    def _claim(self, name: str, slot: datetime) -> bool:
+    def _ledger_call[T](self, call: Callable[[SlotLedger], T], fallback: T) -> T:
+        """Ledger hanya pembukuan: error-nya tidak boleh menghentikan loop trading (H1).
+
+        Fail-open: tanpa ledger, strategi tetap jalan; order tetap di-dedupe per candle oleh
+        idempotency key sinyal, dan exit tidak boleh terlewat karena state.db sibuk.
+        """
         if self._ledger is None:
-            return True
-        return self._ledger.claim(f"strategy:{name}", slot, retry_errors=True)
+            return fallback
+        try:
+            return call(self._ledger)
+        except Exception:
+            _log.exception("scheduler ledger unavailable; strategy runs without it")
+            return fallback
+
+    def _claim(self, name: str, slot: datetime) -> bool:
+        return self._ledger_call(
+            lambda lg: lg.claim(f"strategy:{name}", slot, retry_errors=True), True
+        )
 
     def _finish(self, name: str, slot: datetime, run: list[StepResult], *, failed: bool) -> None:
-        if self._ledger is None:
-            return
         detail = ", ".join(f"{r.symbol}:{r.status}" for r in run)
-        self._ledger.finish(f"strategy:{name}", slot, "error" if failed else "ok", detail)
+        status: Literal["ok", "error"] = "error" if failed else "ok"
+        self._ledger_call(lambda lg: lg.finish(f"strategy:{name}", slot, status, detail), None)
 
     def _window(self, minute: datetime) -> list[datetime]:
         if self._last_tick is None or minute <= self._last_tick:

@@ -427,6 +427,9 @@ def test_slot_missed_while_stopped_runs_once_on_startup(stack: Stack, tmp_path: 
     """Jadwal 04:05, daemon hidup 04:50: masih dalam setengah periode (maks 2 jam)."""
     strategy = example()
     ledger = _ledger(tmp_path)
+    previous = datetime(2026, 11, 2, 0, 5, tzinfo=UTC)  # daemon pernah menjalankannya
+    ledger.claim("strategy:ema-trend-4h", previous)
+    ledger.finish("strategy:ema-trend-4h", previous, "ok", "")
     runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=ledger)
     start = datetime(2026, 11, 2, 4, 50, tzinfo=UTC)
 
@@ -460,3 +463,33 @@ def test_errored_slot_is_retried_through_the_ledger(stack: Stack, tmp_path: Path
     assert [r.status for r in runner.tick(due + timedelta(minutes=1))] == ["submitted"]
     [run] = ledger.recent(job="strategy:ema-trend-4h")
     assert (run.status, run.attempts) == ("ok", 2)
+
+
+def test_cold_start_does_not_catch_up(stack: Stack, tmp_path: Path) -> None:
+    """Strategi baru / deploy pertama: tanpa riwayat ledger, slot 04:05 bukan 'terlewat' (H3)."""
+    strategy = example()
+    runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=_ledger(tmp_path))
+
+    assert runner.tick(datetime(2026, 11, 2, 4, 50, tzinfo=UTC)) == []
+
+
+def test_broken_ledger_does_not_stop_the_strategy(stack: Stack) -> None:
+    """state.db terkunci: strategi tetap jalan (exit tidak boleh terlewat), review #84 H1."""
+    import sqlite3  # noqa: PLC0415
+
+    class Broken:
+        def claim(self, job: str, slot: datetime, *, retry_errors: bool = False) -> bool:
+            raise sqlite3.OperationalError("database is locked")
+
+        def last_slot(self, job: str) -> datetime | None:
+            raise sqlite3.OperationalError("database is locked")
+
+        def finish(self, job: str, slot: datetime, status: str, detail: str) -> None:
+            raise sqlite3.OperationalError("database is locked")
+
+    strategy = example()
+    runner = _runner(stack, strategy, ScriptedMarket(stack), ledger=Broken())
+
+    results = runner.tick(datetime(2026, 11, 2, 4, 5, tzinfo=UTC))
+
+    assert [r.status for r in results] == ["submitted"]

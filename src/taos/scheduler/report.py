@@ -15,6 +15,7 @@ class JobsReport:
     totals: dict[str, int]
     duplicates: int
     first_run: str | None
+    stale_running: int = 0
 
 
 def jobs_report(paths: ProfilePaths, *, limit: int = 20) -> JobsReport:
@@ -38,6 +39,11 @@ def jobs_report(paths: ProfilePaths, *, limit: int = 20) -> JobsReport:
             " GROUP BY job, s HAVING COUNT(*) > 1)"
         ).fetchone()[0]
         first = conn.execute("SELECT MIN(started_at) FROM scheduler_runs").fetchone()[0]
+        # Run yang masih 'running' lebih dari 1 jam: proses mati di tengah job (tidak diulang).
+        stale = conn.execute(
+            "SELECT COUNT(*) FROM scheduler_runs WHERE status = 'running'"
+            " AND julianday('now') - julianday(started_at) > 1.0 / 24"
+        ).fetchone()[0]
     except sqlite3.OperationalError as exc:
         raise RuntimeError(
             f"state.db has no scheduler tables yet ({exc}); start `taos run` once to migrate"
@@ -50,6 +56,7 @@ def jobs_report(paths: ProfilePaths, *, limit: int = 20) -> JobsReport:
         {str(k): int(v) for k, v in totals.items()},
         int(duplicates),
         None if first is None else str(first),
+        int(stale),
     )
 
 
@@ -67,6 +74,11 @@ def render_jobs(report: JobsReport) -> list[str]:
     counts = ", ".join(f"{k} {v}" for k, v in sorted(report.totals.items())) or "no runs yet"
     since = f" since {_wib(report.first_run)}" if report.first_run else ""
     lines.append(f"Totals{since}: {counts}; duplicate slots: {report.duplicates}")
+    if report.stale_running:
+        lines.append(
+            f"! {report.stale_running} run(s) stuck in 'running' (daemon stopped mid-job;"
+            " those slots are not retried)"
+        )
     return lines
 
 

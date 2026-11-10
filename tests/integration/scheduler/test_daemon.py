@@ -68,7 +68,7 @@ def test_monitor_wake_notifies_and_wakes_each_operator(runtime: TradingRuntime) 
         "🔔 Monitor btc-watch: BTC -3%", "prompt"
     )  # pyright: ignore[reportPrivateUsage]
 
-    assert outcome == "agent woken by btc-watch"
+    assert outcome == (True, "agent woken by btc-watch")
     assert desk.calls == [(OPERATOR, "prompt")]
     assert _queued(runtime) == ["🔔 Monitor btc-watch: BTC -3%"]
 
@@ -82,7 +82,26 @@ def test_monitor_wake_reports_why_the_agent_slept(runtime: TradingRuntime) -> No
         "s", "p"
     )  # pyright: ignore[reportPrivateUsage]
 
-    assert outcome.startswith("agent not woken: LLM budget")
+    assert outcome[0] is True  # budget habis: pemicu dianggap ditangani, operator diberi tahu
+    assert outcome[1].startswith("agent not woken: LLM budget")
+    assert "Agent not woken: LLM budget" in _queued(runtime)[-1]
+
+
+def test_busy_agent_is_retried_without_a_duplicate_notice(runtime: TradingRuntime) -> None:
+    desk = Desk(reason="agent busy")
+    jobs = build_jobs(runtime.paths, runtime.config, runtime, desk=desk, write=print)
+
+    outcome = jobs[-1].run._wake("s", "p")  # type: ignore[attr-defined]  # pyright: ignore[reportPrivateUsage, reportFunctionMemberAccess]
+
+    assert outcome[0] is False
+    assert _queued(runtime) == []
+
+
+def test_bad_monitor_duration_is_rejected_by_config() -> None:
+    with pytest.raises(ValueError, match="duration"):
+        TaosConfig.model_validate(
+            {"scheduler": {"monitors": [{"name": "x", "every": "05m", "symbols": ["BTC/USDT"]}]}}
+        )
 
 
 def test_no_telegram_means_no_report_jobs() -> None:

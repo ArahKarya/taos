@@ -120,12 +120,13 @@ class Prices:
 
 
 class Wakes:
-    def __init__(self) -> None:
+    def __init__(self, *, consumed: bool = True) -> None:
         self.calls: list[tuple[str, str]] = []
+        self.consumed = consumed
 
-    def __call__(self, summary: str, prompt: str) -> str:
+    def __call__(self, summary: str, prompt: str) -> tuple[bool, str]:
         self.calls.append((summary, prompt))
-        return "agent woken"
+        return self.consumed, "agent woken" if self.consumed else "agent busy"
 
 
 def _monitor(paths: ProfilePaths, prices: Prices, wakes: Wakes) -> MonitorJob:
@@ -196,3 +197,51 @@ def test_monitor_without_quotes_does_nothing(runtime: TradingRuntime) -> None:
     monitor = MonitorJob(runtime.paths, config, lambda _s: None, wakes)
 
     assert monitor(datetime.now(UTC)) == "no fresh quotes"
+
+
+def test_busy_agent_keeps_the_baseline_for_the_next_run(runtime: TradingRuntime) -> None:
+    """Agent sibuk: pemicu tidak boleh hangus diam-diam (review #84, M1)."""
+    prices, busy = Prices("100"), Wakes(consumed=False)
+    now = datetime.now(UTC)
+    _monitor(runtime.paths, prices, busy)(now)
+    prices.mid = D("97")
+    _monitor(runtime.paths, prices, busy)(now)
+
+    free = Wakes()
+    prices.mid = D("97.1")
+    _monitor(runtime.paths, prices, free)(now)
+
+    assert len(busy.calls) == 1
+    assert len(free.calls) == 1
+    assert "100 → 97.1" in free.calls[0][0]
+
+
+def test_symbol_missing_a_quote_keeps_its_baseline(runtime: TradingRuntime) -> None:
+    """Quote ETH hilang sesaat: ETH tetap dipantau dari baseline lamanya (review #84, M2)."""
+    mids = {"BTC/USDT": D(100), "ETH/USDT": D(10)}
+
+    def quote(symbol: str) -> PriceQuote | None:
+        mid = mids.get(symbol)
+        return None if mid is None else Prices(str(mid))(symbol)
+
+    config = MonitorConfig(name="pair", symbols=("BTC/USDT", "ETH/USDT"), move_pct=D(2))
+    wakes = Wakes()
+    now = datetime.now(UTC)
+    MonitorJob(runtime.paths, config, quote, wakes)(now)
+    del mids["ETH/USDT"]
+    mids["BTC/USDT"] = D("100.5")
+    MonitorJob(runtime.paths, config, quote, wakes)(now)  # baseline: ETH tidak boleh hilang
+    mids["ETH/USDT"] = D("9.5")
+    MonitorJob(runtime.paths, config, quote, wakes)(now)
+
+    assert len(wakes.calls) == 1
+    assert "ETH/USDT 10 → 9.5" in wakes.calls[0][0]
+
+
+def test_daily_report_is_caught_up_later_in_the_day(runtime: TradingRuntime) -> None:
+    """Daemon mati 06:50-09:10 WIB: ringkasan tetap dikirim (review #84, H2)."""
+    job = daily_report_job(runtime.paths, runtime.config)
+    assert job is not None
+    slot = _next_wib_morning()
+
+    assert job.window(slot) >= timedelta(hours=12)

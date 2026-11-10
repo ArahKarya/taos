@@ -32,6 +32,7 @@ from taos.tools.registry import ToolRegistry
 
 _log = logging.getLogger("taos.gateway")
 AgentFactory = Callable[[SessionStore], Agent]
+AGENT_BUSY = "agent busy"
 Send = Callable[[int, str], None]
 
 
@@ -123,7 +124,7 @@ class AgentDesk:
         try:
             self._queue.put_nowait((chat, prompt))
         except queue.Full:
-            return "agent busy"
+            return AGENT_BUSY
         return None
 
     def interrupt(self, reason: str) -> None:

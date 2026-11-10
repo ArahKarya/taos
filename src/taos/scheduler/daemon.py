@@ -11,6 +11,7 @@ from typing import Protocol
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import MonitorConfig, TaosConfig
+from taos.gateway.agent_chat import AGENT_BUSY
 from taos.gateway.notices import Notice, wanted
 from taos.gateway.outbox import queue_texts
 from taos.runtime import TradingRuntime
@@ -33,14 +34,16 @@ def serve_scheduler(  # noqa: PLR0913 - titik perakitan proses
     write: Callable[[str], None],
     desk: Waker | None,
 ) -> Scheduler | None:
-    jobs = build_jobs(paths, config, runtime, desk=desk, write=write)
-    if not jobs:
-        return None
     try:
+        jobs = build_jobs(paths, config, runtime, desk=desk, write=write)
+        if not jobs:
+            return None
         scheduler = Scheduler(paths.state_db, jobs)
     except Exception as exc:
         _log.exception("scheduler could not start")
         write(f"Scheduler off: {type(exc).__name__} (see logs)")
+        _alert(paths, config, f"⚠️ Scheduler off: {type(exc).__name__}. Reports and monitors"
+               " are not running; trading, stops and the kill switch are unaffected.")  # fmt: skip
         return None
     scheduler.start()
     stack.callback(scheduler.close)
@@ -71,22 +74,35 @@ def build_jobs(
 
 def _waker(
     paths: ProfilePaths, config: TaosConfig, monitor: MonitorConfig, desk: Waker | None
-) -> Callable[[str, str], str]:
+) -> Callable[[str, str], tuple[bool, str]]:
     telegram = config.gateway.telegram
-    notify = (
-        telegram.allowed_user_ids if wanted(Notice("trades", ""), telegram.notify_level) else ()
-    )
+    trades = wanted(Notice("trades", ""), telegram.notify_level)
+    notify = telegram.allowed_user_ids if trades else ()
 
-    def wake(summary: str, prompt: str) -> str:
+    def wake(summary: str, prompt: str) -> tuple[bool, str]:
         _log.warning("%s", summary)
-        if notify:
-            queue_texts(paths.state_db, notify, [summary])
         if desk is None or not telegram.allowed_user_ids:
-            return "operator notified (no LLM agent configured)"
-        reasons = [desk.wake(chat, prompt) for chat in telegram.allowed_user_ids]
-        failed = [r for r in reasons if r]
-        if failed:
-            return f"agent not woken: {failed[0]}"
-        return f"agent woken by {monitor.name}"
+            _queue(paths, notify, summary)
+            return True, "operator notified (no LLM agent configured)"
+        # Satu giliran agent (operator pertama), bukan satu per operator (review #84, M4).
+        reason = desk.wake(telegram.allowed_user_ids[0], prompt)
+        if reason == AGENT_BUSY:
+            return False, "agent busy; retried on the next run"
+        _queue(
+            paths, notify, summary if reason is None else f"{summary}\nAgent not woken: {reason}"
+        )
+        return True, f"agent not woken: {reason}" if reason else f"agent woken by {monitor.name}"
 
     return wake
+
+
+def _queue(paths: ProfilePaths, recipients: tuple[int, ...], text: str) -> None:
+    if recipients:
+        queue_texts(paths.state_db, recipients, [text])
+
+
+def _alert(paths: ProfilePaths, config: TaosConfig, text: str) -> None:
+    try:
+        _queue(paths, config.gateway.telegram.allowed_user_ids, text)
+    except Exception:
+        _log.exception("could not queue the scheduler alert")

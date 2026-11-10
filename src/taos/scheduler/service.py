@@ -14,7 +14,7 @@ import logging
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from taos.journal.db import transaction
@@ -35,6 +35,11 @@ class Job:
     name: str
     schedule: Schedule
     run: JobRun
+    # Jendela catch-up khusus (mis. laporan harian: sepanjang hari); None = FR-SCH-05 baku.
+    catch_up: timedelta | None = None
+
+    def window(self, slot: datetime) -> timedelta:
+        return self.catch_up if self.catch_up is not None else catch_up_window(self.schedule, slot)
 
     @property
     def plan(self) -> str:
@@ -128,11 +133,12 @@ class Scheduler(Periodic):
         if now < first:
             return None
         slot = _latest_slot(job.schedule, first, now)
+        following = job.schedule.next_after(now)  # di luar transaksi: pencarian cron bisa lama
         with transaction(conn):
-            self._set_next(job, job.schedule.next_after(now), now)
+            self._set_next(job, following, now)
             if slot != first:
                 self._ledger.record(job.name, first, "missed", "daemon was not running")
-            if now - slot > catch_up_window(job.schedule, slot):
+            if now - slot > job.window(slot):
                 late = int((now - slot).total_seconds() // 60)
                 self._ledger.record(job.name, slot, "missed", f"{late} min late (catch-up window)")
                 return None

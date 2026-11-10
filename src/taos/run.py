@@ -341,7 +341,14 @@ def _loop(
     write: Callable[[str], None],
 ) -> None:
     while not stop.is_set():
-        for result in runner.tick(clock()):
+        try:
+            results = runner.tick(clock())
+        except Exception:
+            # Loop strategi tidak boleh mati diam-diam; stop guardian dan kill switch berjalan
+            # di thread lain dan tidak bergantung pada loop ini (review #84, H1).
+            _log.exception("strategy tick failed")
+            results = []
+        for result in results:
             _report(result, write)
         stop.wait(interval)
 

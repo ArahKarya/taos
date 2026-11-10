@@ -7,6 +7,7 @@ callable `wake` dari daemon. Job membuka koneksi SQLite sendiri di thread job.
 import hashlib
 import json
 import sqlite3
+import time
 from collections.abc import Callable
 from contextlib import closing
 from datetime import date, datetime, timedelta
@@ -30,10 +31,13 @@ DAILY_REPORT = "daily-report"
 WEEKLY_REPORT = "weekly-report"
 WIB_ZONE = "Asia/Jakarta"  # daily_summary_at didefinisikan dalam WIB
 REPORT_CHARS = 3400
+DAILY_CATCH_UP = timedelta(hours=23)
+QUEUE_ATTEMPTS = 3
 _HUNDRED = Decimal(100)
 
 Quote = Callable[[str], PriceQuote | None]
-Wake = Callable[[str, str], str]  # (ringkasan untuk operator, prompt agent) -> hasil
+# (ringkasan untuk operator, prompt agent) -> (pemicu sudah ditangani?, keterangan)
+Wake = Callable[[str, str], tuple[bool, str]]
 
 
 def _recipients(config: TaosConfig) -> tuple[int, ...]:
@@ -42,6 +46,18 @@ def _recipients(config: TaosConfig) -> tuple[int, ...]:
     if not wanted(Notice("trades", ""), telegram.notify_level):
         return ()
     return telegram.allowed_user_ids
+
+
+def _queue(paths: ProfilePaths, recipients: tuple[int, ...], text: str) -> None:
+    """state.db sibuk sesaat tidak boleh menghilangkan laporan yang sudah dibangun (H2)."""
+    for attempt in range(1, QUEUE_ATTEMPTS + 1):
+        try:
+            queue_texts(paths.state_db, recipients, [text])
+            return
+        except sqlite3.OperationalError:
+            if attempt == QUEUE_ATTEMPTS:
+                raise
+            time.sleep(attempt)
 
 
 def daily_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
@@ -55,10 +71,11 @@ def daily_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
         day: date = wib_day(slot) - timedelta(days=1)
         with closing(db.connect(paths.trades_db)) as trades:
             text = build_digest(trades, day, currency=config.base_currency)
-        queue_texts(paths.state_db, recipients, [text])
+        _queue(paths, recipients, text)
         return f"summary for {day.isoformat()} queued"
 
-    return Job(DAILY_REPORT, schedule, run)
+    # Ringkasan tetap dikirim bila daemon baru hidup siang hari (review #84, H2).
+    return Job(DAILY_REPORT, schedule, run, catch_up=DAILY_CATCH_UP)
 
 
 def weekly_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
@@ -77,7 +94,7 @@ def weekly_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
         except ReportError as exc:
             lines = [str(exc)]
         text = "\n".join(["📈 Weekly evaluation (last 7 days)", *lines])[:REPORT_CHARS]
-        queue_texts(paths.state_db, recipients, [text])
+        _queue(paths, recipients, text)
         return "weekly evaluation queued"
 
     return Job(WEEKLY_REPORT, schedule, run)
@@ -106,31 +123,37 @@ class MonitorJob:
         return Job(f"monitor-{self._monitor.name}", Schedule.parse(self._monitor.every), self)
 
     def __call__(self, _slot: datetime) -> str:
-        prices = self._prices()
-        if not prices:
+        current = self._prices()
+        if not current:
             return "no fresh quotes"
-        data: dict[str, object] = {"prices": prices, "positions": self._positions()}
-        digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        positions = self._positions()
         with closing(db.open_database(self._paths.state_db, "state")) as state:
             previous = _load_state(state, self._monitor.name)
+            baseline = previous[1] if previous is not None else None
+            # Simbol tanpa quote sesaat tetap memakai harga baseline lamanya (review #84, M2).
+            prices = {**_baseline_prices(baseline), **current}
+            data: dict[str, object] = {"prices": prices, "positions": positions}
+            digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
             if previous is not None and previous[0] == digest:
                 return "unchanged"
-            baseline = previous[1] if previous is not None else None
-            moves = _moves(baseline, prices, self._monitor.move_pct)
-            if baseline is not None and not moves:
-                _save_state(state, self._monitor.name, digest, baseline)
-                return "changed below threshold"
-            _save_state(state, self._monitor.name, digest, data)
-        if baseline is None:
-            return "baseline recorded"
-        summary, prompt = self._texts(moves, self._positions())
-        return f"threshold crossed: {self._wake(summary, prompt)}"
+            moves = _moves(baseline, current, self._monitor.move_pct)
+            if baseline is None or not moves:
+                _save_state(state, self._monitor.name, digest, baseline or data)
+                return "baseline recorded" if baseline is None else "changed below threshold"
+        summary, prompt = self._texts(moves, positions)
+        consumed, detail = self._wake(summary, prompt)
+        if consumed:
+            # Baseline maju hanya setelah pemicu ditangani; agent sibuk = dicoba run berikutnya
+            # (review #84, M1).
+            with closing(db.open_database(self._paths.state_db, "state")) as state:
+                _save_state(state, self._monitor.name, digest, data)
+        return f"threshold crossed: {detail}"
 
     def _prices(self) -> dict[str, str]:
         prices: dict[str, str] = {}
         for symbol in self._monitor.symbols:
             quote = self._quote(symbol)
-            if quote is not None:
+            if quote is not None and quote.bid > 0:  # harga nol/negatif tidak pernah jadi baseline
                 prices[symbol] = _plain((quote.bid + quote.ask) / 2)
         return prices
 
@@ -157,6 +180,12 @@ class MonitorJob:
         return summary, prompt
 
 
+def _baseline_prices(baseline: dict[str, object] | None) -> dict[str, str]:
+    raw = baseline.get("prices") if baseline is not None else None
+    items = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+    return {k: v for k, v in items.items() if isinstance(v, str)}
+
+
 def _plain(value: Decimal) -> str:
     return format(value.normalize(), "f")
 
@@ -172,6 +201,8 @@ def _moves(baseline: dict[str, object] | None, prices: dict[str, str], pct: Deci
         if not isinstance(then, str):
             continue
         start, now = Decimal(then), Decimal(now_text)
+        if start <= 0:  # baseline rusak dari versi lama: jangan bagi nol (M3)
+            continue
         change = (now - start) / start * _HUNDRED
         if abs(change) >= pct:
             moves.append(f"{symbol} {start} → {now} ({change:+.2f}%)")

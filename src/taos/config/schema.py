@@ -291,8 +291,13 @@ class SchedulerConfig(BaseModel):
 
 
 def _is_duration(text: str) -> bool:
-    unit = text[-1:]
-    return unit in {"m", "h", "d"} and text[:-1].isdigit() and int(text[:-1]) > 0
+    """Sama persis dengan parser runtime (review #84, M5: '05m' lolos config lalu crash)."""
+    from taos.scheduler.schedule import Schedule, ScheduleError  # noqa: PLC0415 - cegah siklus
+
+    try:
+        return Schedule.parse(text).kind == "every"
+    except ScheduleError:
+        return False
 
 
 class HeartbeatConfig(BaseModel):
