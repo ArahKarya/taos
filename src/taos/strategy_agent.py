@@ -12,6 +12,7 @@ import logging
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
+from taos.config.profile import profile_paths
 from taos.config.schema import TaosConfig
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
@@ -19,6 +20,7 @@ from taos.core.stop_gate import StopChecker
 from taos.cost_tracking import CostRecordingModel
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_reason
+from taos.memory.wiring import session_memory
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.skills.library import SignalOutcome
@@ -104,12 +106,14 @@ class StrategyAgents:
         *,
         owner: tuple[str | None, str | None],
     ) -> Agent:
+        memory = session_memory(profile_paths(self.profile), self.trading.symbols, toolsets)
         inputs = inputs_from_config(
             self.profile,
             self.config,
             toolsets=toolsets,
             started_on=datetime.now(UTC).date(),
             strategies=self.strategies_index,
+            memory=memory.snapshot,
         )
         prompt = build_system_prompt(inputs)
         record = self.store.create_session(
@@ -140,6 +144,7 @@ class StrategyAgents:
                 max_output_tokens=agent_config.max_output_tokens,
             ),
             stop_checkers=checkers,
+            context=memory.context,
         )
 
 

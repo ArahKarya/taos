@@ -364,6 +364,27 @@ def status_command(
         _echo_reconciliation(profile, venue, outcome)
 
 
+@app.command("memory")
+def memory_command(
+    profile: ProfileOption,
+    action: Annotated[
+        list[str] | None, typer.Argument(help="accept|reject <id>, forget <text>")
+    ] = None,
+) -> None:
+    """Memori agent: lihat catatan dan profil, putuskan usulan profil dari agent."""
+    from taos.gateway.memory_command import memory_command as run  # noqa: PLC0415
+
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not paths.state_db.exists():
+        typer.echo(f"Error: profile '{profile}' has no state.db yet", err=True)
+        raise typer.Exit(1)
+    typer.echo(run(paths.state_db, list(action or [])))
+
+
 @app.command("jobs")
 def jobs_command(
     profile: ProfileOption, limit: Annotated[int, typer.Option(min=1, max=500)] = 20

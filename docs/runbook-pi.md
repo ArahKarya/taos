@@ -179,6 +179,16 @@ scheduler:
 taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 0"
 ```
 
+### Memori agent (F5)
+
+- Agent menyimpan pelajaran di "catatan agent" (maks 2000 karakter) lewat toolset `memory`
+  (default aktif di chat Telegram). Catatan masuk ke prompt sesi berikutnya, beku sejak awal sesi.
+- "Profil operator" (preferensi Anda) hanya berubah bila Anda menerima usulan agent:
+  `/memory` (lihat), `/memory accept <id>`, `/memory reject <id>`, `/memory forget <teks>`;
+  di Pi juga `taos memory --profile <p> [accept <id>]`.
+- Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
+  journal ikut dikirim ke agent sebagai blok berpagar.
+
 ## 7. Upgrade
 
 ```bash

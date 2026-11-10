@@ -41,15 +41,17 @@ class PromptInputs:
     started_on: date
     strategies: str = "none"
     language: str | None = None
+    memory: str = ""  # snapshot beku memori (FR-MEM-01); kosong = "empty"
 
 
-def inputs_from_config(
+def inputs_from_config(  # noqa: PLR0913 - keyword-only kecuali profil/config
     profile: str,
     config: TaosConfig,
     *,
     toolsets: tuple[str, ...],
     started_on: date,
     strategies: str = "none",
+    memory: str = "",
 ) -> PromptInputs:
     return PromptInputs(
         profile=profile,
@@ -61,6 +63,7 @@ def inputs_from_config(
         started_on=started_on,
         strategies=strategies,
         language=config.agent.language,
+        memory=memory,
     )
 
 
@@ -131,12 +134,19 @@ def _session(inputs: PromptInputs) -> str:
         f"- Toolsets: {', '.join(inputs.toolsets) or 'none'}",
         # Slot untuk F2 (strategi) dan F5 (memori); diisi saat sesi dibuat, lalu beku.
         f"- Active strategies: {inputs.strategies}",
-        "- Memory snapshot: empty",
+        *_memory(inputs.memory),
     ]
     if inputs.language is not None:
         # Pesan pendek ("Halo") membuat model menebak bahasa; operator bisa memakunya (#79).
         lines.append(f"- Always reply in {inputs.language}, whatever language tools return.")
     return "\n".join(lines)
+
+
+def _memory(snapshot: str) -> list[str]:
+    if not snapshot.strip():
+        return ["- Memory snapshot: empty"]
+    # Beku sejak awal sesi: perubahan memori baru terlihat di sesi berikutnya.
+    return ["- Memory snapshot (frozen at session start; facts may be outdated):", snapshot]
 
 
 def _num(value: Decimal) -> str:

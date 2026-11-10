@@ -21,12 +21,14 @@ from taos.llm.client import LlmClient
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
+from taos.memory.wiring import session_memory
 from taos.obs.logging import configure_logging, session_context, shutdown_logging
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
 from taos.research.service import build_service
 from taos.runtime import RuntimeConfigError, build_paper_runtime, profile_lock
 from taos.tools.builtin.debug import register_debug_tools
+from taos.tools.builtin.memory_tools import register_memory_tools
 from taos.tools.builtin.research import TOOLSET as RESEARCH_TOOLSET
 from taos.tools.builtin.research import register_research_tools
 from taos.tools.builtin.trading import (
@@ -157,7 +159,13 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
             max_output_tokens=agent_config.max_output_tokens,
         ),
         stop_checkers=(unread_order_checker,) if trading is not None else (),
+        context=session_memory(setup.paths, _symbols(setup), record.toolsets).context,
     )
+
+
+def _symbols(setup: _Setup) -> tuple[str, ...]:
+    """Simbol allowlist semua venue: memori trade dicari untuk simbol yang disebut operator."""
+    return tuple(sorted({s for symbols in setup.config.risk.allowlist.values() for s in symbols}))
 
 
 def _open_with_runtime(  # noqa: PLR0913 - titik perakitan sesi
@@ -193,8 +201,9 @@ def _open_record(
     toolsets = options.toolsets or setup.config.agent.toolsets
     _validate_toolsets(toolsets, setup)  # validasi toolset sebelum sesi dibuat
     inputs = inputs_from_config(
-        setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date()
-    )
+        setup.paths.name, setup.config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
+        memory=session_memory(setup.paths, (), toolsets).snapshot,
+    )  # fmt: skip
     prompt = build_system_prompt(inputs)
     return store.create_session(
         profile=setup.paths.name,
@@ -210,6 +219,7 @@ def _tool_view(
     _check_combination(toolsets)
     registry = ToolRegistry()
     register_debug_tools(registry)
+    register_memory_tools(registry, setup.paths.state_db)
     if trading is not None:
         register_trading_tools(registry, trading)
     if RESEARCH_TOOLSET in toolsets:
@@ -222,7 +232,8 @@ def _tool_view(
         raise ChatError(str(exc)) from None
 
 
-_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal"})
+# memory: catatan/profil operator bisa memuat detail trade dan preferensi (review #96, M1).
+_PRIVATE_TOOLSETS = frozenset({"trade", "account", "journal", "memory"})
 
 
 def _check_combination(toolsets: tuple[str, ...]) -> None:
