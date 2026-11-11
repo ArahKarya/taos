@@ -32,7 +32,7 @@ from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
-from taos.marketdata.source import MarketDataError, MarketDataSource
+from taos.marketdata.source import MarketDataError, MarketDataSource, timeframe_delta
 from taos.oms.clock_drift import ClockDriftMonitor, server_clock_of
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -116,6 +116,26 @@ class LiveMarket:
         if self._cache is not None:
             self._cache.upsert([c for c in candles if c.closed])
         return candles
+
+    def closed_candles(
+        self, symbol: str, timeframe: str, end: datetime, count: int
+    ) -> list[Candle]:
+        """Memori trade (FR-MEM-03): paling banyak `count` candle yang sudah TUTUP pada `end`
+        (open + timeframe <= end), tanpa lookahead. Masa lalu dari cache; untuk "sekarang"
+        cache disegarkan dulu dari sumber (candle tertutup ikut di-cache)."""
+        step = timeframe_delta(timeframe)
+        fresh: list[Candle] = []
+        if end >= self._clock() - step:
+            try:
+                fresh = self.candles(symbol, timeframe, count + 1)
+            except ValueError as exc:
+                _log.warning("candles for %s unavailable: %s", symbol, exc)
+        if self._cache is None:
+            rows = fresh
+        else:
+            start = end - step * (count + 1)
+            rows = self._cache.candles(self._source.venue, symbol, timeframe, start, end)
+        return [c for c in rows if c.closed and c.open_time + step <= end][-count:]
 
     def atr(self, symbol: str) -> Decimal | None:
         now = self._clock()

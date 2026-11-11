@@ -128,7 +128,12 @@ docs/runbook-pi.md              # pasang di Pi, kunci API, jaringan, upgrade, pe
 
 - [x] CI hijau; coverage `venues/` ≥ 90%, `risk/` dan `oms/` tetap ≥ 95% (93%; 98% dan 96%,
       2026-11-11; ambang risk/oms kini dipaksa `scripts/check_coverage.py`).
-- [ ] Tidak ada test yang memanggil Binance sungguhan; uji testnet hanya manual atau dengan flag.
-- [ ] Testnet: stop ≤ 10 detik, S6 lulus.
-- [ ] Shadow 7 hari bersih di akun asli (berdampingan dengan paper).
-- [ ] live_micro berjalan tanpa insiden sampai operator puas.
+- [x] Tidak ada test yang memanggil Binance sungguhan; uji testnet hanya manual atau dengan flag
+      (penjaga jaringan autouse `tests/conftest.py` + `tests/network_guard.py`: connect/DNS non-loopback menggagalkan test, diuji `tests/unit/test_network_guard.py`; suite penuh lulus dengan penjaga aktif; test sungguhan hanya `tests/network/` bertanda `network`, dilewati default).
+- [x] Testnet: stop ≤ 10 detik, S6 lulus (uji manual di testnet, tercatat di commit `b882307`
+      (#58): order diadopsi tanpa kirim ulang, stop 3,92 s setelah restart; versi otomatis
+      `test_s6_restart_adopts_sent_order_and_protects_it`).
+- [ ] Shadow 7 hari bersih di akun asli (berdampingan dengan paper). — **terblokir**: butuh akun
+      asli dan waktu berjalan; operator belum punya dana.
+- [ ] live_micro berjalan tanpa insiden sampai operator puas. — **terblokir**: butuh dana dan
+      shadow 7 hari lebih dulu.

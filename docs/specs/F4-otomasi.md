@@ -104,5 +104,8 @@ saat ada order baru (#85, diperbaiki: pemeriksaan tiap snapshot PnL). Uji 72 jam
 
 - [x] CI (lokal) hijau; coverage `rpc/`, `gateway/`, `scheduler/` ≥ 90%; `risk/` dan `oms/` ≥ 95%
       (92%, 94%, 92%; 98% dan 96%, 2026-11-11; ambang risk/oms kini dipaksa `scripts/check_coverage.py`).
-- [ ] Tidak ada test yang memanggil Telegram atau 9router sungguhan.
-- [ ] S2 dan S3 lulus; 72 jam tanpa job ganda.
+- [x] Tidak ada test yang memanggil Telegram atau 9router sungguhan (penjaga jaringan autouse `tests/conftest.py` + `tests/network_guard.py`: connect/DNS non-loopback menggagalkan test, diuji `tests/unit/test_network_guard.py`; suite penuh lulus dengan penjaga aktif; test sungguhan hanya `tests/network/` bertanda `network`, dilewati default; Telegram lewat
+      `tests/integration/gateway/fake_telegram.py`).
+- [ ] S2 dan S3 lulus; 72 jam tanpa job ganda. — S2/S3 lulus (`tests/acceptance/test_s2_fast_drop.py`,
+      `test_s3_kill_panic.py`); **72 jam belum selesai** (mulai 10 Nov 10:07 WIB, cek paling cepat
+      13 Nov, #72).

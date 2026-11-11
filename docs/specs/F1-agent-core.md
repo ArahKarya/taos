@@ -207,14 +207,24 @@ Test tidak pernah memanggil jaringan. Satu smoke test opsional ke API asli hanya
 
 ## Kriteria penerimaan F1
 
-- [ ] CI hijau: ruff, pyright strict, pytest, test arsitektur (lisensi termasuk dependensi baru).
+- [x] CI hijau: ruff, pyright strict, pytest, test arsitektur (lisensi termasuk dependensi baru)
+      (gerbang lokal 2026-11-11 di `chore/housekeeping-gaps`: ruff, ruff format, pyright strict, pytest 3667 lulus termasuk `tests/architecture/`, `test_dependency_licenses.py`).
 - [x] Coverage `src/taos` ≥ 80%; `core/` dan `tools/dispatch.py` ≥ 90% (94%; 99% dan 100%,
       2026-11-11).
-- [ ] Agent menjawab dan memanggil tool dummy (`taos chat` E2E dengan provider diskrip).
-- [ ] Persist-before-execute terbukti oleh test crash-injection.
-- [ ] Prompt sistem byte-identik selama satu sesi, termasuk setelah resume.
-- [ ] Rahasia tidak muncul di prompt, hasil tool, error tool, log, atau output CLI.
-- [ ] Tidak ada test yang memanggil jaringan atau menulis ke `~/.taos`.
+- [x] Agent menjawab dan memanggil tool dummy (`taos chat` E2E dengan provider diskrip)
+      (`tests/integration/test_chat.py::test_chat_answers_and_calls_echo`).
+- [x] Persist-before-execute terbukti oleh test crash-injection
+      (`tests/integration/core/test_crash_injection.py`).
+- [x] Prompt sistem byte-identik selama satu sesi, termasuk setelah resume
+      (`tests/integration/core/test_loop.py::test_same_prompt_object_on_every_call`,
+      `::test_prompt_drift_is_refused`, `tests/integration/test_chat.py::test_resume_uses_byte_identical_prompt`).
+- [x] Rahasia tidak muncul di prompt, hasil tool, error tool, log, atau output CLI
+      (`tests/unit/prompt/test_builder.py::test_registered_secrets_never_appear`,
+      `tests/unit/tools/test_dispatch.py::test_registered_secret_in_result_is_redacted` dan
+      `::test_handler_exception_becomes_sanitised_error`,
+      `tests/integration/test_chat.py::test_logs_are_tagged_and_free_of_secrets`).
+- [x] Tidak ada test yang memanggil jaringan atau menulis ke `~/.taos` (penjaga jaringan autouse `tests/conftest.py` + `tests/network_guard.py`: connect/DNS non-loopback menggagalkan test, diuji `tests/unit/test_network_guard.py`; suite penuh lulus dengan penjaga aktif; test sungguhan hanya `tests/network/` bertanda `network`, dilewati default; `TAOS_HOME`
+      sementara lewat `tests/conftest.py`).
 
 ## Keputusan yang diambil saat menulis spesifikasi ini
 

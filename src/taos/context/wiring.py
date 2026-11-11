@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from taos.config.schema import TaosConfig
-from taos.context.compress import Compressor
+from taos.context.compress import Compressor, PreCompress
 from taos.context.oms_block import oms_block
 from taos.llm.types import Message, ModelClient
 from taos.oms.oms import Oms
@@ -18,7 +18,13 @@ SUMMARY_SYSTEM = (
 )
 
 
-def build_compressor(config: TaosConfig, model: ModelClient, oms: Oms | None) -> Compressor:
+def build_compressor(
+    config: TaosConfig,
+    model: ModelClient,
+    oms: Oms | None,
+    *,
+    pre_compress: PreCompress | None = None,
+) -> Compressor:
     aux = config.llm.aux.get("compress") or config.llm.model
 
     def summarize(transcript: str) -> str:
@@ -32,4 +38,5 @@ def build_compressor(config: TaosConfig, model: ModelClient, oms: Oms | None) ->
 
     state = (lambda: oms_block(oms, datetime.now(UTC))) if oms is not None else None
     return Compressor(summarize=summarize, state_block=state,
-                      context_window=config.llm.context_window)  # fmt: skip
+                      context_window=config.llm.context_window,
+                      pre_compress=pre_compress)  # fmt: skip
