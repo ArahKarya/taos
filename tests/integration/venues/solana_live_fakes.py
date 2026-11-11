@@ -27,6 +27,8 @@ T0 = datetime(2026, 11, 11, 6, 0, tzinfo=UTC)
 WALLET = "BS5QyQcsFbrep8mNrCh5DtnTaihB2C2HUZEW8UJbY2xM"
 USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 USDC_ATA = "OwnerUsdcAta11111111111111111111111111111111"
+JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
+JUP_ATA = "OwnerJupAta111111111111111111111111111111111"
 LAST_VALID = 1000
 TX_FEE = 5000 + 20_000
 
@@ -78,11 +80,12 @@ class FakeSigner:
 class FakeBuilder:
     quotes: list[str] = field(default_factory=list[str])
     users: list[str] = field(default_factory=list[str])
+    last_valid: int = LAST_VALID
 
     def build(self, raw_quote: str, user_public_key: str) -> BuiltSwap:
         self.quotes.append(raw_quote)
         self.users.append(user_public_key)
-        return BuiltSwap("dW5zaWduZWQ=", LAST_VALID)
+        return BuiltSwap("dW5zaWduZWQ=", self.last_valid)
 
 
 @dataclass(frozen=True)
@@ -92,6 +95,7 @@ class Effect:
     lamports: int
     usdc_units: int
     err: object = None
+    jup_units: int = 0
 
 
 @dataclass
@@ -111,6 +115,8 @@ class FakeChain:
     on_send: Callable[[str], None] | None = None
     held: dict[str, Effect] = field(default_factory=dict[str, Effect])
     owners: set[str] = field(default_factory=set[str])
+    jup_units: int = 0
+    tx_error: Exception | None = None  # getTransaction gagal (mis. -32602 non-transient)
 
     def __post_init__(self) -> None:
         self.sleep = self.clock.sleep
@@ -130,6 +136,8 @@ class FakeChain:
         return SignatureStatus(500, "confirmed", None if err is None else str(err))  # pyright: ignore[reportUnknownArgumentType]
 
     def get_transaction(self, signature: str, commitment: Commitment | None = None) -> Json | None:
+        if self.tx_error is not None:
+            raise self.tx_error
         return self.landed.get(signature)
 
     def is_blockhash_valid(self, blockhash: str) -> bool:
@@ -161,17 +169,22 @@ class FakeChain:
     def land(self, signature: str, effect: Effect | None = None) -> None:
         """Transaksi (mis. yang tertahan) mendarat: saldo bergerak, fee terbayar."""
         effect = effect or self.held.pop(signature)
-        pre_l, pre_u = self.lamports, self.usdc_units
-        self.lamports += -TX_FEE + (0 if effect.err else effect.lamports)
-        self.usdc_units += 0 if effect.err else effect.usdc_units
+        pre_l, pre_u, pre_j = self.lamports, self.usdc_units, self.jup_units
+        ok = effect.err is None
+        self.lamports += -TX_FEE + (effect.lamports if ok else 0)
+        self.usdc_units += effect.usdc_units if ok else 0
+        self.jup_units += effect.jup_units if ok else 0
         lamports, usdc = (pre_l, self.lamports), (pre_u, self.usdc_units)
-        self.landed[signature] = swap_tx(signature, lamports, usdc, err=effect.err)
+        self.landed[signature] = swap_tx(signature, lamports, usdc, err=effect.err,
+                                         jup=(pre_j, self.jup_units))  # fmt: skip
 
     def balance(self, pubkey: str) -> int:
         self.owners.add(pubkey)
         return self.lamports
 
     def token_balances(self, owner: str, mint: str) -> tuple[TokenAccount, ...]:
+        if mint == JUP_MINT:
+            return (TokenAccount(JUP_ATA, JUP_MINT, self.jup_units, 6),)
         if mint != USDC_MINT:
             return ()
         return (TokenAccount(USDC_ATA, USDC_MINT, self.usdc_units, 6),)
@@ -181,18 +194,27 @@ class FakeChain:
 
 
 def swap_tx(
-    signature: str, lamports: tuple[int, int], usdc: tuple[int, int], *, err: object = None
+    signature: str,
+    lamports: tuple[int, int],
+    usdc: tuple[int, int],
+    *,
+    err: object = None,
+    jup: tuple[int, int] = (0, 0),
 ) -> Json:
     """Transaksi jsonParsed: wallet (fee payer) dan ATA USDC-nya, dengan saldo sebelum/sesudah."""
     keys = [
         {"pubkey": WALLET, "signer": True, "source": "transaction", "writable": True},
         {"pubkey": USDC_ATA, "signer": False, "source": "transaction", "writable": True},
+        {"pubkey": JUP_ATA, "signer": False, "source": "transaction", "writable": True},
     ]
     meta: Json = {
         "err": err, "fee": TX_FEE, "innerInstructions": [], "logMessages": [],
-        "preBalances": [lamports[0], 2_039_280], "postBalances": [lamports[1], 2_039_280],
-        "preTokenBalances": [token_balance(1, USDC_MINT, WALLET, str(usdc[0]), 6, 0.0)],
-        "postTokenBalances": [token_balance(1, USDC_MINT, WALLET, str(usdc[1]), 6, 0.0)],
+        "preBalances": [lamports[0], 2_039_280, 2_039_280],
+        "postBalances": [lamports[1], 2_039_280, 2_039_280],
+        "preTokenBalances": [token_balance(1, USDC_MINT, WALLET, str(usdc[0]), 6, 0.0),
+                             token_balance(2, JUP_MINT, WALLET, str(jup[0]), 6, 0.0)],
+        "postTokenBalances": [token_balance(1, USDC_MINT, WALLET, str(usdc[1]), 6, 0.0),
+                              token_balance(2, JUP_MINT, WALLET, str(jup[1]), 6, 0.0)],
     }  # fmt: skip
     return {
         "meta": meta, "slot": 501,

@@ -21,17 +21,28 @@ Swap live mati kecuali `signer.allow_swap` DAN `venues.<v>.live_swaps_acknowledg
 mainnet di luar cakupan F7). Selama mati, setiap order ditolak tanpa jaringan dan posisi DEX
 harus ditutup manual.
 
-Fee: fee jaringan + sewa akun token yang dibiayai wallet, dalam SOL (`fee_asset` = simbol token
-SOL di registry). Batas yang diketahui: fee transaksi FAILED tidak dibukukan sebagai fill
-(selisih kecil SOL terlihat sebagai dust di rekonsiliasi); saldo wSOL di ATA tidak dihitung
-sebagai SOL (swap memakai wrap/unwrap sementara).
+Setelah baris pending ditulis, `place` tidak pernah melempar (review H1): error apa pun = order
+tetap SUBMITTED. Swap yang belum pasti lebih dari `stuck_alert_after`, atau yang mendarat tetapi
+fill-nya tidak terbaca, memicu peringatan operator sekali (`notify`, outbox Telegram) dan
+diselesaikan dengan `taos dex resolve` (review M2). lastValidBlockHeight dari Jupiter harus di
+(tinggi blok sekarang, + `max_valid_blocks`]; selain itu ditolak sebelum ditandatangani.
+
+Fee (review M3): fee jaringan + sewa akun token yang dibiayai wallet. Base SOL: dicatat dalam SOL
+(OMS mengurangkannya dari posisi beli dan menilainya di harga fill). Base lain: dikonversi ke
+token quote dengan harga SOL acuan (`sol_price`), dibulatkan ke atas; tanpa harga, fill ditunda.
+Batas yang diketahui: fee transaksi FAILED tidak dibukukan; fee jual base SOL keluar dari SOL di
+luar posisi (dibayar cadangan `sol_fee_reserve`) dan tampil sebagai dust di rekonsiliasi; saldo
+wSOL di ATA tidak dihitung sebagai SOL. Konfirmasi memakai commitment `confirmed` (bukan
+`finalized`): fork yang membatalkan blok confirmed sangat jarang, dan rekonsiliasi saldo berkala
+akan menandai selisihnya. Pemeriksaan "swap pending" hanya per proses + tabel swap; dua proses
+yang memakai profil sama dicegah lock profil (`run.lock`), bukan oleh venue.
 """
 
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Protocol
 
 from taos.domain.onchain import NATIVE_SOL_MINT, Token, from_units
@@ -72,6 +83,8 @@ _log = logging.getLogger("taos.venues.solana")
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
 PRICE_STEP = Decimal("1e-12")
+BACKOFF_FIRST_S = 2
+BACKOFF_MAX_S = 30
 DISABLED_REASON = (
     "live swaps are disabled (B45: needs signer.allow_swap and venues.{venue}"
     ".live_swaps_acknowledged); DEX positions must be closed manually"
@@ -93,6 +106,8 @@ class LiveQuoteSource(Protocol):
     def live_swap_quote(
         self, input_symbol: str, output_symbol: str, amount: Decimal, *, dexes: str
     ) -> LiveSwapQuote: ...
+
+    def sol_price(self) -> Decimal: ...
 
 
 class SwapBuilder(Protocol):
@@ -123,6 +138,10 @@ class LiveDexSettings:
     confirm_timeout: timedelta = timedelta(seconds=45)
     poll_interval: timedelta = timedelta(seconds=2)
     expiry: ExpiryPolicy = field(default_factory=ExpiryPolicy)
+    sol_fee_reserve: Decimal = Decimal("0.01")  # SOL yang tidak pernah dijual (fee transaksi)
+    stuck_alert_after: timedelta = timedelta(minutes=10)
+    # Blockhash Solana berlaku ~150 blok; lastValid dari Jupiter di luar jendela ini = tolak.
+    max_valid_blocks: int = 300
 
 
 @dataclass(frozen=True)
@@ -151,6 +170,7 @@ class SolanaDexVenue:
         store: SwapStore,
         settings: LiveDexSettings,
         clock: Callable[[], datetime] = _utcnow,
+        notify: Callable[[str], None] | None = None,
     ) -> None:
         self.name = name
         self._source = source
@@ -161,6 +181,9 @@ class SolanaDexVenue:
         self._settings = settings
         self._clock = clock
         self._wallet: str | None = None
+        self._notify = notify
+        self._alerted: set[str] = set()
+        self._failures: dict[str, tuple[int, datetime]] = {}
 
     # --- Venue: informasi ------------------------------------------------------------------
 
@@ -224,6 +247,7 @@ class SolanaDexVenue:
             return _ack(self._settle_quick(existing))
         try:
             self._precheck(order)
+            self._check_backoff(order.symbol)
             self._block_while_pending()
             plan = self._plan(order)
             built, signed = self._signed(plan)
@@ -233,7 +257,15 @@ class SolanaDexVenue:
             plan.order, signature=signature_of(signed), blockhash=blockhash_of(signed),
             last_valid_block_height=built.last_valid_block_height,
         )  # fmt: skip
-        return _ack(self._send_and_confirm(row, signed))
+        # Sejak baris pending ada, transaksi mungkin sudah beredar: `place` tidak boleh gagal
+        # lagi (OMS akan menandainya ditolak dan berhenti bertanya). Error apa pun = tetap
+        # SUBMITTED; nasibnya ditanyakan lewat get_order (review #130 H1).
+        try:
+            settled = self._send_and_confirm(row, signed)
+        except Exception:
+            _log.exception("swap %s sent; outcome unread, keeping it pending", row.signature)
+            settled = row
+        return _ack(self._track(settled))
 
     def _precheck(self, order: OrderRequest) -> None:
         if not self._settings.swaps_enabled:
@@ -244,6 +276,34 @@ class SolanaDexVenue:
             self._source.pair(order.symbol)
         except LookupError:
             raise _RejectedError(f"unknown symbol {order.symbol}") from None
+
+    def _check_backoff(self, symbol: str) -> None:
+        state = self._failures.get(symbol)
+        if state is not None and self._clock() < state[1]:
+            raise VenueBackoffError(f"swaps for {symbol} are backing off after {state[0]}"
+                                    " failed swap(s)")  # fmt: skip
+
+    def _track(self, row: SwapRow) -> SwapRow:
+        """Jeda per simbol setelah swap gagal/kedaluwarsa (2, 4, 8 ... maks 30 s)."""
+        symbol = row.order.symbol
+        if row.status == "confirmed":
+            self._failures.pop(symbol, None)
+        elif row.status in {"failed", "expired"}:
+            count = self._failures.get(symbol, (0, self._clock()))[0] + 1
+            delay = min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2 ** (count - 1))
+            self._failures[symbol] = (count, self._clock() + timedelta(seconds=delay))
+        return row
+
+    def _alert(self, key: str, text: str) -> None:
+        """Peringatan operator (outbox Telegram) sekali per kejadian; gagal kirim = log saja."""
+        _log.error(text)
+        if self._notify is None or key in self._alerted:
+            return
+        self._alerted.add(key)
+        try:
+            self._notify(text)
+        except Exception:
+            _log.exception("operator alert failed")
 
     def _block_while_pending(self) -> None:
         for row in self._store.with_status("pending"):
@@ -279,6 +339,10 @@ class SolanaDexVenue:
             raise _RejectedError(
                 f"cannot sell more {base.symbol} than the wallet holds (no shorts)"
             )
+        reserve = self._settings.sol_fee_reserve
+        if base.mint == NATIVE_SOL_MINT and held.free - qty < reserve:
+            raise _RejectedError(f"selling {qty} SOL would leave less than the {reserve} SOL"
+                                 " fee reserve")  # fmt: skip
 
     def _quote(self, source: Token, target: Token, amount: Decimal) -> LiveSwapQuote:
         try:
@@ -316,6 +380,7 @@ class SolanaDexVenue:
             raise
         except VenueError as exc:
             raise _RejectedError(f"Jupiter swap not built: {exc}") from None
+        self._check_last_valid(built)
         order = plan.order
         context = SignContext("swap", order.input_mint, order.output_mint, order.in_units,
                               order.min_out_units)  # fmt: skip
@@ -331,6 +396,15 @@ class SolanaDexVenue:
         except ValueError as exc:
             raise _RejectedError(f"signer returned an unusable transaction: {exc}") from None
         return built, signed
+
+    def _check_last_valid(self, built: BuiltSwap) -> None:
+        """lastValidBlockHeight dari Jupiter menentukan kapan EXPIRED boleh diputuskan: nilai
+        yang terlalu tinggi menahan konfirmasi, yang sudah lewat pasti basi (review M2)."""
+        height = self._rpc.block_height()
+        last_valid = built.last_valid_block_height
+        if not height < last_valid <= height + self._settings.max_valid_blocks:
+            raise _RejectedError(f"implausible lastValidBlockHeight {last_valid} at block height"
+                                 f" {height}")  # fmt: skip
 
     def _send_and_confirm(self, row: SwapRow, signed: str) -> SwapRow:
         try:
@@ -371,10 +445,21 @@ class SolanaDexVenue:
             if settled.status == "pending" and self._past_expiry(row):
                 polls = self._settings.expiry.polls
                 settled = self._confirm(row, self._settings.poll_interval * polls)
-        except VenueError as exc:
+        except Exception as exc:
             _log.warning("status of swap %s unavailable: %s", row.signature, exc)
-            return row
-        return settled
+            settled = row
+        if settled.status == "pending":
+            self._alert_if_stuck(settled)
+        return self._track(settled)
+
+    def _alert_if_stuck(self, row: SwapRow) -> None:
+        age = self._clock() - row.created_at
+        if age >= self._settings.stuck_alert_after:
+            minutes = int(age.total_seconds() // 60)
+            self._alert(f"stuck:{row.signature}", (
+                f"{self.name}: swap {row.client_order_id} ({row.signature}) still unconfirmed"
+                f" after {minutes} min; new swaps are blocked. Check it, then `taos dex resolve`"
+            ))  # fmt: skip
 
     def _past_expiry(self, row: SwapRow) -> bool:
         _signature, _blockhash, last_valid = _identity(row)
@@ -398,23 +483,38 @@ class SolanaDexVenue:
         except (VenueError, ValueError) as exc:
             # Transaksi sudah mendarat tetapi saldonya tidak terbaca sebagai swap: jangan pernah
             # menebak dari quote. Tetap pending (memblokir swap baru) sampai operator memeriksa.
-            _log.error("swap %s landed but its fill is unreadable: %s", row.signature, exc)
+            self._alert(f"unreadable:{signature}", (
+                f"{self.name}: swap {row.client_order_id} ({signature}) landed but its fill is"
+                f" unreadable ({exc}); new swaps are blocked. Check it, then `taos dex resolve`"
+            ))  # fmt: skip
             return row
         if order.side == "buy":
             qty, value = amounts.output_received, amounts.input_spent
         else:
             qty, value = amounts.input_spent, amounts.output_received
         lamports = changes.fee_lamports if changes.fee_payer_is_owner else 0
-        lamports = max(lamports + changes.rent_lamports, 0)
-        fill = SwapFill(qty, (value / qty).quantize(PRICE_STEP), from_units(lamports, SOL_DECIMALS),
-                        self._sol_symbol(), changes.slot)  # fmt: skip
+        price = (value / qty).quantize(PRICE_STEP)
+        fee = self._fee(order.symbol, max(lamports + changes.rent_lamports, 0))
+        if fee is None:
+            return row  # fee tak bisa dinilai: fill ditunda (fail-closed), dicoba lagi nanti
+        fill = SwapFill(qty, price, fee[0], fee[1], changes.slot)
         return self._store.finish(row, "confirmed", fill=fill)
 
-    def _sol_symbol(self) -> str:
-        for symbol, token in self._source.tokens.items():
-            if token.mint == NATIVE_SOL_MINT:
-                return symbol
-        raise VenueError("native SOL is not registered on this venue", transient=False)
+    def _fee(self, symbol: str, lamports: int) -> tuple[Decimal, str] | None:
+        """Fee jaringan + sewa. Base SOL: dalam SOL (OMS mengurangkannya dari posisi beli dan
+        menilainya di harga fill). Base lain: dikonversi ke token quote dengan harga SOL acuan,
+        dibulatkan ke atas (review #130 M3)."""
+        base, quote_token = self._source.pair(symbol)
+        sol = from_units(lamports, SOL_DECIMALS)
+        if base.mint == NATIVE_SOL_MINT:
+            return sol, base.symbol
+        try:
+            sol_price = self._source.sol_price()
+        except Exception as exc:
+            _log.warning("SOL price for the %s fee unavailable: %s", symbol, exc)
+            return None
+        value = (sol * sol_price).quantize(quote_token.step, rounding=ROUND_CEILING)
+        return value, quote_token.symbol
 
     def _fill(self, row: SwapRow) -> Fill:
         signature, _blockhash, _last_valid = _identity(row)

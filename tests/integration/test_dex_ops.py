@@ -1,0 +1,146 @@
+"""Review #130 M2: operator melihat dan menyelesaikan swap yang macet (`taos dex`)."""
+
+from decimal import Decimal
+
+import pytest
+from typer.testing import CliRunner
+
+from taos import operator
+from taos.cli import app
+from taos.config.profile import init_profile, profile_paths
+from taos.dex_ops import DexOpsError, list_swaps, resolve_swap
+from taos.journal import db
+from taos.venues.solana_swaps import SwapOrder, SwapStore
+from tests.acceptance.test_s8_dex import REGISTRY, RISK
+from tests.integration.venues.solana_live_fakes import (
+    LAST_VALID,
+    USDC_MINT,
+    Clock,
+    Effect,
+    FakeChain,
+    sig,
+)
+from tests.unit.marketdata.jupiter_fake import SOL_MINT
+
+D = Decimal
+PROFILE = "dx"
+
+
+@pytest.fixture
+def chain() -> FakeChain:
+    paths = init_profile(PROFILE).paths
+    paths.config.write_text(
+        "mode: live_micro\nequity_allocation: 1000\nbase_currency: USDC\nvenues:\n  jup:\n"
+        f"    type: solana\n    chain: solana\n    quote_notional: 400\n{REGISTRY}{RISK}",
+        encoding="utf-8",
+    )
+    clock = Clock()
+    connection = db.open_database(paths.trades_db, "trades")
+    store = SwapStore(connection, "jup", clock=clock)
+    order = SwapOrder("c1", "SOL/USDC", "buy", D("0.1"), USDC_MINT, SOL_MINT, 8_330_000, 1)
+    store.insert_pending(
+        order, signature=sig(1), blockhash="bh", last_valid_block_height=LAST_VALID
+    )
+    connection.close()
+    return FakeChain(clock)
+
+
+def _status(client_order_id: str = "c1") -> str:
+    paths = profile_paths(PROFILE)
+    connection = db.open_database(paths.trades_db, "trades")
+    try:
+        row = SwapStore(connection, "jup", clock=Clock()).get(client_order_id)
+        assert row is not None
+        return f"{row.status}:{row.reason}"
+    finally:
+        connection.close()
+
+
+def test_list_shows_pending_swaps(chain: FakeChain) -> None:
+    (row,) = list_swaps(PROFILE)
+
+    assert (row.client_order_id, row.status, row.signature) == ("c1", "pending", sig(1))
+
+
+def test_resolve_needs_explicit_confirmation(chain: FakeChain) -> None:
+    chain.height = LAST_VALID + 100
+
+    with pytest.raises(DexOpsError, match="--yes"):
+        resolve_swap(PROFILE, "c1", as_="failed", yes=False, rpc=chain)
+    assert _status().startswith("pending")
+
+
+def test_resolve_failed_only_when_it_can_no_longer_land(chain: FakeChain) -> None:
+    with pytest.raises(DexOpsError, match="can still land"):  # blockhash masih berlaku
+        resolve_swap(PROFILE, "c1", as_="failed", yes=True, rpc=chain)
+
+    chain.height = LAST_VALID + 100
+    note = resolve_swap(PROFILE, "c1", as_="failed", yes=True, rpc=chain)
+
+    assert "not found on-chain" in note
+    assert _status().startswith("expired:operator resolve")
+
+
+def test_resolve_failed_is_refused_when_it_landed(chain: FakeChain) -> None:
+    chain.land(sig(1), Effect(100_000_000, -8_330_000))
+
+    with pytest.raises(DexOpsError, match="landed"):
+        resolve_swap(PROFILE, "c1", as_="failed", yes=True, rpc=chain)
+
+
+def test_resolve_confirmed_needs_a_landed_swap_and_operator_amounts(chain: FakeChain) -> None:
+    with pytest.raises(DexOpsError, match="not found on-chain"):
+        resolve_swap(PROFILE, "c1", as_="confirmed", yes=True, rpc=chain,
+                     filled_qty=D("0.1"), price=D("83.3"))  # fmt: skip
+    chain.land(sig(1), Effect(100_000_000, -8_330_000))
+    with pytest.raises(DexOpsError, match="--filled-qty"):
+        resolve_swap(PROFILE, "c1", as_="confirmed", yes=True, rpc=chain)
+    with pytest.raises(DexOpsError, match="signature"):
+        resolve_swap(PROFILE, "c1", as_="confirmed", yes=True, rpc=chain, signature="other",
+                     filled_qty=D("0.1"), price=D("83.3"))  # fmt: skip
+
+    resolve_swap(PROFILE, "c1", as_="confirmed", yes=True, rpc=chain, signature=sig(1),
+                 filled_qty=D("0.1"), price=D("83.3"))  # fmt: skip
+
+    assert _status().startswith("confirmed:operator resolve")
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        operator.PanicOutcome(None, remaining_positions=1),  # langsung
+        operator.PanicOutcome(None, remaining_positions=1, via_daemon=True),  # daemon
+        operator.PanicOutcome(4242),  # didelegasikan: hasil belum terlihat
+        operator.PanicOutcome(4242, unconfirmed="no answer"),
+    ],
+)
+def test_panic_prints_the_manual_dex_hint_on_every_branch(
+    chain: FakeChain, monkeypatch: pytest.MonkeyPatch, outcome: operator.PanicOutcome
+) -> None:
+    monkeypatch.setattr(operator, "panic", lambda _p, _v: outcome)
+
+    result = CliRunner().invoke(app, ["panic", "--profile", PROFILE, "--yes"])
+
+    assert "close them manually" in result.output
+
+
+def test_kill_prints_the_manual_dex_hint(chain: FakeChain, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(operator, "kill", lambda _p, _v: operator.KillOutcome(via_daemon=True))
+
+    result = CliRunner().invoke(app, ["kill", "--profile", PROFILE])
+
+    assert result.exit_code == 0
+    assert "close them manually" in result.output
+
+
+def test_cli_lists_and_refuses_without_yes(chain: FakeChain) -> None:
+    runner = CliRunner()
+
+    listed = runner.invoke(app, ["dex", "swaps", "--profile", PROFILE])
+    refused = runner.invoke(app, ["dex", "resolve", "c1", "--profile", PROFILE, "--as", "failed"])
+
+    assert listed.exit_code == 0
+    assert "c1" in listed.output
+    assert "pending" in listed.output
+    assert refused.exit_code == 1
+    assert "--yes" in refused.output

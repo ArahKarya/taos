@@ -80,6 +80,14 @@ class SwapStore:
         ).fetchone()
         return None if row is None else _row(row)
 
+    def recent(self, limit: int = 50) -> tuple[SwapRow, ...]:
+        rows = self._conn.execute(
+            f"SELECT {_COLUMNS} FROM solana_swaps WHERE venue = ?"  # noqa: S608
+            " ORDER BY created_at DESC LIMIT ?",
+            (self._venue, limit),
+        ).fetchall()
+        return tuple(_row(r) for r in rows)
+
     def with_status(self, status: SwapStatus) -> tuple[SwapRow, ...]:
         rows = self._conn.execute(
             f"SELECT {_COLUMNS} FROM solana_swaps WHERE venue = ? AND status = ?"  # noqa: S608

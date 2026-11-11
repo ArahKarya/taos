@@ -16,10 +16,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from taos.config.loader import load_config
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import SOLANA_RPC_URLS, TaosConfig, VenueConfig
+from taos.config.secrets import SecretsError, load_secrets
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.jupiter import DEFAULT_BASE_URL as JUPITER_BASE_URL
 from taos.marketdata.jupiter import JupiterQuoteSource
@@ -57,7 +59,28 @@ SolanaFactory = Callable[[ProfilePaths, VenueConfig], SolanaParts]
 
 
 def default_solana_parts(paths: ProfilePaths, venue_config: VenueConfig) -> SolanaParts:
-    return SolanaParts(SignerClient.for_profile(paths), SolanaRpc(venue_config.solana_rpc_url))
+    rpc = SolanaRpc(resolve_rpc_url(paths, venue_config))
+    return SolanaParts(SignerClient.for_profile(paths), rpc)
+
+
+def resolve_rpc_url(paths: ProfilePaths, venue_config: VenueConfig) -> str:
+    """URL RPC: dari .env profil bila `rpc_url_env` (kunci penyedia tidak di config), selain itu
+    dari config/cluster. Nilai dari .env didaftarkan ke redaksi log oleh `load_secrets`."""
+    if venue_config.rpc_url_env is None:
+        return venue_config.solana_rpc_url
+    try:
+        url = load_secrets(paths.env).get(venue_config.rpc_url_env)
+    except (SecretsError, KeyError) as exc:
+        raise RuntimeConfigError(f"Solana RPC URL from .env unavailable: {exc}") from None
+    if not url.startswith("https://"):
+        raise RuntimeConfigError(f"{venue_config.rpc_url_env} in .env must be an https:// URL")
+    return url
+
+
+def rpc_host(url: str) -> str:
+    """Hanya skema + host untuk pesan/log: path, query, dan userinfo bisa memuat kunci (M4)."""
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.hostname or '?'}"
 
 
 def is_solana(venue_config: VenueConfig) -> bool:
@@ -99,6 +122,7 @@ def connect_solana(  # noqa: PLR0913 - keyword-only selain identitas, injeksi te
     source: JupiterQuoteSource,
     factory: SolanaFactory,
     clock: Callable[[], datetime],
+    notify: Callable[[str], None] | None = None,
 ) -> tuple[SolanaDexVenue, str]:
     venue_config = config.venues[name]
     parts = factory(paths, venue_config)
@@ -117,10 +141,12 @@ def connect_solana(  # noqa: PLR0913 - keyword-only selain identitas, injeksi te
         swaps_enabled=enabled, slippage_bps=venue_config.slippage_bps,
         emergency_slippage_pct=config.risk.emergency_slippage_pct,
         confirm_timeout=timedelta(seconds=venue_config.confirm_timeout_s),
+        sol_fee_reserve=venue_config.sol_fee_reserve,
+        stuck_alert_after=timedelta(minutes=venue_config.stuck_swap_alert_min),
     )  # fmt: skip
     venue = SolanaDexVenue(name, source=source, builder=builder, signer=parts.signer,
                            rpc=parts.rpc, store=SwapStore(connection, name, clock=clock),
-                           settings=settings, clock=clock)  # fmt: skip
+                           settings=settings, clock=clock, notify=notify)  # fmt: skip
     state = "ENABLED" if enabled else "DISABLED (orders are refused; close DEX positions manually)"
     return venue, f"Solana {venue_config.cluster} wallet {wallet}; live swaps {state}"
 
@@ -131,17 +157,18 @@ def _check_cluster(name: str, venue_config: VenueConfig, rpc: LiveSolanaRpc) -> 
     except VenueError as exc:
         raise RuntimeConfigError(f"{name}: Solana RPC unreachable: {exc}") from None
     if genesis != EXPECTED_GENESIS[venue_config.cluster]:
+        host = "the .env RPC" if venue_config.rpc_url_env else rpc_host(venue_config.solana_rpc_url)
         raise RuntimeConfigError(
-            f"{name}: RPC {venue_config.solana_rpc_url} is not Solana {venue_config.cluster}"
-            f" (genesis {genesis}); fix rpc_url or cluster"
+            f"{name}: RPC {host} is not Solana {venue_config.cluster} (genesis {genesis});"
+            " fix rpc_url or cluster"
         )
 
 
-def selftest_rpc_url(config: TaosConfig) -> str:
+def selftest_rpc_url(config: TaosConfig, paths: ProfilePaths) -> str:
     """RPC venue Solana live profil bila ada, selain itu RPC publik devnet."""
     for venue in config.venues.values():
         if is_solana(venue):
-            return venue.solana_rpc_url
+            return resolve_rpc_url(paths, venue)
     return SOLANA_RPC_URLS["devnet"]
 
 
@@ -155,5 +182,5 @@ def selftest_profile(
     """`taos signer-selftest`: transfer_self devnet lewat `taos signer` profil ini (B45)."""
     paths = profile_paths(profile)
     config = load_config(paths.config)
-    client = rpc or SolanaRpc(selftest_rpc_url(config))
+    client = rpc or SolanaRpc(selftest_rpc_url(config, paths))
     return run_transfer_self(signer or SignerClient.for_profile(paths), client, lamports=lamports)

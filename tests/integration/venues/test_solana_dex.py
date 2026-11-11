@@ -213,6 +213,8 @@ def test_uncertain_send_never_builds_a_second_swap_before_expiry(conn: sqlite3.C
     assert expired.status == "EXPIRED"
     assert expired.filled_qty == 0
     rig.chain.send_mode, rig.chain.land_on_send = "ok", True
+    rig.clock.advance(3)  # jeda per simbol setelah swap kedaluwarsa (LOW 6)
+    rig.builder.last_valid = rig.chain.height + 150  # blockhash baru dari Jupiter
     assert rig.venue.place(_buy("c2")).status == "FILLED"
     assert rig.chain.sent == [sig(1), sig(2)]
 

@@ -193,6 +193,23 @@ def test_mainnet_rpc_needs_the_explicit_cluster() -> None:
         _live({"rpc_url": "http://api.devnet.solana.com"})
 
 
+def test_live_swaps_on_devnet_are_refused() -> None:
+    # Jupiter membangun transaksi mainnet: swap live di devnet tidak masuk akal (review LOW 11).
+    issues = _issues(_live({"live_swaps_acknowledged": True}))
+
+    assert "mainnet" in issues["venues.jup.live_swaps_acknowledged"]
+    assert _issues(_live({"live_swaps_acknowledged": True, "cluster": "mainnet"})) == {}
+
+
+def test_rpc_url_with_credentials_must_come_from_the_env_file() -> None:
+    # Review M4: kunci penyedia RPC tidak boleh di config.yaml.
+    for url in ("https://rpc.example.com/?api-key=abc", "https://user:pw@rpc.example.com/"):
+        assert "rpc_url_env" in _issues(_live({"rpc_url": url}))["venues.jup.rpc_url"]
+    with pytest.raises(ValidationError):
+        _live({"rpc_url": "https://rpc.example.com", "rpc_url_env": "SOLANA_RPC_URL"})
+    assert _issues(_live({"rpc_url_env": "SOLANA_RPC_URL"})) == {}
+
+
 def test_live_swaps_flag_is_only_for_live_solana_venues() -> None:
     assert "venues.jup.live_swaps_acknowledged" in _issues(
         _config({"live_swaps_acknowledged": True})

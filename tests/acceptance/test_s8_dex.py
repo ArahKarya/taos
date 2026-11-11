@@ -241,7 +241,7 @@ def _live_profile(*, swaps: bool, new: bool = True) -> None:
     paths = init_profile("jlive").paths if new else profile_paths("jlive")
     paths.config.write_text(
         f"mode: live_micro\nequity_allocation: 1000\nbase_currency: USDC\nvenues:\n  jup:\n"
-        f"    type: solana\n    chain: solana\n    quote_notional: 400\n"
+        f"    type: solana\n    chain: solana\n    cluster: mainnet\n    quote_notional: 400\n"
         f"    live_swaps_acknowledged: {flag}\n{REGISTRY}{RISK}"
         f"signer:\n  allow_swap: {flag}\n", encoding="utf-8",
     )  # fmt: skip
@@ -253,7 +253,8 @@ class LiveRig:
         self.clock = Clock()
         self.fake = FakeJupiter()
         self.signer, self.builder = FakeSigner(), FakeBuilder()
-        self.chain = FakeChain(self.clock, usdc_units=2_000_000_000)  # 2000 USDC
+        # Swap live hanya di mainnet (Jupiter); rantai tetap palsu.
+        self.chain = FakeChain(self.clock, usdc_units=2_000_000_000, genesis=MAINNET_GENESIS)
 
     def runtime(self, *, reconcile_on_start: bool = True) -> TradingRuntime:
         parts = SolanaParts(self.signer, self.chain, self.builder)
@@ -261,7 +262,7 @@ class LiveRig:
             "jlive", source=_source(self.fake, self.clock), clock=self.clock, with_cache=False,
             reconcile_on_start=reconcile_on_start, solana_factory=lambda _p, _v: parts,
         )  # fmt: skip
-        assert "Solana devnet wallet" in note
+        assert "Solana mainnet wallet" in note
         return runtime
 
 

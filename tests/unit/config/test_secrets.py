@@ -36,6 +36,7 @@ def test_known_secret_names() -> None:
         "BRAVE_API_KEY",
         "HYPERLIQUID_ACCOUNT_ADDRESS",
         "HYPERLIQUID_API_WALLET_KEY",
+        "SOLANA_RPC_URL",  # F7-3 review M4: URL RPC berkunci penyedia
     }
 
 

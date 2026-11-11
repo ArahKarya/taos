@@ -258,6 +258,7 @@ def kill_command(profile: ProfileOption, venue: VenueOption = None) -> None:
         typer.echo(f"Enforced by the daemon now: {outcome.cancelled} order(s) cancelled.")
     elif outcome.unconfirmed:
         typer.echo(f"WARNING: {outcome.unconfirmed}.")
+    _echo_dex_notice(profile)  # posisi DEX tetap terbuka; swap mati = tutup manual (M5)
 
 
 @app.command("panic")
@@ -290,8 +291,11 @@ def panic_command(
                 "kept. Panic stays on and is retried by 'taos run'.",
                 err=True,
             )
-            _echo_dex_notice(profile)
-            raise typer.Exit(1)
+    # Semua cabang (review #130 M5): posisi tersisa, atau daemon yang hasilnya belum terlihat.
+    if outcome.remaining_positions or outcome.delegated_to_pid is not None:
+        _echo_dex_notice(profile)
+    if not outcome.via_daemon and outcome.delegated_to_pid is None and outcome.remaining_positions:
+        raise typer.Exit(1)
 
 
 @app.command("baseline")
@@ -463,6 +467,62 @@ def signer_selftest_command(
     typer.echo(f"cluster {report.cluster}, wallet {report.wallet}, {report.lamports} lamports")
     typer.echo(f"outcome: {report.outcome} {report.signature or ''} {report.detail}".rstrip())
     raise typer.Exit(0 if report.ok else 1)
+
+
+dex_app = typer.Typer(help="Swap venue Solana live: lihat dan selesaikan swap yang macet.")
+app.add_typer(dex_app, name="dex")
+
+
+@dex_app.command("swaps")
+def dex_swaps_command(profile: ProfileOption) -> None:
+    """Daftar swap terbaru (pending memblokir swap baru sampai pasti)."""
+    from taos.dex_ops import DexOpsError, list_swaps  # noqa: PLC0415
+
+    try:
+        rows = list_swaps(profile)
+    except (DexOpsError, ConfigError, ProfileError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    for row in rows:
+        typer.echo(f"{row.created_at:%Y-%m-%d %H:%M:%S} {row.client_order_id} {row.order.side}"
+                   f" {row.order.qty} {row.order.symbol} {row.status} {row.signature or '-'}"
+                   f" {row.reason}".rstrip())  # fmt: skip
+
+
+@dex_app.command("resolve")
+def dex_resolve_command(  # noqa: PLR0913, PLR0917 - satu argumen per opsi CLI
+    client_order_id: Annotated[str, typer.Argument(help="client_order_id swap yang pending.")],
+    profile: ProfileOption,
+    as_: Annotated[str, typer.Option("--as", help="failed atau confirmed.")],
+    signature: Annotated[str | None, typer.Option("--signature")] = None,
+    filled_qty: Annotated[str | None, typer.Option("--filled-qty")] = None,
+    price: Annotated[str | None, typer.Option("--price")] = None,
+    yes: YesOption = False,
+) -> None:
+    """Selesaikan swap macet setelah cek ulang on-chain (`taos run` harus berhenti)."""
+    from taos.dex_ops import DexOpsError, resolve_swap  # noqa: PLC0415
+
+    try:
+        if as_ not in {"failed", "confirmed"}:
+            raise DexOpsError("--as must be failed or confirmed")
+        note = resolve_swap(
+            profile, client_order_id, as_="failed" if as_ == "failed" else "confirmed", yes=yes,
+            signature=signature, filled_qty=_decimal_option(filled_qty),
+            price=_decimal_option(price),
+        )  # fmt: skip
+    except (DexOpsError, ConfigError, ProfileError, VenueError, RuntimeConfigError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"{client_order_id} resolved as {as_}: {note}")
+
+
+def _decimal_option(value: str | None) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        return Decimal(value)
+    except InvalidOperation:
+        raise typer.BadParameter(f"not a number: {value}") from None
 
 
 skill_app = typer.Typer(help="Kelola strategi (skill).")

@@ -233,10 +233,32 @@ class VenueConfig(BaseModel):
         le=120,
         description="Solana live: tunggu konfirmasi swap selama ini sebelum status 'belum pasti'",
     )
+    rpc_url_env: Literal["SOLANA_RPC_URL"] | None = Field(
+        default=None,
+        description="Solana live: baca URL RPC (berkunci penyedia) dari .env profil, bukan config",
+    )
+    stuck_swap_alert_min: int = Field(
+        default=10,
+        strict=True,
+        ge=1,
+        description="Solana live: peringatan operator bila swap belum pasti selama ini (menit)",
+    )
+    sol_fee_reserve: Money = Field(
+        default=Decimal("0.01"),
+        ge=0,
+        description="Solana live: SOL yang tidak pernah dijual, untuk fee transaksi",
+    )
 
     @property
     def solana_rpc_url(self) -> str:
+        """URL dari config/cluster; `rpc_url_env` dibaca dari .env oleh perakitan live."""
         return self.rpc_url or SOLANA_RPC_URLS[self.cluster]
+
+    @model_validator(mode="after")
+    def _one_rpc_url_source(self) -> Self:
+        if self.rpc_url is not None and self.rpc_url_env is not None:
+            raise ValueError("set either rpc_url or rpc_url_env, not both")
+        return self
 
     @model_validator(mode="after")
     def _dead_man_renews_before_deadline(self) -> Self:

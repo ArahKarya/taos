@@ -28,6 +28,8 @@ KNOWN_SECRETS: Final = (
     # Hyperliquid (F6L, B38): alamat akun utama + private key API wallet (agent) akun itu.
     "HYPERLIQUID_ACCOUNT_ADDRESS",
     "HYPERLIQUID_API_WALLET_KEY",
+    # Solana live (F7-3, review #130 M4): URL RPC penyedia berkunci (`rpc_url_env`).
+    "SOLANA_RPC_URL",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),
@@ -159,6 +161,8 @@ def required_secrets(config: TaosConfig) -> frozenset[str]:
     for venue in config.venues.values():
         if venue.type == "ccxt" and venue.exchange is not None:
             needed.update(_EXCHANGE_SECRETS.get(venue.exchange, ()))
+        if venue.type == "solana" and venue.rpc_url_env is not None:
+            needed.add(venue.rpc_url_env)
     if config.gateway.telegram.allowed_user_ids:
         needed.add("TELEGRAM_BOT_TOKEN")
     return frozenset(needed)

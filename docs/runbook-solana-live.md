@@ -85,15 +85,52 @@ Keluaran: cluster, wallet, `outcome: confirmed <signature>` (exit 0) atau alasan
 ## 4. Swap live (belum diaktifkan)
 
 Venue menolak setiap swap kecuali **keduanya** `signer.allow_swap: true` dan
-`venues.<v>.live_swaps_acknowledged: true`. Mengaktifkannya di mainnet butuh keputusan eksplisit
-(B45); jangan lakukan sebagai bagian dari F7. Bila suatu saat aktif, yang dijamin kode:
+`venues.<v>.live_swaps_acknowledged: true`. `live_swaps_acknowledged` hanya diterima dengan
+`cluster: mainnet` (Jupiter hanya membangun transaksi mainnet; di devnet swap pasti gagal).
+Mengaktifkannya di mainnet butuh keputusan eksplisit (B45); jangan lakukan sebagai bagian dari F7.
+Bila suatu saat aktif, yang dijamin kode:
 
 - quote ExactIn dengan AMM yang dipin signer, tanpa platform fee; transaksi dari
   `POST /swap/v1/swap` (wrap/unwrap SOL, CU dinamis, fee prioritas <= `priority_fee_lamports`);
 - signature + blockhash + lastValidBlockHeight dicatat di `solana_swaps` sebelum dikirim; status
   tidak pasti = order tetap SUBMITTED dan **tidak ada swap baru** sampai CONFIRMED/FAILED/EXPIRED;
-- fill dari perubahan saldo transaksi, bukan quote; fee SOL (jaringan + sewa ATA) dicatat sebagai
-  fee dalam SOL.
+- fill dari perubahan saldo transaksi, bukan quote; fee (jaringan + sewa ATA) dicatat dalam SOL
+  untuk pasangan base SOL, dan dikonversi ke token quote untuk base lain;
+- jual SOL tidak pernah menghabiskan `sol_fee_reserve` (default 0.01 SOL) di wallet;
+- swap yang gagal/kedaluwarsa membuat simbol itu menunggu 2, 4, 8 ... maks 30 detik;
+- konfirmasi di commitment `confirmed`; rekonsiliasi berkala menandai selisih bila fork langka
+  membatalkannya.
+
+## 4a. Swap macet (`taos dex`)
+
+Selama satu swap belum pasti, **semua** swap baru ditolak (tidak pernah ada swap ganda). Bila
+statusnya tak kunjung pasti (lebih dari `stuck_swap_alert_min`, default 10 menit) atau transaksi
+mendarat tetapi saldonya tak terbaca, operator mendapat peringatan Telegram (outbox), lalu:
+
+```bash
+taos dex swaps --profile <p>                         # daftar swap terbaru + status
+# hentikan `taos run` profil itu dulu (resolve memegang lock profil)
+taos dex resolve <client_order_id> --profile <p> --as failed --yes
+taos dex resolve <client_order_id> --profile <p> --as confirmed --signature <sig> \
+    --filled-qty <qty BASE> --price <QUOTE per BASE> --yes
+```
+
+`resolve` selalu memeriksa ulang status signature on-chain sebelum menulis: `failed` hanya bila
+signature tidak ada on-chain DAN blockhash-nya sudah tidak berlaku (atau mendarat dengan error);
+`confirmed` hanya bila mendarat tanpa error, dengan qty/harga dari penjelajah blok. Alasan dan hasil
+cek dicatat di baris `solana_swaps`.
+
+## 4b. URL RPC berkunci
+
+URL penyedia RPC yang memuat kunci (path, query, atau user info) **tidak** ditulis di
+`config.yaml` (validasi menolak query/user info). Taruh di `.env` profil (izin 600):
+
+```
+SOLANA_RPC_URL=https://<penyedia>/<kunci>
+```
+
+dan set `rpc_url_env: SOLANA_RPC_URL` di venue. Nilainya didaftarkan ke redaksi log; pesan error
+hanya menyebut skema + host.
 
 ## 5. Kill, panic, dan stop
 
@@ -102,7 +139,8 @@ Venue menolak setiap swap kecuali **keduanya** `signer.allow_swap: true` dan
 - `taos kill`: order baru ditolak seperti venue lain.
 - `taos panic`: menutup posisi lewat swap jual **hanya bila swap live aktif**. Selama swap mati,
   penutupan ditolak venue (`... DEX positions must be closed manually`) dan CLI mencetak
-  peringatan: tutup posisi DEX secara manual dari wallet, lalu jalankan
+  peringatan (di semua cabang panic: langsung, lewat daemon, atau didelegasikan; juga pada
+  `taos kill`): tutup posisi DEX secara manual dari wallet, lalu jalankan
   `taos baseline --profile <p> --accept --yes` setelah saldo berubah di luar TAOS.
 
 ## 6. Rekonsiliasi

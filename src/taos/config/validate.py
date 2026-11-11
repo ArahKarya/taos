@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.domain.onchain import NATIVE_SOL_MINT
@@ -202,7 +203,23 @@ def _solana_live(config: TaosConfig, name: str, venue: VenueConfig) -> list[Conf
     if venue.chain != "solana":
         issues.append(ConfigIssue(f"venues.{name}.chain", "type: solana needs chain: solana"
                                   " and a token registry"))  # fmt: skip
+    if venue.live_swaps_acknowledged and venue.cluster != "mainnet":
+        # Jupiter hanya membangun transaksi mainnet; di devnet swap pasti gagal (review LOW 11).
+        issues.append(ConfigIssue(f"venues.{name}.live_swaps_acknowledged",
+                                  "Jupiter swaps exist on mainnet only; devnet tests the"
+                                  " signer with `taos signer-selftest`"))  # fmt: skip
+    if venue.rpc_url is not None and _has_credentials(venue.rpc_url):
+        issues.append(ConfigIssue(
+            f"venues.{name}.rpc_url",
+            "looks like it carries a provider key (user info or query); put it in .env as"
+            " SOLANA_RPC_URL and set rpc_url_env",
+        ))  # fmt: skip
     return issues
+
+
+def _has_credentials(url: str) -> bool:
+    parts = urlsplit(url)
+    return bool(parts.username or parts.password or parts.query)
 
 
 def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:

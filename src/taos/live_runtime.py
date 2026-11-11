@@ -195,7 +195,8 @@ def _solana_venue(  # noqa: PLR0913 - keyword-only, injeksi test
         raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs Jupiter market data")
     market = source or solana_source(config, venue_config, clock=clock)
     venue, note = connect_solana(name, config, paths, connection=connection, source=market,
-                                 factory=factory, clock=clock)  # fmt: skip
+                                 factory=factory, clock=clock,
+                                 notify=_operator_notice(paths.state_db, config))  # fmt: skip
     return _LiveVenue(venue, note, market, PAPER_DEX_FEE_BPS / 10_000)
 
 
