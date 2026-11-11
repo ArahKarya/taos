@@ -3,7 +3,10 @@
 Payload contoh berbentuk sama dengan yang diamati read-only dari stream publik nyata (11 Nov 2026).
 """
 
+import ast
+import inspect
 import json
+import textwrap
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -14,8 +17,10 @@ from taos.marketdata.stream_codecs import (
     BINANCE_TESTNET_STREAM_URL,
     HL_STREAM_URL,
     HL_TESTNET_STREAM_URL,
+    MAX_FUTURE_SKEW,
     BinanceBookTickerCodec,
     HyperliquidBboCodec,
+    exchange_time,
     load_message,
     stream_codec,
 )
@@ -217,26 +222,113 @@ def test_hyperliquid_out_of_order_and_reset() -> None:
     ],
 )
 def test_hyperliquid_malformed_payload_raises_value_error(raw: str) -> None:
-    with pytest.raises(ValueError):  # noqa: PT011
+    with pytest.raises(ValueError):  # noqa: PT011 - semua cacat dilaporkan sebagai ValueError
         HyperliquidBboCodec(["BTC/USDC:USDC"], HL_STREAM_URL).parse(raw, NOW)
 
 
 # --- pemilihan codec -------------------------------------------------------------------------
 
 
-def test_stream_codec_selection() -> None:
-    binance = stream_codec("binance", ["BTC/USDT"], testnet=False, url=None)
-    assert isinstance(binance, BinanceBookTickerCodec)
-    assert binance.url.startswith(BINANCE_STREAM_URL + "/stream?")
-    testnet = stream_codec("binance", ["BTC/USDT"], testnet=True, url=None)
+SYMBOLS = {"binance": ["BTC/USDT"], "hyperliquid": ["BTC/USDC:USDC"]}
+BINANCE_REST = "https://data-api.binance.vision"
+
+
+def _stream_url(venue: str, rest: str | None, override: str | None = None) -> str | None:
+    codec = stream_codec(venue, SYMBOLS[venue], rest_base_url=rest, url=override)
+    return None if codec is None else codec.url
+
+
+def test_stream_codec_follows_the_rest_source_network() -> None:
+    # M2: jaringan stream diturunkan dari base URL REST yang sama, bukan dari flag terpisah.
+    assert _stream_url("binance", BINANCE_REST) == (
+        BINANCE_STREAM_URL + "/stream?streams=btcusdt@bookTicker/btcusdt@ticker"
+    )
+    assert _stream_url("binance", "https://api.binance.com/") is not None
+    testnet = _stream_url("binance", "https://testnet.binance.vision")
     assert testnet is not None
-    assert testnet.url.startswith(BINANCE_TESTNET_STREAM_URL + "/stream?")
-    hl = stream_codec("hyperliquid", ["BTC/USDC:USDC"], testnet=True, url=None)
-    assert hl is not None
-    assert hl.url == HL_TESTNET_STREAM_URL
-    custom = stream_codec("hyperliquid", ["BTC/USDC:USDC"], testnet=False, url="wss://x.test/ws")
-    assert custom is not None
-    assert custom.url == "wss://x.test/ws"
-    assert stream_codec("bybit", ["BTC/USDT"], testnet=False, url=None) is None
-    assert stream_codec("dex", ["SOL/USDC"], testnet=False, url=None) is None
-    assert stream_codec("binance", [], testnet=False, url=None) is None
+    assert testnet.startswith(BINANCE_TESTNET_STREAM_URL + "/stream?")
+    assert _stream_url("hyperliquid", "https://api.hyperliquid.xyz") == HL_STREAM_URL
+    testnet_hl = _stream_url("hyperliquid", "https://api.hyperliquid-testnet.xyz")
+    assert testnet_hl == HL_TESTNET_STREAM_URL
+    # REST mirror/tak dikenal: jaringannya tak bisa dipastikan -> tanpa stream (tetap REST) ...
+    assert _stream_url("binance", "https://mirror.example") is None
+    assert _stream_url("binance", None) is None
+    # ... kecuali operator menyebut URL stream secara eksplisit.
+    explicit = _stream_url("hyperliquid", "https://mirror.example", "wss://x.test/ws")
+    assert explicit == "wss://x.test/ws"
+    bybit = stream_codec("bybit", ["BTC/USDT"], rest_base_url="https://api.bybit.com", url=None)
+    assert bybit is None
+    assert stream_codec("binance", [], rest_base_url=BINANCE_REST, url=None) is None
+
+
+# --- H1: timestamp dari masa depan -----------------------------------------------------------
+
+
+def test_binance_far_future_event_is_rejected_and_does_not_pin_the_clock() -> None:
+    codec = BinanceBookTickerCodec(["BTC/USDT"], BINANCE_STREAM_URL)
+    with pytest.raises(ValueError, match="future"):
+        codec.parse(b_ticker(event_ms=E_MS + 3_600_000), NOW)
+    assert codec.parse(b_book(), NOW) == []  # jangkar tidak ikut terisi
+    [quote] = codec.parse(b_ticker(), NOW)  # event yang benar diterima lagi
+    assert quote.source_ts == NOW
+
+
+def test_hyperliquid_far_future_time_is_rejected_and_does_not_pin_the_clock() -> None:
+    codec = HyperliquidBboCodec(["BTC/USDC:USDC"], HL_STREAM_URL)
+    with pytest.raises(ValueError, match="future"):
+        codec.parse(hl_bbo(time_ms=E_MS + 3_600_000), NOW)
+    [quote] = codec.parse(hl_bbo(), NOW)
+    assert quote.source_ts == NOW
+
+
+def test_small_clock_skew_within_tolerance_is_accepted() -> None:
+    codec = HyperliquidBboCodec(["BTC/USDC:USDC"], HL_STREAM_URL)
+    ahead = int(MAX_FUTURE_SKEW.total_seconds() * 1000)
+    assert len(codec.parse(hl_bbo(time_ms=E_MS + ahead), NOW)) == 1
+    with pytest.raises(ValueError, match="future"):
+        codec.parse(hl_bbo(time_ms=E_MS + ahead + 1), NOW)
+
+
+# --- M3/M4: angka waktu ekstrem dan JSON bersarang dalam -------------------------------------
+
+
+@pytest.mark.parametrize("value", [1, 10**20, 2**63, -(10**20), 0])
+def test_exchange_time_out_of_range_is_malformed(value: int) -> None:
+    with pytest.raises(ValueError):  # noqa: PT011 - semua cacat dilaporkan sebagai ValueError
+        exchange_time(value, "E", NOW)
+
+
+def test_exchange_time_is_exact_without_float() -> None:
+    assert exchange_time(E_MS + 1, "E", NOW) == NOW + timedelta(milliseconds=1)
+    odd = 1_794_410_045_013
+    later = datetime(2027, 1, 1, tzinfo=UTC)
+    assert exchange_time(odd, "E", later).microsecond == 13_000
+
+
+def test_exchange_time_uses_no_float_division() -> None:
+    # M3: CPython membulatkan fromtimestamp ke mikrodetik, jadi pembagian float tidak terlihat
+    # salah pada rentang ms yang diizinkan; aturan #3 (tanpa float) diperiksa secara struktur.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(exchange_time)))
+    divisions = [n for n in ast.walk(tree) if isinstance(n, ast.BinOp)
+                 and isinstance(n.op, ast.Div)]  # fmt: skip
+    calls = [n.func.attr for n in ast.walk(tree)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)]  # fmt: skip
+    assert divisions == []
+    assert "fromtimestamp" not in calls
+
+
+def test_deeply_nested_json_is_malformed_not_recursion_error() -> None:
+    raw = '{"a": ' + "[" * 20_000 + "]" * 20_000 + "}"
+    assert len(raw) < 64 * 1024
+    with pytest.raises(ValueError, match="nested"):
+        load_message(raw)
+
+
+# --- L5: dua simbol ke kunci stream yang sama ------------------------------------------------
+
+
+def test_duplicate_stream_keys_are_rejected() -> None:
+    with pytest.raises(ValueError, match="same stream"):
+        BinanceBookTickerCodec(["BTC/USDT", "btc/usdt"], BINANCE_STREAM_URL)
+    with pytest.raises(ValueError, match="same stream"):
+        HyperliquidBboCodec(["BTC/USDC:USDC", "BTC/USDC"], HL_STREAM_URL)

@@ -23,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from taos.domain.types import PriceQuote
 from taos.marketdata.feed import PriceFeed, QuoteSource
 from taos.marketdata.stream_client import Connector, StreamClient, StreamSettings, default_connector
-from taos.marketdata.stream_codecs import StreamCodec
+from taos.marketdata.stream_codecs import MAX_FUTURE_SKEW, StreamCodec
 
 _log = logging.getLogger("taos.marketdata")
 WEBSOCKET = "websocket"
@@ -57,19 +57,31 @@ class StreamingPriceFeed(PriceFeed):
         self._stream: dict[str, PriceQuote] = {}
         self._modes = dict.fromkeys(self._symbols, REST)
         self.client = StreamClient(codec, self._on_stream, name=name, settings=settings,
-                                   connector=connector, clock=clock)  # fmt: skip
+                                   connector=connector, clock=clock,
+                                   on_disconnect=self._drop_stream)  # fmt: skip
 
     # --- QuoteFeed -----------------------------------------------------------------------------
 
     def latest(self, symbol: str) -> PriceQuote | None:
-        candidates = [
-            q for q in (self._stream_quote(symbol), super().latest(symbol)) if q is not None
-        ]
+        stream = self._stream_quote(symbol)
+        if stream is not None and stream.age(self._clock()) < -MAX_FUTURE_SKEW:
+            stream = None  # bertanggal masa depan: jangan sampai mengalahkan REST di sini (H1)
+        candidates = [q for q in (stream, super().latest(symbol)) if q is not None]
         return max(candidates, key=lambda q: q.source_ts, default=None)
+
+    def is_stale(self, symbol: str, max_age: timedelta) -> bool:
+        quote = self.latest(symbol)
+        if quote is None:
+            return True
+        age = quote.age(self._clock())
+        # Umur negatif di luar toleransi = jam sumber tidak dipercaya, bukan "sangat segar" (H1).
+        return age > max_age or age < -MAX_FUTURE_SKEW
 
     def stream_fresh(self, symbol: str) -> bool:
         quote = self._stream_quote(symbol)
-        return quote is not None and quote.age(self._clock()) <= self._stream_after
+        if quote is None:
+            return False
+        return -MAX_FUTURE_SKEW <= quote.age(self._clock()) <= self._stream_after
 
     # --- siklus hidup --------------------------------------------------------------------------
 
@@ -111,6 +123,10 @@ class StreamingPriceFeed(PriceFeed):
             return None  # koneksi putus: quote lama tidak dipakai sama sekali
         with self._stream_lock:
             return self._stream.get(symbol)
+
+    def _drop_stream(self) -> None:
+        with self._stream_lock:
+            self._stream.clear()
 
     def _track_modes(self) -> None:
         for symbol in self._symbols:

@@ -1,26 +1,51 @@
 """Feed harga agent/risk dan stop guardian sesuai `marketdata.transport` (B51, FR-MD-05).
 
 `rest` (bawaan): dua `PriceFeed` polling seperti sebelumnya. `websocket`: dua `StreamingPriceFeed`
-dengan koneksi stream masing-masing dan fallback REST ke sumber yang sama; bursa tanpa stream
-tetap REST dengan satu baris log.
+dengan koneksi stream masing-masing dan fallback REST ke sumber yang sama. Jaringan stream
+(mainnet/testnet) diturunkan dari base URL sumber REST itu sendiri, jadi fallback tidak pernah
+berpindah ke pasar lain (M2). Bursa tanpa stream, atau REST yang jaringannya tak dikenali tanpa
+`stream_urls`, tetap REST dengan satu baris log.
 """
 
 import logging
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta
 
-from taos.config.schema import TaosConfig, VenueConfig
+from taos.config.schema import TaosConfig
 from taos.marketdata.feed import PriceFeed, QuoteSource
-from taos.marketdata.stream_codecs import stream_codec
+from taos.marketdata.stream_codecs import StreamCodec, stream_codec
 from taos.marketdata.stream_feed import StreamingPriceFeed
 
 _log = logging.getLogger("taos.runtime")
 GUARDIAN_POLL_S = 1  # guardian memeriksa harga tiap detik (REST maupun fallback)
 
 
+def _codec_factory(
+    config: TaosConfig, source: QuoteSource, symbols: tuple[str, ...]
+) -> Callable[[], StreamCodec | None] | None:
+    """Pembuat codec (satu per koneksi), atau None bila profil ini tetap REST."""
+    venue = str(getattr(source, "venue", ""))
+    rest_url = getattr(source, "base_url", None)
+    override = config.marketdata.stream_urls.get(venue)  # pyright: ignore[reportArgumentType]
+
+    def make() -> StreamCodec | None:
+        return stream_codec(venue, symbols, rest_base_url=rest_url if isinstance(rest_url, str)
+                            else None, url=override)  # fmt: skip
+
+    try:
+        probe = make()
+    except ValueError as exc:  # mis. dua simbol ke kunci stream yang sama (L5)
+        _log.warning("marketdata.transport=websocket: %s; using REST", exc)
+        return None
+    if probe is None:
+        _log.info("marketdata.transport=websocket: no websocket stream for '%s' (REST %s);"
+                  " using REST", venue, rest_url)  # fmt: skip
+        return None
+    return make
+
+
 def build_feeds(
     config: TaosConfig,
-    venue: VenueConfig,
     source: QuoteSource,
     symbols: Iterable[str],
     *,
@@ -31,26 +56,18 @@ def build_feeds(
     wanted = tuple(symbols)
     interval = marketdata.poll_interval_s
     alert = timedelta(seconds=marketdata.stale_alert_after_s)
-    venue_name = str(getattr(source, "venue", ""))
-    if marketdata.transport == "websocket":
-        url = marketdata.stream_urls.get(venue_name)  # pyright: ignore[reportArgumentType]
-
-        def streaming(name: str, poll_s: float) -> PriceFeed | None:
-            # Codec per feed: tiap koneksi punya status jam/urutan sendiri.
-            codec = stream_codec(venue_name, wanted, testnet=venue.testnet, url=url)
-            if codec is None:
-                return None
-            return StreamingPriceFeed(
-                source, wanted, codec, name=name, poll_interval_s=poll_s,
-                stale_alert_after=alert, clock=clock,
-                stream_stale_after=timedelta(seconds=marketdata.stream_stale_after_s),
-            )  # fmt: skip
-
-        feed, guardian = streaming("agent", interval), streaming("guardian", GUARDIAN_POLL_S)
-        if feed is not None and guardian is not None:
-            return feed, guardian
-        _log.info("marketdata.transport=websocket: no websocket stream for '%s'; using REST",
-                  venue_name)  # fmt: skip
+    make = _codec_factory(config, source, wanted) if marketdata.transport == "websocket" else None
+    codecs = (make(), make()) if make is not None else (None, None)
+    agent_codec, guardian_codec = codecs
+    if agent_codec is not None and guardian_codec is not None:
+        stream_after = timedelta(seconds=marketdata.stream_stale_after_s)
+        feed = StreamingPriceFeed(source, wanted, agent_codec, name="agent",
+                                  poll_interval_s=interval, stale_alert_after=alert, clock=clock,
+                                  stream_stale_after=stream_after)  # fmt: skip
+        guardian = StreamingPriceFeed(source, wanted, guardian_codec, name="guardian",
+                                      poll_interval_s=GUARDIAN_POLL_S, clock=clock,
+                                      stream_stale_after=stream_after)  # fmt: skip
+        return feed, guardian
     feed = PriceFeed(source, wanted, poll_interval_s=interval, stale_alert_after=alert, clock=clock)
     guardian = PriceFeed(source, wanted, poll_interval_s=GUARDIAN_POLL_S, clock=clock)
     return feed, guardian

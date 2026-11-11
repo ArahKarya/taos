@@ -18,8 +18,8 @@ klien cukup melewati pesan itu.
 """
 
 import json
-from collections.abc import Iterable
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Protocol, cast
 
@@ -32,6 +32,24 @@ BINANCE_TESTNET_STREAM_URL = "wss://stream.testnet.binance.vision"
 HL_STREAM_URL = "wss://api.hyperliquid.xyz/ws"
 HL_TESTNET_STREAM_URL = "wss://api.hyperliquid-testnet.xyz/ws"
 STREAM_VENUES = frozenset({"binance", "hyperliquid"})
+# Jaringan REST yang dikenali -> URL stream jaringan yang sama (M2). REST lain (mirror) tidak
+# bisa dipastikan jaringannya, jadi hanya memakai stream bila operator menyebut URL-nya.
+_STREAM_FOR_REST: dict[str, dict[str, str]] = {
+    "binance": {
+        "https://data-api.binance.vision": BINANCE_STREAM_URL,
+        "https://api.binance.com": BINANCE_STREAM_URL,
+        "https://testnet.binance.vision": BINANCE_TESTNET_STREAM_URL,
+    },
+    "hyperliquid": {
+        "https://api.hyperliquid.xyz": HL_STREAM_URL,
+        "https://api.hyperliquid-testnet.xyz": HL_TESTNET_STREAM_URL,
+    },
+}
+# Toleransi jam bursa di depan jam lokal; lebih dari ini = timestamp tidak dipercaya (H1).
+MAX_FUTURE_SKEW = timedelta(seconds=2)
+MIN_EXCHANGE_MS = 1_500_000_000_000  # 2017-07: lebih tua = bukan waktu event yang wajar
+MAX_EXCHANGE_MS = 4_102_444_800_000  # 2100-01-01
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 Json = dict[str, object]
 
@@ -59,8 +77,11 @@ def _reject_constant(name: str) -> object:
 def load_message(raw: str | bytes) -> Json:
     if not isinstance(raw, str):
         raise ValueError("binary frame is not expected on this stream")
-    # parse_float=Decimal: angka JSON tidak pernah lewat float walau nantinya ditolak.
-    body = json.loads(raw, parse_float=Decimal, parse_constant=_reject_constant)
+    try:
+        # parse_float=Decimal: angka JSON tidak pernah lewat float walau nantinya ditolak.
+        body = json.loads(raw, parse_float=Decimal, parse_constant=_reject_constant)
+    except RecursionError:
+        raise ValueError("stream message is nested too deeply") from None
     if not isinstance(body, dict):
         raise ValueError("stream message is not a JSON object")
     return cast("Json", body)
@@ -85,10 +106,23 @@ def price(value: object, what: str) -> Decimal:
     return parsed
 
 
-def exchange_time(value: object, what: str) -> datetime:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise ValueError(f"{what} must be a positive integer of milliseconds")
-    return datetime.fromtimestamp(value / 1000, tz=UTC)
+def exchange_time(value: object, what: str, received: datetime) -> datetime:
+    """Waktu bursa (ms) tanpa float, dibatasi rentang wajar dan tidak boleh di masa depan.
+
+    Timestamp masa depan ditolak sebelum jangkar/urutan codec diperbarui (H1): satu pesan
+    bertanggal jauh ke depan tidak boleh membuat harga beku tampak segar selamanya.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{what} must be an integer of milliseconds")
+    if not MIN_EXCHANGE_MS <= value <= MAX_EXCHANGE_MS:
+        raise ValueError(f"{what} out of range: {str(value)[:24]}")
+    try:
+        stamp = _EPOCH + timedelta(milliseconds=value)
+    except (OverflowError, OSError):
+        raise ValueError(f"{what} out of range") from None
+    if stamp > received + MAX_FUTURE_SKEW:
+        raise ValueError(f"{what} is in the future ({stamp.isoformat()} > received)")
+    return stamp
 
 
 def _quote(venue: str, symbol: str, book: tuple[Decimal, Decimal], *, source_ts: datetime,
@@ -102,7 +136,7 @@ class BinanceBookTickerCodec:
     venue = "binance"
 
     def __init__(self, symbols: Iterable[str], base_url: str) -> None:
-        self._symbols = {to_venue_symbol(s): s for s in symbols}
+        self._symbols = _unique_keys(symbols, to_venue_symbol)
         self._base = base_url.rstrip("/")
         self._anchor: dict[str, datetime] = {}
 
@@ -132,7 +166,7 @@ class BinanceBookTickerCodec:
             return []
         bid, ask = price(data.get("b"), "b"), price(data.get("a"), "a")
         if stream.endswith("@ticker"):
-            event = exchange_time(data.get("E"), "E")
+            event = exchange_time(data.get("E"), "E", received)
             last = self._anchor.get(symbol)
             if last is not None and event < last:
                 return []  # urutan terbalik: jangan mundurkan jam
@@ -149,7 +183,7 @@ class HyperliquidBboCodec:
     venue = "hyperliquid"
 
     def __init__(self, symbols: Iterable[str], url: str) -> None:
-        self._coins = {coin_of(s): s for s in symbols}
+        self._coins = _unique_keys(symbols, coin_of)
         self._url = url
         self._last: dict[str, datetime] = {}
 
@@ -181,7 +215,7 @@ class HyperliquidBboCodec:
         symbol = self._coins.get(str(data.get("coin")))
         if symbol is None:
             return []
-        source_ts = exchange_time(data.get("time"), "time")
+        source_ts = exchange_time(data.get("time"), "time", received)
         levels = data.get("bbo")
         if not isinstance(levels, list) or len(cast("list[object]", levels)) != 2:
             raise ValueError("bbo must be [bid, ask]")
@@ -197,17 +231,38 @@ class HyperliquidBboCodec:
         return [_quote(self.venue, symbol, (bid, ask), source_ts=source_ts, received=received)]
 
 
+def _unique_keys(symbols: Iterable[str], key: Callable[[str], str]) -> dict[str, str]:
+    keyed: dict[str, str] = {}
+    for symbol in dict.fromkeys(symbols):
+        stream_key = key(symbol)
+        if stream_key in keyed:
+            raise ValueError(f"{keyed[stream_key]!r} and {symbol!r} map to the same stream"
+                             f" {stream_key!r}")  # fmt: skip
+        keyed[stream_key] = symbol
+    return keyed
+
+
+def stream_url_for(venue: str, rest_base_url: str | None) -> str | None:
+    """URL stream bawaan pada jaringan yang sama dengan sumber REST, atau None bila tak dikenal."""
+    if rest_base_url is None:
+        return None
+    return _STREAM_FOR_REST.get(venue, {}).get(rest_base_url.rstrip("/"))
+
+
 def stream_codec(
-    venue: str, symbols: Iterable[str], *, testnet: bool, url: str | None
+    venue: str, symbols: Iterable[str], *, rest_base_url: str | None, url: str | None
 ) -> StreamCodec | None:
-    """Codec stream untuk venue sumber data, atau None bila venue belum punya stream."""
+    """Codec stream untuk venue sumber data, atau None (tetap REST).
+
+    `url` (override operator) dipakai apa adanya; tanpa override, stream harus satu jaringan
+    dengan REST (M2): testnet REST -> testnet stream, REST tak dikenal -> tanpa stream.
+    """
     wanted = tuple(dict.fromkeys(symbols))
-    if not wanted:
+    chosen = url or stream_url_for(venue, rest_base_url)
+    if not wanted or chosen is None:
         return None
     if venue == "binance":
-        default = BINANCE_TESTNET_STREAM_URL if testnet else BINANCE_STREAM_URL
-        return BinanceBookTickerCodec(wanted, url or default)
+        return BinanceBookTickerCodec(wanted, chosen)
     if venue == "hyperliquid":
-        default = HL_TESTNET_STREAM_URL if testnet else HL_STREAM_URL
-        return HyperliquidBboCodec(wanted, url or default)
+        return HyperliquidBboCodec(wanted, chosen)
     return None

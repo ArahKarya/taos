@@ -77,6 +77,11 @@ class HyperliquidPublicSource:
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=0.5, max_delay=5)
         self._meta: tuple[datetime, dict[str, tuple[Json, Json]]] | None = None
 
+    @property
+    def base_url(self) -> str:
+        """Jaringan sumber ini; stream WebSocket harus memakai jaringan yang sama (B51)."""
+        return self._base_url
+
     # --- MarketDataSource ------------------------------------------------------------------
 
     def quote(self, symbol: str) -> PriceQuote:

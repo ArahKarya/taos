@@ -3,6 +3,7 @@
 Tanpa jaringan nyata: server `websockets` di 127.0.0.1 port ephemeral (`ws_fake`).
 """
 
+import asyncio
 import json
 import logging
 import threading
@@ -341,6 +342,204 @@ def test_plain_price_feed_reports_rest_transport() -> None:
     clock = Clock()
     feed = PriceFeed(RestSource(clock), [SYMBOL], clock=clock)
     assert feed.transport() == "rest"
+
+
+def _connected_feed(server: FakeStreamServer, clock: Clock, source: RestSource,
+                    **kwargs: object) -> StreamingPriceFeed:  # fmt: skip
+    feed = make_feed(server, clock, source, **kwargs)  # type: ignore[arg-type]
+    feed.start()
+    assert wait_until(lambda: server.open_count() == 1 and feed.client.connected)
+    return feed
+
+
+def test_far_future_stream_event_falls_back_to_rest_then_recovers(
+    server: FakeStreamServer,
+) -> None:
+    # H1: satu pesan bertanggal jauh ke depan tidak boleh membekukan harga yang "segar".
+    clock = Clock()
+    source = RestSource(clock)
+    feed = _connected_feed(server, clock, source)
+    try:
+        server.send(0, bbo(T0 + timedelta(hours=1), bid="99", ask="100"))
+        assert wait_until(lambda: feed.client.malformed == 1)
+        assert not feed.stream_fresh(SYMBOL)
+        source.calls.clear()
+        feed.poll_once()
+        assert source.calls == [SYMBOL]  # REST tetap di-poll selama itu
+        quote = feed.latest(SYMBOL)
+        assert quote is not None
+        assert quote.bid == D(1)
+        server.send(0, bbo(T0, bid="7", ask="8"))  # event yang benar diterima lagi
+        assert wait_until(lambda: feed.stream_fresh(SYMBOL))
+        quote = feed.latest(SYMBOL)
+        assert quote is not None
+        assert quote.bid == D(7)
+    finally:
+        feed.stop()
+
+
+def _future_quote(seconds: float) -> PriceQuote:
+    ts = T0 + timedelta(seconds=seconds)
+    return PriceQuote("hyperliquid", SYMBOL, D(99), D(100), D("99.5"), ts, T0)
+
+
+def test_future_dated_stream_quote_is_never_fresh_nor_served(server: FakeStreamServer) -> None:
+    # H1 (b)-(d), lapis feed: walau codec dilewati, umur negatif bukan "segar".
+    clock = Clock()
+    source = RestSource(clock)
+    source.fail = True
+    feed = _connected_feed(server, clock, source)
+    try:
+        feed._on_stream([_future_quote(3600)])  # pyright: ignore[reportPrivateUsage]
+        assert not feed.stream_fresh(SYMBOL)
+        assert feed.latest(SYMBOL) is None  # tidak dilayani; REST juga gagal
+        assert feed.is_stale(SYMBOL, timedelta(seconds=10))
+        assert SYMBOL in feed._due_symbols()  # pyright: ignore[reportPrivateUsage]
+        source.fail = False
+        feed.poll_once()
+        quote = feed.latest(SYMBOL)
+        assert quote is not None
+        assert quote.bid == D(1)  # REST, bukan quote masa depan yang lebih "baru"
+        feed._on_stream([_future_quote(1)])  # pyright: ignore[reportPrivateUsage]
+        assert feed.stream_fresh(SYMBOL)  # skew kecil dalam toleransi tetap diterima
+    finally:
+        feed.stop()
+
+
+class FutureRestSource(RestSource):
+    def quote(self, symbol: str) -> PriceQuote:
+        self.calls.append(symbol)
+        ahead = self.clock() + timedelta(hours=1)
+        return PriceQuote("hyperliquid", symbol, D(1), D(2), D("1.5"), ahead, self.clock())
+
+
+def test_negative_age_is_stale_on_the_streaming_feed(server: FakeStreamServer) -> None:
+    # H1 (d): jalur is_stale generik tidak boleh menganggap umur negatif sebagai segar, walau
+    # quote itu datang dari REST (jam sumber tak dipercaya = basi, fail-closed).
+    clock = Clock()
+    feed = make_feed(server, clock, FutureRestSource(clock))
+    feed.poll_once()
+    assert feed.latest(SYMBOL) is not None
+    assert feed.is_stale(SYMBOL, timedelta(seconds=10))
+    assert feed.stale_symbols() == (SYMBOL,)  # jam tak dipercaya juga diberitahukan ke operator
+
+
+def test_stream_quotes_are_dropped_on_disconnect(server: FakeStreamServer) -> None:
+    clock = Clock()
+    settings = StreamSettings(idle_timeout_s=5, backoff=Backoff(base_s=0.01, cap_s=0.05))
+    feed = _connected_feed(server, clock, RestSource(clock), settings=settings)
+    try:
+        server.send(0, bbo(T0))
+        assert wait_until(lambda: feed.stream_fresh(SYMBOL))
+        server.kill(0)
+        assert wait_until(lambda: len(server.connections) == 2 and feed.client.connected)
+        assert not feed.stream_fresh(SYMBOL)  # quote koneksi lama tidak dibawa
+    finally:
+        feed.stop()
+
+
+def test_deeply_nested_message_is_skipped_without_dropping_connection(
+    server: FakeStreamServer,
+) -> None:
+    clock = Clock()
+    feed = _connected_feed(server, clock, RestSource(clock))
+    try:
+        server.send(0, '{"a": ' + "[" * 20_000 + "]" * 20_000 + "}")
+        server.send(0, bbo(T0))
+        assert wait_until(lambda: feed.stream_fresh(SYMBOL))
+        assert feed.client.malformed == 1
+        assert feed.client.connections == 1
+    finally:
+        feed.stop()
+
+
+class _RecursingCodec(HyperliquidBboCodec):
+    def parse(self, raw: str | bytes, received: datetime) -> list[PriceQuote]:
+        if raw == "deep":
+            raise RecursionError("maximum recursion depth exceeded")
+        return super().parse(raw, received)
+
+
+def test_client_treats_recursion_error_as_malformed(server: FakeStreamServer) -> None:
+    # M4 lapis kedua: codec mana pun yang kena RecursionError tidak memutus koneksi.
+    received: list[PriceQuote] = []
+    codec = _RecursingCodec([SYMBOL], server.url)
+    client = StreamClient(codec, received.extend, name="t", settings=FAST, clock=Clock())
+    client.start()
+    try:
+        assert wait_until(lambda: server.open_count() == 1 and client.connected)
+        server.send(0, "deep")
+        server.send(0, bbo(T0))
+        assert wait_until(lambda: len(received) == 1)
+        assert client.malformed == 1
+        assert client.connections == 1
+    finally:
+        client.stop()
+
+
+class _HangingConnect:
+    async def __aenter__(self) -> object:
+        await asyncio.sleep(3600)
+        raise AssertionError("unreachable")
+
+    async def __aexit__(self, *_exc: object) -> None:
+        return None
+
+
+def test_connect_timeouts_count_as_failures(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG, "taos.marketdata")
+    codec = HyperliquidBboCodec([SYMBOL], "ws://127.0.0.1:9")
+    settings = StreamSettings(connect_timeout_s=0.05, backoff=Backoff(0.01, 0.02))
+    client = StreamClient(codec, lambda _q: None, name="t", settings=settings, clock=Clock(),
+                          connector=lambda _url: _HangingConnect())  # type: ignore[arg-type,return-value]  # fmt: skip
+    client.start()
+    try:
+        assert wait_until(lambda: client.failures >= 3)
+        assert client.connections == 0
+    finally:
+        client.stop()
+    timeouts = [r for r in caplog.records if "connect timeout" in r.getMessage()]
+    assert timeouts
+    assert timeouts[0].levelno == logging.WARNING
+    assert not any("idle or max connection age" in r.getMessage() for r in caplog.records)
+
+
+def test_stop_with_join_timeout_keeps_thread_and_start_does_not_duplicate(
+    server: FakeStreamServer,
+) -> None:
+    clock = Clock()
+    release, entered = threading.Event(), threading.Event()
+
+    def busy_sink(_quotes: list[PriceQuote]) -> None:
+        entered.set()
+        release.wait(5)  # thread stream sibuk: cancel belum bisa diproses
+
+    codec = HyperliquidBboCodec([SYMBOL], server.url)
+    client = StreamClient(codec, busy_sink, name="dup", settings=FAST, clock=clock)
+    client.start()
+    try:
+        assert wait_until(lambda: server.open_count() == 1)
+        server.send(0, bbo(T0))
+        assert entered.wait(5)
+        client.stop(timeout=0.05)  # join habis waktu: referensi thread tetap disimpan
+        assert client.running
+        client.start()  # tidak boleh membuat thread kedua selama yang lama hidup
+        assert len([t for t in threading.enumerate() if t.name == "taos-stream-dup"]) == 1
+    finally:
+        release.set()
+        client.stop()
+    assert stream_threads() == []
+
+
+def test_stop_before_loop_runs_still_stops() -> None:
+    clock = Clock()
+    codec = HyperliquidBboCodec([SYMBOL], "ws://127.0.0.1:9")
+    client = StreamClient(codec, lambda _q: None, name="early", settings=FAST, clock=clock)
+    client.stop()  # stop sebelum start: tidak error
+    client._stopping.set()  # pyright: ignore[reportPrivateUsage] - stop "sebelum task ada"
+    client._thread_main()  # pyright: ignore[reportPrivateUsage] - harus langsung kembali
+    assert client.connections == 0
+    assert client.failures == 0
 
 
 def _ticker(e_ms: int) -> str:

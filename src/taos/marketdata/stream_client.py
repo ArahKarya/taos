@@ -29,7 +29,8 @@ from taos.marketdata.stream_codecs import StreamCodec
 _log = logging.getLogger("taos.marketdata")
 MAX_MESSAGE_BYTES = 64 * 1024  # bbo/bookTicker < 1 KiB; batas mencegah memori dibanjiri
 DAY_S = 24 * 3600
-_MALFORMED = (ValueError, KeyError, TypeError, ArithmeticError)
+# RecursionError: JSON bersarang dalam di bawah batas ukuran; OSError: jam di luar rentang OS.
+_MALFORMED = (ValueError, KeyError, TypeError, ArithmeticError, RecursionError, OSError)
 
 
 class StreamConnection(Protocol):
@@ -69,6 +70,7 @@ class Backoff:
 @dataclass(frozen=True)
 class StreamSettings:
     idle_timeout_s: float = 30.0
+    connect_timeout_s: float = 15.0  # handshake (TCP+TLS+WS) yang lebih lama = gagal konek
     keepalive_s: float = 20.0  # ping aplikasi (Hyperliquid memutus setelah 60 s diam)
     max_connection_age_s: float = DAY_S - 1800  # putus sendiri sebelum bursa memutus di 24 jam
     backoff: Backoff = field(default_factory=Backoff)
@@ -76,6 +78,10 @@ class StreamSettings:
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
+
+
+def _noop() -> None:
+    return None
 
 
 class StreamClient:
@@ -89,9 +95,11 @@ class StreamClient:
         connector: Connector = default_connector,
         clock: Callable[[], datetime] = _utcnow,
         jitter: Callable[[], float] = random.random,
+        on_disconnect: Callable[[], None] = _noop,
     ) -> None:
         self._codec = codec
         self._sink = on_quotes
+        self._on_disconnect = on_disconnect
         self._name = name
         self._settings = settings or StreamSettings()
         self._connector = connector
@@ -99,11 +107,12 @@ class StreamClient:
         self._jitter = jitter
         self._connected = threading.Event()
         self._ready = threading.Event()
+        self._stopping = threading.Event()
         self._thread: threading.Thread | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._task: asyncio.Task[None] | None = None
         self.connections = 0  # koneksi yang berhasil dibuka (test/observabilitas)
-        self.failures = 0
+        self.failures = 0  # gagal konek/putus beruntun sejak quote valid terakhir
         self.malformed = 0
         self._warned_malformed = False
         self._delivered = False
@@ -122,7 +131,8 @@ class StreamClient:
 
     def start(self) -> None:
         if self.running:
-            return
+            return  # thread lama (mis. stop yang join-nya habis waktu) belum selesai
+        self._stopping.clear()
         self._ready.clear()
         self._thread = threading.Thread(
             target=self._thread_main, name=f"taos-stream-{self._name}", daemon=True
@@ -131,14 +141,18 @@ class StreamClient:
         self._ready.wait(5)
 
     def stop(self, timeout: float = 5.0) -> None:
+        # Bendera dulu: _main memeriksanya setelah task terpasang, jadi stop yang datang sebelum
+        # task ada tetap menghentikan loop.
+        self._stopping.set()
         loop, task, thread = self._loop, self._task, self._thread
         if loop is not None and task is not None:
             with contextlib.suppress(RuntimeError):  # loop sudah selesai
                 loop.call_soon_threadsafe(task.cancel)
         if thread is not None:
             thread.join(timeout)
-        self._thread = None
-        self._connected.clear()
+            if not thread.is_alive():
+                self._thread = None  # masih hidup: referensi disimpan agar start() tidak dobel
+        self._set_disconnected()
 
     # --- di thread stream ----------------------------------------------------------------------
 
@@ -151,14 +165,14 @@ class StreamClient:
         self._ready.set()
         attempt = 0
         try:
-            while True:
+            while not self._stopping.is_set():
                 healthy = await self._session()
                 attempt = 0 if healthy else attempt + 1
                 await asyncio.sleep(self._settings.backoff.delay(attempt, self._jitter()))
         except asyncio.CancelledError:
             pass  # stop(): keluar bersih, koneksi ditutup oleh context manager
         finally:
-            self._connected.clear()
+            self._set_disconnected()
             self._loop = None
             self._task = None
 
@@ -166,22 +180,38 @@ class StreamClient:
         """Satu koneksi sampai putus. True bila sempat mengirim quote valid (reset backoff)."""
         self._codec.reset()  # jam/urutan dari koneksi lama tidak dibawa
         self._delivered = False
+        opened = False
         try:
             async with asyncio.timeout(self._settings.max_connection_age_s):
-                async with self._connector(self._codec.url) as conn:
+                async with contextlib.AsyncExitStack() as stack:
+                    async with asyncio.timeout(self._settings.connect_timeout_s):
+                        conn = await stack.enter_async_context(self._connector(self._codec.url))
+                    opened = True
                     await self._serve(conn)
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            _log.info("%s stream: reconnecting (idle or max connection age)", self._name)
+            if opened:
+                _log.info("%s stream: reconnecting (idle or max connection age)", self._name)
+            else:
+                self._failure("connect timeout after %ss", self._settings.connect_timeout_s)
         except Exception as exc:
-            self.failures += 1
-            level = logging.WARNING if self.failures == 1 else logging.DEBUG
-            _log.log(level, "%s stream disconnected: %s: %s", self._name, type(exc).__name__,
-                     str(exc)[:200])  # fmt: skip
+            self._failure("disconnected: %s: %s", type(exc).__name__, str(exc)[:200])
         finally:
-            self._connected.clear()
+            self._set_disconnected()
         return self._delivered
+
+    def _failure(self, message: str, *args: object) -> None:
+        self.failures += 1
+        # Peringatan pada kegagalan pertama dan tiap 10 berikutnya: terlihat tanpa membanjiri log.
+        warn = self.failures == 1 or self.failures % 10 == 0
+        level = logging.WARNING if warn else logging.DEBUG
+        template = "%s stream (failure %d): " + message
+        _log.log(level, template, self._name, self.failures, *args)
+
+    def _set_disconnected(self) -> None:
+        self._connected.clear()
+        self._on_disconnect()  # quote stream lama dibuang: tidak dibawa ke koneksi berikutnya
 
     async def _serve(self, conn: StreamConnection) -> None:
         self.connections += 1

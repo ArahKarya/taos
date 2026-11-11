@@ -361,8 +361,8 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
     profile = paths.name
     symbols = config.risk.allowlist.get(name, ())
     # Feed terpisah untuk stop guardian (FR-MD-05); WebSocket + fallback REST bila diaktifkan (B51).
-    feed, guardian_feed = build_feeds(config, config.venues[name], market_source, symbols,
-                                      clock=clock)  # fmt: skip
+    # Jaringan stream mengikuti sumber REST ini sendiri (M2), bukan flag venue terpisah.
+    feed, guardian_feed = build_feeds(config, market_source, symbols, clock=clock)
     cache = MarketCache.open(paths.market_db) if with_cache else None
     market = LiveMarket(market_source, feed, cache=cache, clock=clock)
     journal = OmsJournal(connection, clock=clock)

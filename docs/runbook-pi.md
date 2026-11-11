@@ -431,9 +431,20 @@ marketdata:
 - URL bawaan: Binance `wss://data-stream.binance.vision` (endpoint khusus data pasar; nama
   `stream.binance.com` terkena pembajakan DNS ISP, sertifikatnya tidak cocok), Binance testnet
   `wss://stream.testnet.binance.vision`, Hyperliquid `wss://api.hyperliquid.xyz/ws`, testnet
-  `wss://api.hyperliquid-testnet.xyz/ws`. Testnet dipilih dari `venues.<nama>.testnet`.
-- Bursa lain (Bybit, OKX, Indodax, Tokocrypto, DEX) tetap REST; log mencatat
-  `no websocket stream for '<bursa>'; using REST`.
+  `wss://api.hyperliquid-testnet.xyz/ws`.
+- Jaringan stream **mengikuti base URL sumber REST yang dipakai profil**, bukan flag terpisah:
+  REST `testnet.binance.vision` -> stream testnet, REST `data-api.binance.vision` /
+  `api.binance.com` -> stream mainnet (paper selalu membaca mainnet), Hyperliquid sama. Dengan
+  begitu fallback REST tidak pernah berpindah ke pasar lain. REST mirror (`marketdata.base_url` /
+  `venues.<nama>.base_url` lain) tidak bisa dipastikan jaringannya: tetap REST, kecuali
+  `stream_urls.<bursa>` diisi (operator menjamin URL itu satu pasar dengan mirror REST-nya).
+- Bursa lain (Bybit, OKX, Indodax, Tokocrypto, DEX), dua simbol allowlist yang jatuh ke kunci
+  stream yang sama (mis. `BTC/USDT` dan `btc/usdt`), atau REST tak dikenal tetap REST; log
+  mencatat `no websocket stream for '<bursa>' ...; using REST` atau alasan lainnya.
+- **Timestamp masa depan ditolak.** Pesan yang waktunya lebih dari 2 s di depan jam lokal dianggap
+  rusak dan tidak menggeser jam/urutan stream; quote berumur negatif di luar toleransi tidak
+  pernah dianggap segar maupun dipilih di atas REST. Jaga NTP Pi tetap sinkron: jam lokal yang
+  tertinggal > 2 s membuat stream ditolak dan TAOS diam-diam berjalan di REST (fail-closed).
 - Agent/risk dan stop guardian punya **koneksi stream sendiri-sendiri** (FR-MD-05): satu koneksi
   macet tidak membutakan keduanya.
 - **Fail-closed.** Per simbol, stream dipakai hanya bila terhubung dan quote-nya berumur (dari
@@ -443,10 +454,14 @@ marketdata:
   Binance `bookTicker` tidak membawa timestamp; umurnya diambil dari `E` stream `@ticker` terakhir
   (~1 s), bukan dari waktu tiba.
 - Koneksi diulang otomatis (backoff eksponensial 0.5 s..30 s ber-jitter) bila server menutup,
-  ping/pong gagal, 30 s tanpa pesan, pesan > 64 KiB, atau umur koneksi 23.5 jam (bursa memutus di
-  24 jam). Pesan rusak dilewati (peringatan sekali per koneksi).
-- Config ditolak saat dimuat (`taos run`, `taos doctor`) bila `stream_stale_after_s` >= `risk.max_price_age_s` atau
-  `risk.stop_attach_timeout_s`: REST harus mengambil alih sebelum harga dianggap basi.
+  ping/pong gagal, handshake > 15 s, 30 s tanpa pesan, pesan > 64 KiB, atau umur koneksi 23.5 jam
+  (bursa memutus di 24 jam). Gagal konek/putus dicatat WARNING pada kegagalan pertama dan tiap
+  kelipatan 10. Pesan rusak (termasuk JSON bersarang sangat dalam) dilewati, peringatan sekali per
+  koneksi. Quote stream dibuang saat koneksi putus.
+- Config ditolak saat dimuat (`taos run`, `taos doctor`) kecuali
+  `stream_stale_after_s + poll_interval_s + 2 < risk.max_price_age_s` dan
+  `stream_stale_after_s + 1 + 2 < risk.stop_attach_timeout_s` (1 s = poll guardian, 2 s = margin
+  latensi REST): REST harus sudah menyajikan harga segar sebelum harga dianggap basi.
 - Peralihan dicatat sekali per episode: `agent feed BTC/USDT: market data transport websocket ->
   rest (stream stale or down)` lalu `... rest -> websocket`. Status saat ini:
 

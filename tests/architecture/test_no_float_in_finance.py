@@ -67,6 +67,7 @@ FINANCE_MODULES = (
     "src/taos/venues/solana_rpc.py",
     "src/taos/venues/solana_fills.py",
     "src/taos/venues/solana_confirm.py",
+    "src/taos/marketdata/stream_codecs.py",
 )
 
 
