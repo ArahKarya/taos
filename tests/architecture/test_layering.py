@@ -47,6 +47,15 @@ RULES = (
     ("taos.signer", "taos.risk"),
     ("taos.signer", "taos.gateway"),
     ("taos.signer", "taos.runtime"),
+    # Dashboard hanya-baca (#135, B46): tidak menyentuh pasar, LLM, tool, atau RPC daemon.
+    ("taos.dashboard", "taos.venues"),
+    ("taos.dashboard", "taos.llm"),
+    ("taos.dashboard", "taos.tools"),
+    ("taos.dashboard", "taos.rpc"),
+    ("taos.dashboard", "taos.oms.oms"),
+    ("taos.dashboard", "taos.operator"),
+    # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
+    ("taos.dashboard", "taos.config.secrets"),
 )
 
 

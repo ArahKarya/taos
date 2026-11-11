@@ -1,0 +1,58 @@
+"""Konfigurasi runtime dashboard: profil, autentikator, batas koneksi, dan jam."""
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+
+from taos.dashboard.auth import Authenticator, load_tokens
+from taos.dashboard.collect import CollectOptions, collect_profile
+from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
+from taos.dashboard.views import ProfileView
+
+REQUEST_TIMEOUT_S = 10.0
+MAX_CONNECTIONS = 16
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True)
+class DashboardApp:
+    profiles: tuple[str, ...]
+    auth: Authenticator
+    collect: CollectOptions
+    refresh_s: int = 15
+    allowed_hosts: tuple[str, ...] = ()
+    request_timeout_s: float = REQUEST_TIMEOUT_S
+    max_connections: int = MAX_CONNECTIONS
+    clock: Callable[[], datetime] = field(default=_utcnow)
+
+    @classmethod
+    def create(  # noqa: PLR0913 - opsi runtime, semua keyword-only
+        cls,
+        profiles: Sequence[str],
+        *,
+        timeout_s: float = DEFAULT_TIMEOUT_S,
+        max_failures: int = 10,
+        refresh_s: int = 15,
+        allowed_hosts: Sequence[str] = (),
+        request_timeout_s: float = REQUEST_TIMEOUT_S,
+        max_connections: int = MAX_CONNECTIONS,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> "DashboardApp":
+        """Memuat token dari `dashboard.token` tiap profil; profil tanpa token = start ditolak."""
+        tokens = load_tokens(profiles)
+        return cls(
+            profiles=tuple(profiles),
+            auth=Authenticator(tokens, max_failures=max_failures),
+            collect=CollectOptions(timeout_s=timeout_s),
+            refresh_s=refresh_s,
+            allowed_hosts=tuple(h.lower().rstrip(".") for h in allowed_hosts),
+            request_timeout_s=request_timeout_s,
+            max_connections=max_connections,
+            clock=clock,
+        )
+
+    def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:
+        return [collect_profile(p, self.collect, now) for p in self.profiles if p in allowed]
