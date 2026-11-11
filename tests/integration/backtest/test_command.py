@@ -179,9 +179,7 @@ def test_busy_cache_falls_back_to_memory(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_cli_runs_backtest(monkeypatch: pytest.MonkeyPatch) -> None:
     _profile()
-    monkeypatch.setattr(
-        command, "BinancePublicSource", lambda **_kw: ScenarioSource(sc.stop_case())
-    )
+    monkeypatch.setattr(command, "public_source", lambda *_a, **_kw: ScenarioSource(sc.stop_case()))
 
     result = cli.invoke(
         app,

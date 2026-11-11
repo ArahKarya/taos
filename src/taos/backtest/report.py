@@ -38,7 +38,8 @@ def _trade_line(trade: Trade) -> str:
         else "still open"
     )
     return (
-        f"  {trade.symbol} {_when(trade.entry_at)} @ {_p(trade.entry_price)} → {exit_part}"
+        f"  {trade.symbol} {trade.side} {_when(trade.entry_at)} @ {_p(trade.entry_price)}"
+        f" → {exit_part}"
         f" · {trade.exit_reason} · pnl {_q(trade.pnl)}"
     )
 

@@ -188,8 +188,7 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     # Pemanggil yang sudah memuat config meneruskannya: satu sumber kebenaran per proses.
     config = config or load_config(paths.config)
     name = paper_venue_name(config)
-    perp = config.venues[name].market == "perp"
-    market_source = source or _public_source(config, perp=perp, clock=clock)
+    market_source = source or public_source(config, clock=clock)
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     venue, fee_bps = _paper_venue(config, name, market_source, connection, clock)
     venue.seed_balance(config.base_currency, config.equity_allocation)
@@ -203,11 +202,12 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     )
 
 
-def _public_source(
-    config: TaosConfig, *, perp: bool, clock: Callable[[], datetime]
+def public_source(
+    config: TaosConfig, *, clock: Callable[[], datetime] = _utcnow
 ) -> MarketDataSource:
+    """Data pasar publik untuk venue paper profil: dipakai `taos run` dan `taos backtest`."""
     base_url = config.marketdata.base_url
-    if perp:
+    if config.venues[paper_venue_name(config)].market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
     return BinancePublicSource(base_url=base_url or "https://data-api.binance.vision", clock=clock)

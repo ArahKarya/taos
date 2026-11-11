@@ -104,7 +104,9 @@ class HyperliquidPublicSource:
         body, _received = self._post({"type": "candleSnapshot", "req": request})
         rows = self._parse(lambda: [_candle(symbol, timeframe, step, cast("Json", r), end)
                                     for r in cast("list[object]", body)])  # fmt: skip
-        return rows[-limit:]
+        # Dengan `since`, pemanggil membaca per halaman maju (backtest): ambil yang pertama.
+        # Tanpa `since`: candle terbaru. Hyperliquid hanya menyimpan ~5000 candle per interval.
+        return rows[:limit] if since is not None else rows[-limit:]
 
     def market_rules(self, symbol: str) -> MarketRules:
         asset, _ctx = self._asset(symbol)

@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
-from taos.backtest.market import SimClock, SimMarket
+from taos.backtest.market import ATR_TIMEFRAME, SimClock, SimMarket
 from taos.backtest.results import BacktestData, BacktestOptions, BacktestResult, Rejection
 from taos.backtest.trades import TradeTracker
 from taos.config.loader import config_hash
@@ -288,12 +288,28 @@ class _Simulation:
                 )
         return notes
 
+    def _atr_gaps(self) -> list[str]:
+        """Risk Engine butuh ATR 1h (R12/R19). Venue yang menyimpan riwayat pendek (Hyperliquid
+        ~5000 candle per interval) membuat semua sinyal sebelum riwayat itu ditolak (#115)."""
+        notes: list[str] = []
+        for symbol in self._strategy.spec.symbols:
+            series = self._data.candles.get((symbol, ATR_TIMEFRAME), ())
+            first = series[0].open_time if series else None
+            if first is None or first > self._options.start:
+                since = first.strftime("%Y-%m-%d %H:%M") if first else "never"
+                notes.append(
+                    f"{symbol}: {ATR_TIMEFRAME} ATR history starts {since}; signals"
+                    " before ATR is available are rejected by the Risk Engine"
+                )
+        return notes
+
     def _warnings(self) -> list[str]:
         warnings: list[str] = []
         allowed = self._config.risk.allowlist.get(self._name, ())
         for symbol in self._strategy.spec.symbols:
             if symbol not in allowed:
                 warnings.append(f"{symbol} is not in the {self._name} allowlist: R3 rejects it")
+        warnings.extend(self._atr_gaps())
         for symbol in self._strategy.spec.symbols:
             dust = self._oms.journal.dust_qty(self._name, symbol)
             price = self._market.price(symbol)
