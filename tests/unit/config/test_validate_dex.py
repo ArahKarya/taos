@@ -19,11 +19,11 @@ def _config(venue: dict[str, Any] | None = None, **overrides: Any) -> TaosConfig
     jup: dict[str, Any] = {"type": "paper", "chain": "solana",
                            "tokens": {"SOL": SOL, "USDC": USDC}}  # fmt: skip
     jup.update(venue or {})
-    values: dict[str, Any] = {
-        "base_currency": "USDC",
-        "venues": {"jup": jup},
-        "risk": {"allowlist": {"jup": ["SOL/USDC"]}},
-    }
+    # Quote ter-cache 10 s (budget laju) butuh batas basi yang lebih longgar dari default 10 s.
+    risk: dict[str, Any] = {"allowlist": {"jup": ["SOL/USDC"]}, "max_price_age_s": 15,
+                            "stop_attach_timeout_s": 15}  # fmt: skip
+    risk.update(overrides.pop("risk", {}))
+    values: dict[str, Any] = {"base_currency": "USDC", "venues": {"jup": jup}, "risk": risk}
     values.update(overrides)
     return TaosConfig.model_validate(values)
 
@@ -102,8 +102,54 @@ def test_dex_venue_shape_rules() -> None:
     assert "venues.jup.chain" in _issues(tokens_without_chain)
 
 
-def test_slippage_and_quote_ttl_bounds() -> None:
-    issues = _issues(_config({"slippage_bps": 400, "quote_ttl_s": 10}))
+def test_slippage_bound() -> None:
+    issues = _issues(_config({"slippage_bps": 400}))
 
     assert "emergency_slippage_pct" in issues["venues.jup.slippage_bps"]
-    assert "max_price_age_s" in issues["venues.jup.quote_ttl_s"]
+
+
+# --- review #132 H1/L3 -----------------------------------------------------------------------
+
+
+def test_one_symbol_per_jupiter_venue() -> None:
+    usdt = {"mint": "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB", "decimals": 6,
+            "reference": "USDC/USDT"}  # fmt: skip
+    config = _config({"tokens": {"SOL": SOL, "USDC": USDC, "USDT": usdt}},
+                     risk={"allowlist": {"jup": ["SOL/USDC", "USDT/USDC"]}})  # fmt: skip
+
+    assert "one symbol" in _issues(config)["risk.allowlist.jup"]
+
+
+def test_feed_budget_needs_a_long_enough_quote_ttl() -> None:
+    issues = _issues(_config({"quote_ttl_s": 5}))
+
+    assert "rate budget" in issues["venues.jup.quote_ttl_s"]
+
+
+def test_book_levels_must_fit_the_order_lane() -> None:
+    issues = _issues(_config({"book_multiples": [1, 10]}))
+
+    assert "rate budget" in issues["venues.jup.book_multiples"]
+
+
+def test_cached_quote_must_stay_fresh_for_risk_and_guardian() -> None:
+    issues = _issues(_config(risk={"max_price_age_s": 10, "stop_attach_timeout_s": 12}))
+
+    assert "max_price_age_s" in issues["risk.max_price_age_s"]
+    assert "stop_attach_timeout_s" in issues["risk.stop_attach_timeout_s"]
+    assert _issues(_config(risk={"max_price_age_s": 14, "stop_attach_timeout_s": 13})) == {}
+
+
+def test_quote_token_sol_is_refused() -> None:
+    config = _config({"tokens": {"SOL": SOL, "USDC": {**USDC, "reference": "USDC/USDT"}}},
+                     base_currency="USDC", risk={"allowlist": {"jup": ["USDC/SOL"]}})  # fmt: skip
+
+    assert "SOL as the quote token" in _issues(config)["risk.allowlist.jup"]
+
+
+def test_non_sol_base_needs_a_sol_reference_for_fees() -> None:
+    sol = {k: v for k, v in SOL.items() if k != "reference"}
+    config = _config({"tokens": {"SOL": sol, "USDC": USDC, "JUP": JUP}},
+                     risk={"allowlist": {"jup": ["JUP/USDC"]}})  # fmt: skip
+
+    assert "reference" in _issues(config)["venues.jup.tokens.SOL"]

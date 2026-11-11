@@ -15,7 +15,7 @@ from decimal import Decimal
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.domain.evm import DEPLOYMENTS
 from taos.domain.onchain import Token
-from taos.marketdata.dex_quotes import CandleSource, LadderSettings
+from taos.marketdata.dex_quotes import LadderSettings, ReferenceSource
 from taos.marketdata.jupiter import DEFAULT_BASE_URL as JUPITER_BASE_URL
 from taos.marketdata.jupiter import JupiterQuoteSource, JupiterSettings
 from taos.marketdata.uniswap_v3 import UniswapV3QuoteSource, UniswapV3Settings
@@ -30,8 +30,9 @@ def dex_tokens(venue: VenueConfig) -> dict[str, Token]:
     }
 
 
-def _ladder(venue: VenueConfig) -> LadderSettings:
+def _ladder(venue: VenueConfig, max_quote_age_s: int) -> LadderSettings:
     return LadderSettings(
+        max_quote_age=timedelta(seconds=max_quote_age_s),
         quote_notional=venue.quote_notional,
         book_multiples=venue.book_multiples,
         quote_ttl=timedelta(seconds=venue.quote_ttl_s),
@@ -39,29 +40,37 @@ def _ladder(venue: VenueConfig) -> LadderSettings:
     )
 
 
-def jupiter_settings(venue: VenueConfig) -> JupiterSettings:
-    ladder = _ladder(venue)
+def jupiter_settings(venue: VenueConfig, *, max_quote_age_s: int) -> JupiterSettings:
+    ladder = _ladder(venue, max_quote_age_s)
     return JupiterSettings(**vars(ladder), slippage_bps=venue.slippage_bps)
 
 
-def uniswap_settings(venue: VenueConfig) -> UniswapV3Settings:
+def uniswap_settings(venue: VenueConfig, *, max_quote_age_s: int) -> UniswapV3Settings:
     deployment = DEPLOYMENTS[venue.chain or "base"]
-    settings = UniswapV3Settings(**vars(_ladder(venue)), fee_tiers=venue.fee_tiers)
+    ladder = _ladder(venue, max_quote_age_s)
+    settings = UniswapV3Settings(**vars(ladder), fee_tiers=venue.fee_tiers)
     return replace(settings, chain_id=deployment.chain_id, weth=deployment.weth,
                    quoter=venue.quoter_address or deployment.quoter_v2)  # fmt: skip
 
 
 def dex_source(
-    venue: VenueConfig, reference: CandleSource, clock: Callable[[], datetime]
+    venue: VenueConfig,
+    reference: ReferenceSource,
+    clock: Callable[[], datetime],
+    *,
+    max_quote_age_s: int,
 ) -> JupiterQuoteSource | UniswapV3QuoteSource:
+    age = max_quote_age_s
     if venue.chain == "solana":
         # F7-1 (B42): harga dari quote Jupiter nyata.
-        return JupiterQuoteSource(dex_tokens(venue), reference, settings=jupiter_settings(venue),
+        settings = jupiter_settings(venue, max_quote_age_s=age)
+        return JupiterQuoteSource(dex_tokens(venue), reference, settings=settings,
                                   base_url=venue.base_url or JUPITER_BASE_URL,
                                   clock=clock)  # fmt: skip
     # F7-4 (B47): harga dari Uniswap v3 QuoterV2 lewat eth_call RPC publik (read-only).
     deployment = DEPLOYMENTS[venue.chain or "base"]
-    return UniswapV3QuoteSource(dex_tokens(venue), reference, settings=uniswap_settings(venue),
+    settings_v3 = uniswap_settings(venue, max_quote_age_s=age)
+    return UniswapV3QuoteSource(dex_tokens(venue), reference, settings=settings_v3,
                                 rpc_url=venue.rpc_url or deployment.rpc_url,
                                 clock=clock)  # fmt: skip
 

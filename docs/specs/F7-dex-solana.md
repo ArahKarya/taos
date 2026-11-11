@@ -39,6 +39,11 @@ dana), short/leverage di DEX (spot long saja, B44).
   `market: dex`. `market` dibaca Risk Engine (R6/R10); DEX = spot long saja (B44), jadi nilai
   baru hanya akan mengubah perilaku risk/oms tanpa manfaat. Field tambahan venue DEX:
   `slippage_bps`, `quote_notional`, `book_multiples`, `quote_ttl_s`, `priority_fee_lamports`.
+  Review #132: API quote gratis ~5 permintaan/10 s dibagi jalur feed (3) dan order (2, tidak
+  pernah menunggu); config wajib satu simbol per venue Jupiter, `quote_ttl_s` >= 10, book satu
+  level, dan batas basi risk/guardian cukup longgar untuk quote ter-cache. Keterbatasan yang
+  disengaja: bid = quote jual round-trip (stop guardian terpicu ~setengah spread lebih awal),
+  kedalaman R13 = ukuran ladder (bukan kedalaman pool), ExactOut (beli) lebih sering tanpa rute.
   Simbol TAOS `SOL/USDC`. Mint, desimal, dan acuan candle wajib eksplisit (allowlist mint: token
   yang tidak terdaftar ditolak). `base_currency` profil = quote token (USDC).
 - **Jumlah on-chain** = bilangan bulat unit terkecil (lamport / 10^decimals). Konversi
@@ -104,9 +109,14 @@ dana), short/leverage di DEX (spot long saja, B44).
   di-encode/decode tangan (keccak-256 sendiri, tanpa dependensi). Tier terbaik dipilih per quote.
   Impact = quote order vs quote acuan 1/100 ukuran di tier yang sama. Gas = (`gasEstimate` +
   21000) x `eth_gasPrice` dalam ETH.
-- Logika bersama dengan Solana: `marketdata/dex_quotes.py` (`QuoteLadderSource`: quote/book
-  sintetis/candle acuan/aturan dari `swap_quote`) dan `venues/paper_dex.py` (`QuoteDexVenue`;
-  `PaperDexVenue` Solana = subkelas dengan fee lamport tetap). Runtime/backtest: `runtime_dex.py`.
+- Logika bersama dengan Solana (termasuk semua perbaikan review #132): `marketdata/dex_budget.py`
+  (budget dua jalur per penyedia), `marketdata/dex_quotes.py` (`QuoteLadderSource`: quote feed,
+  `cached_quote`, book, candle acuan, stempel leg tertua), `venues/paper_dex.py` (`QuoteDexVenue`:
+  potongan exit, jeda exit, gerbang impact, L1-L4; `PaperDexVenue` Solana = subkelas dengan fee
+  lamport tetap), `config/validate_dex.py` (aturan per chain). Runtime/backtest: `runtime_dex.py`.
+- Budget RPC publik Base (angka resmi tidak dipublikasikan): 10 permintaan HTTP / 10 s, feed 6 +
+  order 4. Default Base `quote_ttl_s` 5 dan `book_multiples` [1, 2] (muat budget dan batas basi
+  risk default); `quote_notional` 500 sama dengan Jupiter.
 - Signer EVM dan venue live: tahap sesudahnya (butuh dana; tidak ada saran deposit).
 
 ## Kriteria penerimaan F7

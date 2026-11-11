@@ -1,15 +1,15 @@
 """Validasi kombinasi config (FR-CFG-05). Semua pelanggaran dikumpulkan sekaligus."""
 
-from dataclasses import dataclass
 from decimal import Decimal
 
-from taos.config.schema import TaosConfig, VenueConfig
-from taos.domain.onchain import SOLANA, native_token_id
+from taos.config.issues import ConfigIssue, plain
+from taos.config.schema import TaosConfig
+from taos.config.validate_dex import check_dex
+
+__all__ = ["HYPERLIQUID", "ConfigIssue", "validate_combinations"]
 
 _HUNDRED = Decimal(100)
 HYPERLIQUID = "hyperliquid"
-_EVM_ONLY_FIELDS = ("rpc_url", "quoter_address", "fee_tiers")
-_SOLANA_ONLY_FIELDS = ("priority_fee_lamports",)
 _RISK_PERCENT_FIELDS = (
     "max_order_pct",
     "max_asset_exposure_pct",
@@ -24,15 +24,6 @@ _RISK_PERCENT_FIELDS = (
 )
 
 
-@dataclass(frozen=True)
-class ConfigIssue:
-    field: str
-    reason: str
-
-    def __str__(self) -> str:
-        return f"{self.field}: {self.reason}"
-
-
 def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
     return [
         *_check_percentages(config),
@@ -42,7 +33,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_min_notional(config),
         *_check_mode_venues(config),
         *_check_hyperliquid(config),
-        *_check_dex(config),
+        *check_dex(config),
     ]
 
 
@@ -160,144 +151,4 @@ def _check_hyperliquid(config: TaosConfig) -> list[ConfigIssue]:
     return issues
 
 
-def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
-    """F7 (B41-B44, B47): venue DEX = spot bagi Risk Engine, paper saja (Solana sampai F7-3,
-    EVM sampai signer EVM)."""
-    issues: list[ConfigIssue] = []
-    for name, venue in config.venues.items():
-        if venue.chain is None:
-            if venue.tokens:
-                issues.append(
-                    ConfigIssue(
-                        f"venues.{name}.chain",
-                        "tokens are only used by DEX venues; set chain: solana or base",
-                    )
-                )
-            continue
-        issues.extend(_dex_shape(name, venue))
-        issues.extend(_dex_chain_fields(name, venue))
-        issues.extend(_dex_registry(name, venue))
-        issues.extend(_dex_allowlist(config, name, venue))
-        issues.extend(_dex_limits(config, name, venue))
-    return issues
-
-
-def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    issues: list[ConfigIssue] = []
-    if venue.type != "paper":
-        until = (
-            "the Solana live venue (F7-3)"
-            if venue.chain == SOLANA
-            else "an EVM signer and live venue exist (B47)"
-        )
-        issues.append(
-            ConfigIssue(f"venues.{name}.type", f"DEX venues are paper-only until {until}")
-        )
-    if venue.market != "spot":
-        issues.append(
-            ConfigIssue(
-                f"venues.{name}.market", f"DEX venues are spot, long only (B44); got {venue.market}"
-            )
-        )
-    return issues
-
-
-def _dex_chain_fields(name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    """Field khusus chain lain kemungkinan besar salah salin profil: tolak, jangan diabaikan."""
-    foreign = _EVM_ONLY_FIELDS if venue.chain == SOLANA else _SOLANA_ONLY_FIELDS
-    return [
-        ConfigIssue(f"venues.{name}.{field}", f"not used by chain {venue.chain}")
-        for field in foreign
-        if field in venue.model_fields_set
-    ]
-
-
-def _dex_registry(name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    field = f"venues.{name}.tokens"
-    if not venue.tokens:
-        return [ConfigIssue(field, "a DEX venue needs a token registry")]
-    issues = _dex_token_ids(name, venue)
-    ids = [token.token_id for token in venue.tokens.values()]
-    kind = "mint" if venue.chain == SOLANA else "address"
-    if len(set(ids)) != len(ids):
-        issues.append(ConfigIssue(field, f"each {kind} may be registered only once"))
-    assert venue.chain is not None  # noqa: S101 - dipanggil hanya untuk venue DEX
-    native = native_token_id(venue.chain)
-    if native not in ids:
-        reason = (
-            f"register native SOL ({native}): network fees are paid in SOL"
-            if venue.chain == SOLANA
-            else f"register WETH ({native}): gas is paid in ETH and valued as WETH"
-        )
-        issues.append(ConfigIssue(field, reason))
-    return issues
-
-
-def _dex_token_ids(name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    solana = venue.chain == SOLANA
-    wanted, other = ("mint", "address") if solana else ("address", "mint")
-    return [
-        ConfigIssue(
-            f"venues.{name}.tokens.{symbol}",
-            f"chain {venue.chain} tokens need `{wanted}`, not `{other}`",
-        )
-        for symbol, token in venue.tokens.items()
-        if (token.mint is None) == solana
-    ]
-
-
-def _dex_allowlist(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    issues: list[ConfigIssue] = []
-    field = f"risk.allowlist.{name}"
-    for symbol in config.risk.allowlist.get(name, ()):
-        base, _sep, quote = symbol.partition("/")
-        missing = [t for t in (base, quote) if t not in venue.tokens]
-        if missing:
-            issues.append(
-                ConfigIssue(
-                    field,
-                    f"{symbol}: token {', '.join(missing)} is not"
-                    f" registered in venues.{name}.tokens",
-                )
-            )
-            continue
-        if quote != config.base_currency:
-            issues.append(
-                ConfigIssue(
-                    field, f"{symbol}: quote token must be base_currency {config.base_currency}"
-                )
-            )
-        if venue.tokens[base].reference is None:
-            issues.append(
-                ConfigIssue(
-                    f"venues.{name}.tokens.{base}",
-                    "a base token needs a reference symbol for candles",
-                )
-            )
-    return issues
-
-
-def _dex_limits(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    issues: list[ConfigIssue] = []
-    slippage_pct = Decimal(venue.slippage_bps) / _HUNDRED
-    if slippage_pct > config.risk.emergency_slippage_pct:
-        issues.append(
-            ConfigIssue(
-                f"venues.{name}.slippage_bps",
-                f"must be <= risk.emergency_slippage_pct ({_plain(slippage_pct)}% >"
-                f" {_plain(config.risk.emergency_slippage_pct)}%)",
-            )
-        )
-    if venue.quote_ttl_s >= config.risk.max_price_age_s:
-        issues.append(
-            ConfigIssue(
-                f"venues.{name}.quote_ttl_s",
-                f"must be < risk.max_price_age_s ({venue.quote_ttl_s} >="
-                f" {config.risk.max_price_age_s}); cached quotes would go stale",
-            )
-        )
-    return issues
-
-
-def _plain(value: Decimal) -> str:
-    return format(value.normalize(), "f")
+_plain = plain

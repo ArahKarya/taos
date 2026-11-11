@@ -8,9 +8,10 @@ import httpx
 import pytest
 
 from taos.domain.onchain import Token
-from taos.domain.types import Candle
+from taos.domain.types import Candle, PriceQuote
 from taos.llm.retry import RetryPolicy
-from taos.marketdata.evm_rpc import EvmRpcClient, RpcCall
+from taos.marketdata.dex_quotes import RateBudgetError
+from taos.marketdata.evm_rpc import BASE_RPC_BUDGET, EvmRpcClient, RpcCall
 from taos.marketdata.source import MarketDataError
 from taos.marketdata.uniswap_v3 import (
     UniswapV3QuoteSource,
@@ -56,6 +57,9 @@ class Reference:
     ) -> list[Candle]:
         self.asked.append(symbol)
         return [Candle("binance", symbol, timeframe, NOW, D(1), D(2), D(1), D(2), D(3))]
+
+    def quote(self, symbol: str) -> PriceQuote:
+        return PriceQuote("binance", symbol, D(1800), D(1801), D("1800.5"), NOW, NOW)
 
 
 def _source(
@@ -213,7 +217,7 @@ def test_amount_below_one_unit_is_refused_without_rpc() -> None:
 
 def test_quote_book_rules_and_reference_candles() -> None:
     fake = FakeBaseRpc(tiers={500: D(2000)}, impact_per_quote=D(0), charge_fee=False)
-    source, _ = _source(fake)
+    source, _ = _source(fake, book_multiples=(1, 2))
 
     quote = source.quote("WETH/USDC")
     book = source.order_book("WETH/USDC")
@@ -221,7 +225,7 @@ def test_quote_book_rules_and_reference_candles() -> None:
     candles = source.candles("WETH/USDC", "1h")
 
     assert (quote.venue, quote.bid, quote.ask) == ("uniswap_v3", D(2000), D(2000))
-    assert len(book.asks) == 2
+    assert len(book.asks) == 2  # level 2 lewat jalur order (budget Base muat 2 level)
     assert (rules.lot_size, rules.tick_size) == (D("1E-18"), D("0.000001"))
     assert candles[0].venue == "uniswap_v3"
     assert candles[0].symbol == "WETH/USDC"
@@ -229,52 +233,101 @@ def test_quote_book_rules_and_reference_candles() -> None:
     assert source.native_token == TOKENS["WETH"]
 
 
-def test_quotes_are_cached_for_ttl() -> None:
+def test_quotes_are_cached_for_ttl_and_cached_quote_has_no_network() -> None:
     clock = Clock()
     fake = FakeBaseRpc()
     source, _ = _source(fake, clock)
 
+    assert source.cached_quote("WETH/USDC") is None
+    assert fake.calls() == 0
     source.quote("WETH/USDC")
     calls = fake.calls()
     source.quote("WETH/USDC")
-    assert fake.calls() == calls
-    clock.now += timedelta(seconds=6)
+    assert source.cached_quote("WETH/USDC") is not None
+    assert fake.calls() == calls == 2  # satu batch per leg (beli + jual)
+    clock.now += timedelta(seconds=11)
     source.quote("WETH/USDC")
     assert fake.calls() == calls * 2
 
 
-def test_rate_limit_is_retried_with_backoff() -> None:
+def test_feed_rate_limit_is_retried_with_backoff() -> None:
     fake = FakeBaseRpc(statuses=[429, 503])
     source, sleeps = _source(fake)
 
-    assert source.swap_quote("WETH", "USDC", D(1)).out_amount > 0
+    assert source.quote("WETH/USDC").bid > 0
     assert sleeps == [1, 2]
 
 
-def test_persistent_rate_limit_fails_closed_as_transient() -> None:
-    source, _ = _source(FakeBaseRpc(statuses=[429, 429, 429]))
+def test_order_lane_never_retries_or_sleeps_on_429() -> None:
+    fake = FakeBaseRpc(statuses=[429, 429, 429])
+    source, sleeps = _source(fake)
 
-    with pytest.raises(MarketDataError, match="429") as caught:
+    with pytest.raises(RateBudgetError) as caught:
         source.swap_quote("WETH", "USDC", D(1))
     assert caught.value.transient
+    assert sleeps == []
+    assert fake.calls() == 1
 
 
-def test_json_rpc_errors_inside_batch_are_transient() -> None:
+def test_json_rpc_rate_limit_inside_batch_is_a_budget_error() -> None:
     fake = FakeBaseRpc(rpc_errors=[-32005])
     source, sleeps = _source(fake)
 
-    assert source.swap_quote("WETH", "USDC", D(1)).out_amount > 0
-    assert sleeps == [1]
+    with pytest.raises(RateBudgetError):
+        source.swap_quote("WETH", "USDC", D(1))
+    fake.rpc_errors = [-32005, -32603]  # feed: batas laju lalu node sibuk, lalu berhasil
+    assert source.quote("WETH/USDC").bid > 0
+    assert sleeps == [1, 2]
 
 
-def test_client_rate_limiter_waits_before_the_eleventh_request() -> None:
-    sleeps: list[float] = []
-    client = EvmRpcClient("https://rpc.test", client=FakeBaseRpc().client(),
-                          sleep=sleeps.append, monotonic=lambda: 0.0)  # fmt: skip
-    for _ in range(11):
-        client.batch([RpcCall("eth_chainId")])
+def test_order_lane_fails_fast_after_its_budget() -> None:
+    fake = FakeBaseRpc()
+    source, sleeps = _source(fake)  # monotonic tetap 0: jendela tidak bergerak
 
-    assert sleeps == [10.0]
+    for _ in range(BASE_RPC_BUDGET.order_calls):
+        source.swap_quote("WETH", "USDC", D(1))
+    with pytest.raises(RateBudgetError, match="Base public RPC rate budget"):
+        source.swap_quote("WETH", "USDC", D(1))
+    assert sleeps == []
+    assert fake.calls() == BASE_RPC_BUDGET.order_calls
+
+
+def test_feed_keeps_working_when_order_lane_is_exhausted() -> None:
+    fake = FakeBaseRpc()
+    source, _ = _source(fake)
+    for _ in range(BASE_RPC_BUDGET.order_calls):
+        source.swap_quote("WETH", "USDC", D(1))
+
+    assert source.quote("WETH/USDC").bid > 0
+
+
+def test_feed_lane_waits_for_a_slot() -> None:
+    clock = Clock()
+    fake = FakeBaseRpc()
+    source, sleeps = _source(fake, clock)
+    for _ in range(3):  # 3 x 2 batch = 6 slot feed
+        source.quote("WETH/USDC")
+        clock.now += timedelta(seconds=11)  # quote kedaluwarsa; jendela monotonic tetap
+
+    source.quote("WETH/USDC")
+
+    assert sleeps == [10.0, 10.0]
+
+
+def test_quote_timestamp_is_the_older_leg() -> None:
+    fake = FakeBaseRpc()
+    ticks = iter([0, 1])  # waktu terima batch beli, lalu batch jual
+
+    def stamp() -> datetime:
+        return NOW + timedelta(seconds=next(ticks, 5))
+
+    source = UniswapV3QuoteSource(TOKENS, Reference(), client=fake.client(), clock=stamp,
+                                  sleep=lambda _s: None, monotonic=lambda: 0.0)  # fmt: skip
+
+    quote = source.quote("WETH/USDC")
+
+    assert quote.source_ts == NOW  # leg beli (lebih tua), bukan leg jual (+1 s)
+    assert quote.received_ts == quote.source_ts
 
 
 def test_rpc_client_refuses_state_changing_methods() -> None:

@@ -5,15 +5,13 @@ terkecil, swapMode ExactIn/ExactOut, slippageBps). Jumlah di respons berupa stri
 dan dikonversi eksak ke `Decimal`; `priceImpactPct` adalah PECAHAN (0.0168 = 1.68%, diverifikasi
 dengan quote 200k SOL pada 2026-11-11). JSON dibaca dengan `parse_float=Decimal` (aturan #3).
 
-Harga, book sintetis, cache, dan candle acuan: lihat `taos.marketdata.dex_quotes` (dipakai
-bersama Uniswap v3 EVM). Selisih USDT/USDC acuan candle diabaikan (keduanya stablecoin dolar).
+Harga, book sintetis, dua jalur budget laju, cache dan stempel waktu, candle acuan: lihat
+`taos.marketdata.dex_quotes` (dipakai bersama Uniswap v3 EVM). Budget Jupiter gratis (~5
+permintaan / 10 s per IP): jalur feed 3, jalur order 2 (`jupiter_budget.py`). Validasi config
+memastikan kebutuhan feed muat: satu simbol per venue, `quote_ttl_s` >= 10, book satu level.
 
-Batas laju (budget): lite-api gratis membatasi ~5 permintaan per 10 detik per IP (header
-`x-ratelimit-*`, diamati 2026-11-11). Satu level = 2 permintaan. Quote di-cache `quote_ttl`
-(default 5 s), jadi feed harga + feed guardian bersama hanya ~2 permintaan / 5 s per simbol;
-book (level tambahan) hanya diambil saat Risk Engine butuh, dan fill paper 1 permintaan per
-order. Pembatas laju sisi klien (jendela geser) menahan permintaan sebelum kena 429; 429/5xx
-tetap dicoba ulang dengan backoff. Satu simbol per profil DEX adalah ukuran yang aman.
+Selisih USDT/USDC acuan candle diabaikan (keduanya stablecoin dolar); harga eksekusi selalu dari
+Jupiter.
 """
 
 import json
@@ -29,24 +27,35 @@ import httpx
 
 from taos.domain.onchain import NATIVE_SOL_MINT, Token
 from taos.llm.retry import RetryPolicy
+from taos.marketdata.dex_budget import LaneExhaustedError, RateLane
 from taos.marketdata.dex_quotes import (
     CandleSource,
     LadderSettings,
     QuoteLadderSource,
+    RateBudgetError,
+    ReferenceSource,
+    SourceTiming,
     SwapQuote,
     UnknownSymbolError,
     utcnow,
 )
+from taos.marketdata.jupiter_budget import JUPITER_BUDGET
 from taos.marketdata.source import MarketDataError
-from taos.marketdata.throttle import RateLimiter, with_retry
+from taos.marketdata.throttle import with_retry
 
-__all__ = ["JupiterQuoteSource", "JupiterSettings", "SwapQuote", "UnknownSymbolError"]
+__all__ = [
+    "CandleSource",
+    "JupiterQuoteSource",
+    "JupiterSettings",
+    "RateBudgetError",
+    "ReferenceSource",
+    "SwapQuote",
+    "UnknownSymbolError",
+]
 
 DEFAULT_BASE_URL = "https://lite-api.jup.ag"
 QUOTE_PATH = "/swap/v1/quote"
 VENUE = "jupiter"
-RATE_LIMIT_CALLS = 5
-RATE_LIMIT_WINDOW_S = 10.0
 _HUNDRED = Decimal(100)
 
 Json = dict[str, object]
@@ -59,11 +68,13 @@ class JupiterSettings(LadderSettings):
 
 class JupiterQuoteSource(QuoteLadderSource):
     venue = VENUE
+    label = "Jupiter"
+    native_name = "SOL"
 
     def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         tokens: Mapping[str, Token],
-        reference: CandleSource,
+        reference: ReferenceSource,
         *,
         settings: JupiterSettings | None = None,
         base_url: str = DEFAULT_BASE_URL,
@@ -74,17 +85,27 @@ class JupiterQuoteSource(QuoteLadderSource):
         retry: RetryPolicy | None = None,
     ) -> None:
         self.settings: JupiterSettings
-        super().__init__(tokens, reference, settings or JupiterSettings(), clock, NATIVE_SOL_MINT)
+        super().__init__(tokens, reference, settings or JupiterSettings(), budget=JUPITER_BUDGET,
+                         native_id=NATIVE_SOL_MINT,
+                         timing=SourceTiming(clock, sleep, monotonic))  # fmt: skip
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.Client(timeout=10.0)
-        self._sleep = sleep
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=1, max_delay=10)
-        self._limiter = RateLimiter(RATE_LIMIT_CALLS, RATE_LIMIT_WINDOW_S, monotonic, sleep)
 
-    def swap_quote(
-        self, input_symbol: str, output_symbol: str, amount: Decimal, *, exact_out: bool = False
+    def sol_price(self) -> Decimal:
+        """Harga SOL dalam dolar dari pasar acuan (bid), untuk menilai fee jaringan."""
+        return self.native_price()
+
+    def _swap_quote(  # noqa: PLR0913 - satu permintaan quote: arah, jumlah, jalur
+        self,
+        input_symbol: str,
+        output_symbol: str,
+        amount: Decimal,
+        *,
+        exact_out: bool = False,
+        lane: RateLane,
+        blocking: bool,
     ) -> SwapQuote:
-        """Quote segar (tanpa cache) untuk satu swap. `amount` = input (ExactIn) atau output."""
         source, target = self.tokens[input_symbol], self.tokens[output_symbol]
         units = (target if exact_out else source).to_units(amount)
         if units <= 0:
@@ -92,8 +113,11 @@ class JupiterQuoteSource(QuoteLadderSource):
         params = {"inputMint": source.mint, "outputMint": target.mint, "amount": str(units),
                   "swapMode": "ExactOut" if exact_out else "ExactIn",
                   "slippageBps": str(self.settings.slippage_bps)}  # fmt: skip
-        with self._lock:
-            body, received = with_retry(lambda: self._get_once(params), self._retry, self._sleep)
+        # Jalur non-blocking (di bawah oms.lock) tidak pernah tidur: satu percobaan saja.
+        body, received = with_retry(
+            lambda: self._get_once(params, lane=lane, blocking=blocking), self._retry,
+            self._sleep, attempts=None if blocking else 1,
+        )  # fmt: skip
         try:
             return _swap(source, target, body, received)
         except (KeyError, IndexError, TypeError, ValueError, InvalidOperation) as exc:
@@ -101,14 +125,21 @@ class JupiterQuoteSource(QuoteLadderSource):
                 f"malformed response from Jupiter: {exc}", transient=False
             ) from None
 
-    def _get_once(self, params: dict[str, str]) -> tuple[Json, datetime]:
-        self._limiter.acquire()
+    def _get_once(
+        self, params: dict[str, str], *, lane: RateLane, blocking: bool
+    ) -> tuple[Json, datetime]:
+        try:
+            lane.acquire(blocking=blocking)
+        except LaneExhaustedError as exc:
+            raise RateBudgetError(str(exc)) from None
         try:
             response = self._client.get(f"{self._base_url}{QUOTE_PATH}", params=params)
         except httpx.TransportError as exc:
             raise MarketDataError(f"network error: {type(exc).__name__}", transient=True) from None
         received = self._clock()
         status = response.status_code
+        if status == HTTPStatus.TOO_MANY_REQUESTS and not blocking:
+            raise RateBudgetError("Jupiter returned 429 (rate limited)")
         if status != HTTPStatus.OK:
             transient = status == HTTPStatus.TOO_MANY_REQUESTS or status >= 500
             raise MarketDataError(f"Jupiter returned {status}: {_detail(response)}"[:300],

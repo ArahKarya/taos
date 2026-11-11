@@ -228,7 +228,7 @@ def public_source(
     binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
     if venue.chain is not None:
         # DEX (F7): harga dari quote DEX nyata (Jupiter / Uniswap v3), candle dari acuan Binance.
-        return dex_source(venue, binance, clock)
+        return dex_source(venue, binance, clock, max_quote_age_s=config.risk.max_price_age_s)
     return binance
 
 

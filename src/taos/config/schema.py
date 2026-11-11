@@ -5,7 +5,7 @@
 
 import ipaddress
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -27,6 +27,7 @@ VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
 # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44). base = EVM, Uniswap v3 (B47).
 Chain = Literal["solana", "base"]
+EVM_DEX_DEFAULTS: dict[str, object] = {"quote_ttl_s": 5, "book_multiples": (1, 2)}
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
 
@@ -209,21 +210,21 @@ class VenueConfig(BaseModel):
         description="DEX: batas price impact/slippage swap pembuka (bps)",
     )
     quote_notional: Money = Field(
-        default=Decimal(100),
+        default=Decimal(500),
         gt=0,
-        description="DEX: ukuran acuan quote bid/ask, dalam token quote",
+        description="DEX: ukuran acuan quote bid/ask dan kedalaman book R13, dalam token quote",
     )
     book_multiples: tuple[StrictInt, ...] = Field(
-        default=(1, 10),
+        default=(1,),
         min_length=1,
         max_length=4,
-        description="DEX: level book sintetis = quote_notional x kelipatan ini (naik)",
+        description="DEX: level book sintetis = quote_notional x kelipatan (budget laju: 1 level)",
     )
     quote_ttl_s: int = Field(
-        default=5,
+        default=10,
         strict=True,
         gt=0,
-        description="DEX: umur cache quote Jupiter (s); hemat batas laju API gratis",
+        description="DEX: umur cache quote Jupiter (s); >= 10 agar muat budget laju API gratis",
     )
     priority_fee_lamports: int = Field(
         default=50_000,
@@ -246,6 +247,19 @@ class VenueConfig(BaseModel):
         max_length=4,
         description="DEX EVM: tier fee pool Uniswap v3 yang dicoba (100/500/3000/10000)",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _evm_dex_defaults(cls, data: object) -> object:
+        # Budget RPC publik Base (feed 6 + order 4 / 10 s) lebih longgar dari Jupiter: quote
+        # 5 s (4 permintaan feed / 10 s) dan book 2 level (3 permintaan order) tetap muat, dan
+        # quote 5 s cukup segar untuk batas basi default risk (10 s). Nilai eksplisit menang.
+        if not isinstance(data, dict):
+            return data
+        fields = cast("dict[str, object]", data)
+        if fields.get("chain") == "base":
+            return {**EVM_DEX_DEFAULTS, **fields}
+        return fields
 
     @model_validator(mode="after")
     def _dead_man_renews_before_deadline(self) -> Self:

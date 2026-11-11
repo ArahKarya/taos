@@ -126,3 +126,66 @@ def test_allowlist_rules_apply_to_evm_too() -> None:
     issues = _issues(_config(risk={"allowlist": {"uni": ["WETH/USDC", "CBBTC/USDC"]}}))
 
     assert "CBBTC" in issues["risk.allowlist.uni"]
+
+
+# --- budget laju RPC publik Base (review #132 H1 untuk EVM) ----------------------------------
+
+
+def test_evm_defaults_fit_the_base_rpc_budget_and_default_staleness() -> None:
+    venue = _config().venues["uni"]
+
+    assert (venue.quote_ttl_s, venue.book_multiples) == (5, (1, 2))
+    assert venue.quote_notional == 500
+    explicit = _config({"quote_ttl_s": 10, "book_multiples": [1]},
+                       risk={"allowlist": {"uni": ["WETH/USDC"]}, "max_price_age_s": 15,
+                             "stop_attach_timeout_s": 15})  # fmt: skip
+    assert (explicit.venues["uni"].quote_ttl_s, explicit.venues["uni"].book_multiples) == (10, (1,))
+    assert _issues(explicit) == {}
+
+
+def test_feed_budget_needs_a_long_enough_quote_ttl() -> None:
+    reason = _issues(_config({"quote_ttl_s": 3}))["venues.uni.quote_ttl_s"]
+
+    assert "Base public RPC" in reason
+    assert "rate budget" in reason
+    assert ">= 4" in reason
+
+
+def test_book_levels_must_fit_the_order_lane() -> None:
+    reason = _issues(_config({"book_multiples": [1, 2, 3]}))["venues.uni.book_multiples"]
+
+    assert "rate budget" in reason
+    assert "at most 2 level" in reason
+
+
+def test_symbols_per_venue_follow_the_feed_budget() -> None:
+    tokens = {"WETH": WETH, "USDC": USDC, "CBBTC": CBBTC}
+    two = {"allowlist": {"uni": ["WETH/USDC", "CBBTC/USDC"]}}
+
+    assert "one symbol" in _issues(_config({"tokens": tokens}, risk=two))["risk.allowlist.uni"]
+    slower = _config({"tokens": tokens, "quote_ttl_s": 10},
+                     risk={**two, "max_price_age_s": 15, "stop_attach_timeout_s": 15})  # fmt: skip
+    assert _issues(slower) == {}  # 10 s: 2 permintaan feed per simbol, 6 slot = 3 simbol
+
+
+def test_cached_quote_must_stay_fresh_for_risk_and_guardian() -> None:
+    issues = _issues(_config({"quote_ttl_s": 10, "book_multiples": [1]}))
+
+    assert "max_price_age_s" in issues["risk.max_price_age_s"]
+    assert "stop_attach_timeout_s" in issues["risk.stop_attach_timeout_s"]
+
+
+def test_weth_as_quote_token_is_refused() -> None:
+    usdc = {**USDC, "reference": "USDC/USDT"}
+    config = _config({"tokens": {"WETH": WETH, "USDC": usdc}}, base_currency="USDC",
+                     risk={"allowlist": {"uni": ["USDC/WETH"]}})  # fmt: skip
+
+    assert "WETH as the quote token" in _issues(config)["risk.allowlist.uni"]
+
+
+def test_non_weth_base_needs_a_weth_reference_for_gas() -> None:
+    weth = {k: v for k, v in WETH.items() if k != "reference"}
+    config = _config({"tokens": {"WETH": weth, "USDC": USDC, "CBBTC": CBBTC}},
+                     risk={"allowlist": {"uni": ["CBBTC/USDC"]}})  # fmt: skip
+
+    assert "reference" in _issues(config)["venues.uni.tokens.WETH"]

@@ -10,7 +10,7 @@ from taos.config.loader import load_config
 from taos.config.profile import ProfilePaths, init_profile
 from taos.domain.evm import BASE
 from taos.domain.onchain import Token
-from taos.domain.types import Candle, OrderIntent
+from taos.domain.types import Candle, OrderIntent, PriceQuote
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.uniswap_v3 import UniswapV3QuoteSource
 from taos.runtime import RuntimeConfigError, build_paper_runtime, public_source
@@ -56,6 +56,10 @@ class Reference:
     def __init__(self, clock: Clock) -> None:
         self.clock = clock
 
+    def quote(self, symbol: str) -> PriceQuote:
+        now = self.clock()
+        return PriceQuote("binance", symbol, D(2000), D(2001), D("2000.5"), now, now)
+
     def candles(
         self, symbol: str, timeframe: str, since: datetime | None = None, limit: int = 500
     ) -> list[Candle]:
@@ -77,7 +81,7 @@ def test_public_source_for_base_profile_is_uniswap_with_reference_candles() -> N
     assert isinstance(source, UniswapV3QuoteSource)
     assert isinstance(source.reference, BinancePublicSource)
     assert source.rpc.url == "https://mainnet.base.org"
-    assert source.settings == uniswap_settings(config.venues["uni"])
+    assert source.settings == uniswap_settings(config.venues["uni"], max_quote_age_s=10)
     assert source.settings.fee_tiers == (500, 3000)
     assert source.settings.quoter == BASE.quoter_v2
     assert source.settings.chain_id == 8453
@@ -118,17 +122,17 @@ def test_guardian_closes_evm_position_when_price_drops() -> None:
         assert not isinstance(runtime.venue, PaperDexVenue)  # fee gas dari quote, bukan lamport
         assert not runtime.venue.capabilities().native_stop
         intent = OrderIntent(venue="uni", symbol=SYMBOL, side="buy", type="market",
-                             qty=D("0.02"), attached_stop_loss=D(1900),
+                             qty=D("0.01"), attached_stop_loss=D(1900),
                              created_at=clock())  # fmt: skip
         result = runtime.oms.submit(intent)
         assert result.accepted, result.reason
         position = runtime.oms.journal.position("uni", SYMBOL)
         assert position is not None
         assert position.stop_mode == "guardian"
-        assert runtime.venue.balances()["WETH"].free == D("0.02")
+        assert runtime.venue.balances()["WETH"].free == D("0.01")
 
         fake.tiers = {500: D(1890)}
-        clock.now += timedelta(seconds=6)  # cache quote kedaluwarsa
+        clock.now += timedelta(seconds=11)  # cache quote kedaluwarsa (TTL default sumber 10 s)
         runtime.guardian_feed.poll_once()
         runtime.guardian.tick()
 
@@ -138,6 +142,6 @@ def test_guardian_closes_evm_position_when_price_drops() -> None:
         last = next(c for c in fake.requests[-1] if c["method"] == "eth_call")
         data = str(last["params"][0]["data"])  # type: ignore[index]
         assert data.startswith("0xc6a5026a")  # jual = quoteExactInputSingle
-        assert data[10 + 128 : 10 + 192] == format(2 * 10**16, "064x")  # 0.02 WETH dalam wei
+        assert data[10 + 128 : 10 + 192] == format(10**16, "064x")  # 0.01 WETH dalam wei
     finally:
         runtime.close()

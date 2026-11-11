@@ -72,7 +72,7 @@ def _source(
 
 def test_quote_bid_ask_from_sell_and_buy_quotes_of_reference_size() -> None:
     fake = FakeJupiter(price=D("83.30"), impact_per_quote=D(0))
-    source, _ = _source(fake)
+    source, _ = _source(fake, quote_notional=D(100))
 
     quote = source.quote("SOL/USDC")
 
@@ -91,7 +91,8 @@ def test_quote_bid_ask_from_sell_and_buy_quotes_of_reference_size() -> None:
 
 def test_impact_widens_the_spread_and_book_is_monotonic() -> None:
     fake = FakeJupiter(impact_per_quote=D("0.00001"))
-    source, _ = _source(fake, book_multiples=(1, 10))
+    source, _ = _source(fake, quote_notional=D(100), book_multiples=(1, 10))
+    source.quote("SOL/USDC")  # level pertama dari jalur feed; level 10x lewat jalur order
 
     book = source.order_book("SOL/USDC")
 
@@ -106,7 +107,7 @@ def test_impact_widens_the_spread_and_book_is_monotonic() -> None:
 def test_quotes_are_cached_within_ttl_to_respect_rate_limit() -> None:
     fake = FakeJupiter()
     clock = Clock()
-    source, _ = _source(fake, clock, quote_ttl=timedelta(seconds=5))
+    source, _ = _source(fake, clock, quote_ttl=timedelta(seconds=5), book_multiples=(1, 10))
 
     source.quote("SOL/USDC")
     source.order_book("SOL/USDC")  # level 1 dipakai ulang: hanya level 10x yang diambil
@@ -212,17 +213,3 @@ def test_swap_quote_exact_out_and_impact_fraction() -> None:
     assert quote.in_amount == D(204)  # 200 x (1 + 0.02)
     assert quote.price_impact_pct == D("2.00")  # pecahan Jupiter x 100
     assert fake.requests[-1].url.params["swapMode"] == "ExactOut"
-
-
-def test_rate_limiter_spaces_requests_within_window() -> None:
-    fake = FakeJupiter()
-    sleeps: list[float] = []
-    ticks = iter(float(i) / 10 for i in range(100))
-    source = JupiterQuoteSource(TOKENS, Reference(), client=fake.client(), sleep=sleeps.append,
-                                monotonic=lambda: next(ticks), settings=JupiterSettings(
-                                    book_multiples=(1, 2, 3)))  # fmt: skip
-
-    source.order_book("SOL/USDC")  # 6 permintaan > 5 per jendela 10 detik
-
-    assert len(sleeps) == 1
-    assert 9 < sleeps[0] <= 10

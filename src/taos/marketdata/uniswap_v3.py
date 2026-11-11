@@ -24,7 +24,12 @@ Base (OP Stack) tidak termasuk (butuh transaksi bertanda tangan untuk dihitung) 
 ETH native diperlakukan sebagai WETH (0x4200...0006 di Base) untuk quote: pool Uniswap v3 hanya
 memegang ERC-20, dan router membungkus/membuka ETH 1:1, jadi harga ETH = harga WETH.
 
-Semua angka on-chain bilangan bulat -> `Decimal` eksak (tanpa float). Candle dari acuan Binance.
+Budget laju (review #132 H1, `evm_rpc.BASE_RPC_BUDGET`): satu quote = satu permintaan HTTP (batch).
+`quote()` feed memakai jalur feed (boleh menunggu), `swap_quote()` fill + level book tambahan
+memakai jalur order (tidak pernah menunggu / retry) — mekanisme bersama di `dex_quotes`.
+
+Semua angka on-chain bilangan bulat -> `Decimal` eksak (tanpa float). Candle dari acuan Binance;
+harga ETH untuk fee gas pair non-WETH juga dari acuan (`reference` token WETH, mis. ETH/USDT).
 """
 
 import time
@@ -48,14 +53,23 @@ from taos.domain.evm import (
 )
 from taos.domain.onchain import Token, from_units
 from taos.llm.retry import RetryPolicy
+from taos.marketdata.dex_budget import RateLane
 from taos.marketdata.dex_quotes import (
-    CandleSource,
     LadderSettings,
     QuoteLadderSource,
+    ReferenceSource,
+    SourceTiming,
     SwapQuote,
     utcnow,
 )
-from taos.marketdata.evm_rpc import EvmRpcClient, Reverted, RpcCall, RpcResult, hex_quantity
+from taos.marketdata.evm_rpc import (
+    BASE_RPC_BUDGET,
+    EvmRpcClient,
+    Reverted,
+    RpcCall,
+    RpcResult,
+    hex_quantity,
+)
 from taos.marketdata.source import MarketDataError
 
 VENUE = "uniswap_v3"
@@ -118,11 +132,13 @@ class _Request:
 
 class UniswapV3QuoteSource(QuoteLadderSource):
     venue = VENUE
+    label = "Uniswap v3"
+    native_name = "WETH"
 
     def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         tokens: Mapping[str, Token],
-        reference: CandleSource,
+        reference: ReferenceSource,
         *,
         settings: UniswapV3Settings | None = None,
         rpc_url: str = BASE.rpc_url,
@@ -134,12 +150,19 @@ class UniswapV3QuoteSource(QuoteLadderSource):
     ) -> None:
         self.settings: UniswapV3Settings
         chosen = settings or UniswapV3Settings()
-        super().__init__(tokens, reference, chosen, clock, chosen.weth)
-        self.rpc = EvmRpcClient(rpc_url, client=client, clock=clock, sleep=sleep,
-                                monotonic=monotonic, retry=retry)  # fmt: skip
+        super().__init__(tokens, reference, chosen, budget=BASE_RPC_BUDGET, native_id=chosen.weth,
+                         timing=SourceTiming(clock, sleep, monotonic))  # fmt: skip
+        self.rpc = EvmRpcClient(rpc_url, client=client, clock=clock, sleep=sleep, retry=retry)
 
-    def swap_quote(
-        self, input_symbol: str, output_symbol: str, amount: Decimal, *, exact_out: bool = False
+    def _swap_quote(  # noqa: PLR0913 - satu permintaan quote: arah, jumlah, jalur
+        self,
+        input_symbol: str,
+        output_symbol: str,
+        amount: Decimal,
+        *,
+        exact_out: bool = False,
+        lane: RateLane,
+        blocking: bool,
     ) -> SwapQuote:
         """Quote segar (tanpa cache), tier terbaik. `amount` = input (ExactIn) atau output."""
         source, target = self.tokens[input_symbol], self.tokens[output_symbol]
@@ -148,8 +171,7 @@ class UniswapV3QuoteSource(QuoteLadderSource):
             raise MarketDataError("swap amount is below one on-chain unit", transient=False)
         request = _Request(source, target, units, max(1, units // IMPACT_PROBE_DIVISOR),
                            exact_out)  # fmt: skip
-        with self._lock:
-            results, received = self.rpc.batch(self._calls(request))
+        results, received = self.rpc.batch(self._calls(request), lane=lane, blocking=blocking)
         try:
             return self._best(request, results, received)
         except ValueError as exc:

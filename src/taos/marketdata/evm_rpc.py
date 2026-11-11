@@ -9,9 +9,12 @@ Bentuk respons (diamati di https://mainnet.base.org, 2026-11-11): batch dijawab 
 `eth_call` yang revert -> item `{"error": {"code": 3, "message": "execution reverted"}}`
 (tanpa `data`). Revert = jawaban sah ("pool/tier ini tidak bisa"), bukan error transport.
 
-Batas laju RPC publik Base tidak dipublikasikan sebagai angka pasti ("rate limited, not for
-production"), jadi pembatas sisi klien konservatif: 10 permintaan HTTP per 10 detik. 429/5xx dan
-error JSON-RPC selain revert dicoba ulang dengan backoff; setelah itu gagal (fail-closed).
+Budget laju (`BASE_RPC_BUDGET`): RPC publik Base tidak memublikasikan angka pasti ("rate limited,
+not for production"; tanpa header `x-ratelimit-*` saat diamati), jadi budget sisi klien sengaja
+konservatif: 10 permintaan HTTP per 10 s, dibagi jalur feed 6 (boleh menunggu, di-retry) dan
+jalur order 4 (di bawah `oms.lock`: tidak pernah menunggu, tidak di-retry; slot habis, 429, atau
+error batas laju JSON-RPC = `RateBudgetError`). Penyedia lain bisa menghitung tiap item batch
+sebagai satu permintaan; budget ini menghitung permintaan HTTP.
 """
 
 import json
@@ -26,14 +29,15 @@ from typing import cast
 import httpx
 
 from taos.llm.retry import RetryPolicy
-from taos.marketdata.dex_quotes import utcnow
+from taos.marketdata.dex_budget import DexBudget, LaneExhaustedError, RateLane
+from taos.marketdata.dex_quotes import RateBudgetError, utcnow
 from taos.marketdata.source import MarketDataError
-from taos.marketdata.throttle import RateLimiter, with_retry
+from taos.marketdata.throttle import with_retry
 
 READ_ONLY_METHODS = frozenset({"eth_call", "eth_gasPrice", "eth_chainId"})
-RATE_LIMIT_CALLS = 10
-RATE_LIMIT_WINDOW_S = 10.0
+BASE_RPC_BUDGET = DexBudget("Base public RPC", window_s=10.0, feed_calls=6, order_calls=4)
 _REVERT_CODE = 3
+_RATE_LIMIT_CODES = frozenset({-32005, -32016})  # "limit exceeded" / "over rate limit"
 
 Json = dict[str, object]
 
@@ -62,14 +66,13 @@ def hex_quantity(value: RpcResult, what: str) -> int:
 
 
 class EvmRpcClient:
-    def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
+    def __init__(
         self,
         url: str,
         *,
         client: httpx.Client | None = None,
         clock: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None] = time.sleep,
-        monotonic: Callable[[], float] = time.monotonic,
         retry: RetryPolicy | None = None,
     ) -> None:
         self.url = url
@@ -77,10 +80,14 @@ class EvmRpcClient:
         self._clock = clock
         self._sleep = sleep
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=1, max_delay=10)
-        self._limiter = RateLimiter(RATE_LIMIT_CALLS, RATE_LIMIT_WINDOW_S, monotonic, sleep)
 
-    def batch(self, calls: Sequence[RpcCall]) -> tuple[list[RpcResult], datetime]:
-        """Kirim semua panggilan dalam satu batch; hasil sesuai urutan `calls`."""
+    def batch(
+        self, calls: Sequence[RpcCall], *, lane: RateLane | None = None, blocking: bool = True
+    ) -> tuple[list[RpcResult], datetime]:
+        """Semua panggilan dalam satu batch; hasil sesuai urutan `calls`.
+
+        `blocking=False` (jalur order): satu percobaan, tidak pernah tidur.
+        """
         refused = [c.method for c in calls if c.method not in READ_ONLY_METHODS]
         if refused or not calls:
             raise MarketDataError(f"refused RPC methods {refused or 'none'}", transient=False)
@@ -88,16 +95,25 @@ class EvmRpcClient:
             {"jsonrpc": "2.0", "id": i, "method": c.method, "params": list(c.params)}
             for i, c in enumerate(calls)
         ]
-        return with_retry(lambda: self._send(payload), self._retry, self._sleep)
+        return with_retry(lambda: self._send(payload, lane, blocking), self._retry, self._sleep,
+                          attempts=None if blocking else 1)  # fmt: skip
 
-    def _send(self, payload: list[Json]) -> tuple[list[RpcResult], datetime]:
-        self._limiter.acquire()
+    def _send(
+        self, payload: list[Json], lane: RateLane | None, blocking: bool
+    ) -> tuple[list[RpcResult], datetime]:
+        if lane is not None:
+            try:
+                lane.acquire(blocking=blocking)
+            except LaneExhaustedError as exc:
+                raise RateBudgetError(str(exc)) from None
         try:
             response = self._client.post(self.url, json=payload)
         except httpx.TransportError as exc:
             raise MarketDataError(f"network error: {type(exc).__name__}", transient=True) from None
         received = self._clock()
         status = response.status_code
+        if status == HTTPStatus.TOO_MANY_REQUESTS and not blocking:
+            raise RateBudgetError("EVM RPC returned 429 (rate limited)")
         if status != HTTPStatus.OK:
             transient = status == HTTPStatus.TOO_MANY_REQUESTS or status >= 500
             raise MarketDataError(f"EVM RPC returned {status}: {response.text[:200]}"[:300],
@@ -125,12 +141,13 @@ def _item(item: Json) -> RpcResult:
     error = item.get("error")
     if error is not None:
         detail = cast("Json", error)
-        message = str(detail.get("message", ""))
-        if detail.get("code") == _REVERT_CODE or "revert" in message.lower():
+        code, message = detail.get("code"), str(detail.get("message", ""))
+        if code == _REVERT_CODE or "revert" in message.lower():
             return Reverted(message)
-        # Batas laju di dalam batch (-32005/-32016), node sibuk, dsb.: coba lagi lalu tolak.
-        raise MarketDataError(f"EVM RPC error {detail.get('code')}: {message}"[:300],
-                              transient=True)  # fmt: skip
+        if code in _RATE_LIMIT_CODES or "rate limit" in message.lower():
+            raise RateBudgetError(f"EVM RPC rate limited ({code}): {message}"[:300])
+        # Node sibuk, header not found, dsb.: transient (feed mencoba lagi, order menolak).
+        raise MarketDataError(f"EVM RPC error {code}: {message}"[:300], transient=True)
     result = item["result"]
     if not isinstance(result, str) or not result.startswith("0x"):
         raise ValueError(f"result is not hex: {result!r}")
