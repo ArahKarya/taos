@@ -137,3 +137,12 @@ def test_get_funding_tool_on_perps_and_spot(tmp_path: object) -> None:
     assert perp["funding_rate_per_hour"] == "0.0000125"  # type: ignore[index]
     with pytest.raises(ValueError, match="perpetual"):
         tool(object())(symbol="BTC/USDC:USDC")  # type: ignore[operator]
+
+
+def test_candles_since_returns_the_first_rows_for_paging() -> None:
+    """#115: backtest meminta halaman sejak `since`; sumber harus memberi candle PERTAMA."""
+    since = datetime.fromtimestamp(1794355200, tz=UTC)
+
+    [first] = _source().candles("BTC/USDC:USDC", "1h", since=since, limit=1)
+
+    assert first.open_time == since

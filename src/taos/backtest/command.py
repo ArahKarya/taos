@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import Protocol, cast
 
 import duckdb
 from pydantic import ValidationError
@@ -23,10 +23,10 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.domain.types import Candle, MarketRules
-from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
 from taos.marketdata.source import MarketDataError, timeframe_delta
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.runtime import RuntimeConfigError, public_source
 from taos.skills.loader import Strategy, load_strategies
 from taos.skills.runner import FETCH_FACTOR
 from taos.skills.schema import StrategySpec
@@ -72,11 +72,10 @@ def backtest_profile(
         return 1
     configure_logging(paths.logs)
     try:
-        market_source = source or BinancePublicSource(
-            base_url=config.marketdata.base_url or "https://data-api.binance.vision"
-        )
+        # Sumber yang sama dengan `taos run`: profil perps memakai riwayat Hyperliquid (#115).
+        market_source = source or cast("BacktestSource", public_source(config))
         result = _execute(paths, config, strategy, request, source=market_source, now=now())
-    except BacktestError as exc:
+    except (BacktestError, RuntimeConfigError) as exc:
         write(f"Error: {exc}")
         return 1
     finally:

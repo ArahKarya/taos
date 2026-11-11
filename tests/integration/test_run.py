@@ -116,7 +116,8 @@ def test_run_without_active_strategies_keeps_runtime_up() -> None:
     output, code = _run_in_thread(paths, until="No active", market_source=CrossSource())
 
     assert code == 0
-    assert any("No active strategies (1 loaded)" in line for line in output)
+    # Dua contoh bawaan `taos init` (spot ema-trend-4h, perps ema-trend-perps-4h), keduanya draft.
+    assert any("No active strategies (2 loaded)" in line for line in output)
     assert _position(paths) is None
 
 

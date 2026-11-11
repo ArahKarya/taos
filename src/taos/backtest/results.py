@@ -101,6 +101,7 @@ class BacktestResult:
 def _trade(trade: Trade) -> dict[str, object]:
     return {
         "symbol": trade.symbol,
+        "side": trade.side,
         "entry_at": trade.entry_at.isoformat(),
         "entry_price": _s(trade.entry_price),
         "qty": _s(trade.qty),

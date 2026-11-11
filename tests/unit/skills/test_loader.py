@@ -1,3 +1,4 @@
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -91,3 +92,14 @@ def test_missing_dir_and_prompt_index(tmp_path: Path) -> None:
 
     assert index == "demo (script, 1h, BTC/USDT)"
     assert prompt_index(()) == "none"
+
+
+def test_perps_example_parses_with_both_sides_and_leverage() -> None:
+    path = EXAMPLE.parents[1] / "ema-trend-perps-4h/SKILL.md"
+
+    strategy = parse_strategy(path.read_text(encoding="utf-8"), path)
+
+    assert strategy.spec.sides == "both"
+    assert strategy.spec.leverage == Decimal(2)
+    assert list(strategy.spec.symbols) == ["BTC/USDC:USDC"]
+    assert strategy.spec.status == "draft"

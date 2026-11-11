@@ -66,3 +66,29 @@ def test_bullish_breakout_covers_the_short_at_the_next_open(tmp_path: Path) -> N
     [trade] = result.trades
     assert (trade.side, trade.exit_reason, trade.exit_price) == ("short", "signal", D(100))
     assert trade.pnl < 0
+
+
+def test_trade_side_is_reported(tmp_path: Path) -> None:
+    from taos.backtest.report import render  # noqa: PLC0415
+
+    candles = [
+        *sc.flat(sc.WARMUP),
+        sc.bar(20, "100", "100.5", "97.5", "98"),
+        sc.bar(21, "97", "99", "96", "98"),
+        sc.bar(22, "98", "108", "97", "105"),
+        sc.bar(23, "105", "106", "104", "105"),
+    ]
+
+    result = _run(tmp_path, candles)
+
+    assert result.to_dict()["trades"][0]["side"] == "short"  # type: ignore[index]
+    assert any(" short " in line for line in render(result, "USDC"))
+
+
+def test_missing_atr_history_is_flagged(tmp_path: Path) -> None:
+    """#115: Hyperliquid hanya menyimpan ~5000 candle 1h; tanpa ATR, R12/R19 menolak semua."""
+    late = [c for c in sc.flat(sc.WARMUP + 10) if c.open_time >= sc.START + sc.HOUR * 3]
+
+    result = _run(tmp_path, late)
+
+    assert any("ATR history" in note for note in result.notes)
