@@ -54,6 +54,10 @@ FINANCE_MODULES = (
     "src/taos/signer/ledger.py",
     "src/taos/signer/protocol.py",
     "src/taos/signer/service.py",
+    "src/taos/venues/solana_codec.py",
+    "src/taos/venues/solana_rpc.py",
+    "src/taos/venues/solana_fills.py",
+    "src/taos/venues/solana_confirm.py",
 )
 
 
