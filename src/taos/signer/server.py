@@ -17,6 +17,7 @@ from pathlib import Path
 
 from taos.signer import peercred
 from taos.signer.protocol import MAX_REQUEST_BYTES, encode
+from taos.unixsock import drain_and_close, listen_unix
 
 _log = logging.getLogger("taos.signer")
 MAX_CONNECTIONS = 4
@@ -85,20 +86,17 @@ class SignerServer:
 
     def start(self) -> None:
         prepare_socket_path(self._path)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        # umask ketat selama bind agar socket tidak pernah ada dengan izin longgar (L2);
+        # signer belum menjalankan thread lain saat start, jadi perubahan proses ini aman.
+        previous = os.umask(0o077)
         try:
-            # umask ketat selama bind agar socket tidak pernah ada dengan izin longgar (L2);
-            # signer belum menjalankan thread lain saat start, jadi perubahan proses ini aman.
-            previous = os.umask(0o077)
-            try:
-                sock.bind(str(self._path))
-            finally:
-                os.umask(previous)
-            os.chmod(self._path, self._mode)
-            sock.listen(MAX_CONNECTIONS)
-        except OSError:
-            sock.close()
-            raise
+            sock = listen_unix(self._path, mode=self._mode, backlog=MAX_CONNECTIONS)
+        except FileExistsError:
+            # Signer lain mempublikasikan socket-nya di antara pemeriksaan dan link.
+            msg = f"another signer is already listening on {self._path}"
+            raise SignerStartupError(msg) from None
+        finally:
+            os.umask(previous)
         sock.settimeout(0.5)
         self._sock = sock
         self._thread = threading.Thread(target=self._accept_loop, name="taos-signer", daemon=True)
@@ -142,6 +140,8 @@ class SignerServer:
             line = _read_line(conn, time.monotonic() + self._timeout_s)
             if line:
                 _send(conn, self._handler(line))
+            if line and not line.endswith(b"\n"):  # tidak terbaca utuh (mis. kebesaran)
+                drain_and_close(conn)
         except (OSError, _DeadlineError):
             _log.warning("signer client went away or exceeded the request deadline")
         finally:

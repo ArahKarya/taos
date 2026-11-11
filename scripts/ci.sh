@@ -6,7 +6,10 @@
 #   scripts/ci.sh                 # uji HEAD
 #   scripts/ci.sh <ref> [--pr N]  # uji ref; --pr menulis hasilnya sebagai komentar PR
 #
-# Exit 0 hanya bila SEMUA job lulus.
+# Exit 0 hanya bila SEMUA langkah lulus. Log lengkap run terakhir selalu disimpan di
+# $TAOS_CI_LOG (default: <tmp>/taos-ci-last.log) dan path-nya dicetak di akhir, agar exit code
+# yang tidak terjelaskan bisa ditelusuri: tiap langkah ditandai `== step: <nama>` dan
+# `== exit <kode>: <nama>` di log.
 set -uo pipefail
 
 REF="HEAD"
@@ -20,45 +23,66 @@ done
 
 ROOT="$(git rev-parse --show-toplevel)"
 SHA="$(git -C "$ROOT" rev-parse "$REF")"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/taos-ci.XXXXXX")"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"  # TMPDIR macOS berakhiran "/"
+WORK="$(mktemp -d "$TMP_BASE/taos-ci.XXXXXX")"
 LOG="$WORK/ci.log"
-trap 'git -C "$ROOT" worktree remove --force "$WORK/src" >/dev/null 2>&1; rm -rf "$WORK"' EXIT
+KEEP_LOG="${TAOS_CI_LOG:-$TMP_BASE/taos-ci-last.log}"
 
-git -C "$ROOT" worktree add --detach "$WORK/src" "$SHA" >/dev/null 2>&1 || {
-  echo "cannot create worktree for $SHA" >&2; exit 2; }
+cleanup() {
+  cp "$LOG" "$KEEP_LOG" || echo "warning: could not keep the CI log at $KEEP_LOG" >&2
+  git -C "$ROOT" worktree remove --force "$WORK/src" >/dev/null 2>&1
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+: >"$LOG"
+git -C "$ROOT" worktree add --detach "$WORK/src" "$SHA" >>"$LOG" 2>&1 || {
+  echo "cannot create worktree for $SHA (log: $KEEP_LOG)" >&2; exit 2; }
 cd "$WORK/src" || exit 2
 
 declare -a RESULTS=()
-FAILED=0
+declare -a FAILED_STEPS=()
+
+record() {  # record <nama> <exit> <detik>
+  local name="$1" code="$2" secs="$3"
+  echo "== exit $code: $name" >>"$LOG"
+  if [[ "$code" -eq 0 ]]; then
+    RESULTS+=("✅ $name ($secs s)")
+  else
+    RESULTS+=("❌ $name ($secs s, exit $code)")
+    FAILED_STEPS+=("$name (exit $code)")
+  fi
+}
 
 job() {  # job <nama> <perintah...>
   local name="$1"; shift
-  local start=$SECONDS
-  if "$@" >>"$LOG" 2>&1; then
-    RESULTS+=("✅ $name ($((SECONDS - start)) s)")
-  else
-    RESULTS+=("❌ $name ($((SECONDS - start)) s)")
-    FAILED=1
-  fi
+  local start=$SECONDS code=0
+  echo "== step: $name" >>"$LOG"
+  "$@" >>"$LOG" 2>&1 || code=$?
+  record "$name" "$code" "$((SECONDS - start))"
+  return "$code"
 }
 
 for py in 3.12 3.14; do
   export UV_PROJECT_ENVIRONMENT="$WORK/venv-$py"
-  echo "== python $py" >>"$LOG"
-  if ! uv sync --locked --all-extras --python "$py" >>"$LOG" 2>&1; then
-    RESULTS+=("❌ uv sync (Python $py)"); FAILED=1; continue
-  fi
+  job "uv sync (Python $py)" uv sync --locked --all-extras --python "$py" || continue
   if [[ "$py" == "3.12" ]]; then
     job "Lint (ruff)" bash -c "uv run --no-sync ruff check . && uv run --no-sync ruff format --check ."
     job "Type (pyright strict)" uv run --no-sync pyright
     job "Architecture (clean-room, lisensi, no-float)" uv run --no-sync pytest tests/architecture -q
   fi
-  # Pengaman yang sama dengan CI: test tidak boleh menyentuh ~/.taos.
-  job "Test (Python $py)" env TAOS_HOME="$WORK/taos-home-guard-$py" \
-    bash -c "uv run --no-sync pytest -q -p no:cacheprovider --cov --cov-report=term && uv run --no-sync taos --version"
+  # Pengaman yang sama dengan CI: test tidak boleh menyentuh ~/.taos. Coverage di bawah
+  # fail_under membuat langkah ini gagal walau semua test lulus: lihat baris "FAIL Required".
+  # Baris "nanobind: leaked ..." saat interpreter keluar (duckdb 2.0) tidak mengubah exit code.
+  job "Test + coverage (Python $py)" env TAOS_HOME="$WORK/taos-home-guard-$py" \
+    uv run --no-sync pytest -q -p no:cacheprovider --cov --cov-report=term
+  job "CLI smoke: taos --version (Python $py)" uv run --no-sync taos --version
 done
 
-SUMMARY="$(grep -E '^[0-9]+ passed|^TOTAL' "$LOG" | sed 's/^/    /')"
+# Baris ringkasan pytest SELALU disertakan, juga yang gagal ("2 failed, 3034 passed"): dulu hanya
+# baris "N passed" yang diambil, sehingga run gagal tampak hijau di ringkasan.
+SUMMARY="$(grep -E '^== exit [1-9]|^[0-9]+ (passed|failed)|^=+ .*[0-9]+ (passed|failed)|^TOTAL|FAIL Required|^(FAILED|ERROR) ' "$LOG" | sed 's/^/    /')"
 REPORT="## CI lokal (\`scripts/ci.sh\`)
 
 Commit \`${SHA:0:7}\` · $(uname -sm) · $(date -u '+%Y-%m-%d %H:%M UTC')
@@ -70,9 +94,13 @@ $SUMMARY
 \`\`\`"
 
 echo "$REPORT"
-if [[ $FAILED -ne 0 ]]; then
+FAILED=0
+if [[ ${#FAILED_STEPS[@]} -gt 0 ]]; then
+  FAILED=1
+  echo; echo "--- failed step(s) ---"; printf '  %s\n' "${FAILED_STEPS[@]}"
   echo; echo "--- log (tail) ---"; tail -60 "$LOG"
 fi
+echo; echo "full log: $KEEP_LOG"
 if [[ -n "$PR" ]]; then
   gh pr comment "$PR" --body "$REPORT" >/dev/null && echo "posted to PR #$PR"
 fi
