@@ -12,13 +12,14 @@ from decimal import Decimal
 
 import pytest
 
+from taos.config.automation_schema import MonitorConfig
 from taos.config.profile import ProfilePaths, init_profile
-from taos.config.schema import MonitorConfig, TaosConfig
+from taos.config.schema import TaosConfig
 from taos.domain.types import PriceQuote
 from taos.gateway.notifier import Notifier
 from taos.journal import db
 from taos.oms.pnl import PnlRecorder
-from taos.scheduler.jobs import MonitorJob
+from taos.scheduler.monitor import MonitorJob
 from tests.integration.oms.stack import SYMBOL, Stack, make_stack
 
 D = Decimal

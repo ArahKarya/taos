@@ -463,3 +463,40 @@ def test_dashboard_does_not_load_env_secrets(demo: Path) -> None:
 
     assert response.status_code == 200
     assert obs_logging.registered_secret_count() == 1  # hanya token dashboard, bukan kunci API
+
+
+def test_trickling_client_hits_the_total_deadline(demo: Path) -> None:
+    """Review M1: timeout per-recv saja bisa diakali satu baris header tiap beberapa detik."""
+    with serving(("demo",), request_timeout_s=1.0, request_deadline_s=1.5) as url:
+        sock = socket.create_connection(("127.0.0.1", _port(url)), timeout=5)
+        started = time.monotonic()
+        try:
+            sock.sendall(b"GET / HTTP/1.1\r\n")
+            while time.monotonic() - started < 6:
+                time.sleep(0.4)
+                sock.sendall(b"X-Slow: 1\r\n")
+        except OSError:
+            pass
+        elapsed = time.monotonic() - started
+        sock.close()
+
+    assert elapsed < 4
+
+
+def test_per_ip_cap_leaves_room_for_other_clients(demo: Path) -> None:
+    with serving(("demo",), request_timeout_s=2.0, max_connections=16, max_per_ip=2) as url:
+        hogs = [socket.create_connection(("127.0.0.1", _port(url))) for _ in range(2)]
+        for hog in hogs:
+            hog.sendall(b"GET / HT")
+        time.sleep(0.2)
+        extra = socket.create_connection(("127.0.0.1", _port(url)))
+        extra.sendall(b"GET / HTTP/1.0\r\n\r\n")
+        dropped = _closed_within(extra, 0.5)
+        extra.close()
+        for hog in hogs:
+            hog.close()
+        time.sleep(0.2)
+        recovered = httpx.get(url + "/", headers=_auth(), timeout=5)
+
+    assert dropped
+    assert recovered.status_code == 200

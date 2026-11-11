@@ -360,6 +360,134 @@ scheduler:
 taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 0"
 ```
 
+#### Pemicu monitor selain harga (FR-SCH-03)
+
+Semua pemicu deterministik (tanpa LLM), angka `Decimal`, opsional; minimal satu aktif per
+monitor. `move_pct: null` mematikan pemicu harga.
+
+```yaml
+scheduler:
+  monitors:
+    - name: hl-risk
+      every: 5m
+      symbols: [BTC/USDC]
+      move_pct: null              # matikan pemicu harga
+      funding_abs_gte: 0.01       # perps saja: |funding per jam| ≥ 0.01 %/jam
+      balance_drop_pct: 10        # saldo bebas mata uang dasar turun ≥ 10% sejak bangun terakhir
+      position_pnl_pct_lte: -3    # PnL belum terealisasi posisi ≤ -3% dari harga masuk
+      position_pnl_pct_gte: 8     # ... atau ≥ +8%
+      spread_pct_gte: 0.5         # spread bid/ask ≥ 0.5% dari mid
+      cooldown: 30m               # jeda minimum antar bangun (opsional)
+```
+
+| Pemicu | Jenis | Menyala bila | Dedupe |
+|---|---|---|---|
+| `move_pct` | relatif baseline | harga mid bergerak ≥ X% dari harga saat bangun terakhir | baseline maju setelah bangun |
+| `balance_drop_pct` | relatif baseline | saldo bebas `base_currency` turun ≥ X% dari saldo saat bangun terakhir | baseline maju setelah bangun |
+| `funding_abs_gte` | level | \|rate funding per jam\| (dalam %) ≥ X | menyala sekali; dipersenjatai lagi setelah kembali di bawah X |
+| `position_pnl_pct_lte` / `_gte` | level | PnL posisi terbuka (rata-rata harga masuk vs mid) ≤ / ≥ X% | sama |
+| `spread_pct_gte` | level | (ask − bid) / mid ≥ X% | sama |
+
+- `funding_abs_gte` di profil yang venue-nya spot = **error config** (`taos doctor` menolak).
+- Agent sibuk atau masih `cooldown`: pemicu tidak hangus; dicoba lagi pada run berikutnya.
+- Prompt menyebut pemicu yang menyala beserta angkanya, posisi terbuka, dan sumbernya (jadwal
+  atau webhook); tidak pernah berisi rahasia.
+- **Event on-chain tidak didukung** (FR-SCH-03 menyebutnya): belum ada sumber data murah yang
+  bisa dibaca tanpa LLM. Gunakan webhook (di bawah) dari layanan pemantau on-chain pihak ketiga.
+
+### Webhook masuk (FR-GW-06, B54)
+
+Mati secara default. Webhook **hanya** bisa: (1) membangunkan agent untuk satu giliran
+hanya-baca, (2) mengevaluasi segera monitor yang dikonfigurasi, (3) membuat run baru pipeline
+terjadwal. Payload adalah data untuk agent, bukan perintah.
+
+**Yang tidak bisa dilakukan webhook** (dijamin kode dan test, bukan hanya prompt):
+- membuat, mengubah, atau membatalkan order; giliran yang dibangunkan webhook memakai agent
+  terpisah dengan toolset `market`/`account`/`journal` saja (tanpa `trade`, `memory`, `skill`,
+  `delegate`), walau chat operator punya `trade`;
+- mengubah config, batas risiko, allowlist, kunci, atau kill switch (`/kill`, `/resume`, dsb.
+  tetap hanya lewat Telegram/CLI);
+- menulis memori atau skill agent, atau melanjutkan sesi chat operator;
+- memicu monitor/pipeline yang tidak ada di config;
+- memajukan state monitor: evaluasi monitor lewat webhook hanya **melapor** (giliran terbatas);
+  baseline, pemicu yang sudah menyala, dan cooldown tetap milik run terjadwal, yang membangunkan
+  agent penuh. Pemegang rahasia tidak bisa "menghabiskan" sebuah crossing lebih dulu;
+- melewati budget LLM harian, sub-budget harian webhook (`max_wakes_per_day`,
+  `max_pipeline_runs_per_day`), atau antrian agent: giliran webhook punya jalur sendiri satu
+  slot, berprioritas rendah, dan ditolak (HTTP 503) bila operator punya pesan yang menunggu;
+  budget diperiksa lagi saat giliran benar-benar mulai;
+- membuat lebih dari satu run aktif per pipeline (HTTP 409 sampai run sebelumnya selesai).
+
+Order tetap hanya lahir dari usulan agent di giliran biasa, lewat RiskEngine → OMS.
+
+```yaml
+webhook:
+  enabled: true
+  bind: 127.0.0.1                 # default; selain loopback hanya IP Tailscale (100.64.0.0/10)
+  port: 8788
+  allowed_hosts: []               # nama MagicDNS Tailscale bila diakses lewat nama
+  max_body_bytes: 2048
+  replay_window_s: 300            # selisih timestamp maksimum
+  per_source_per_minute: 10       # SEMUA permintaan per alamat, termasuk yang ditolak
+  global_per_minute: 6            # hanya permintaan yang lolos HMAC, dari semua sumber
+  max_wakes_per_day: 10           # giliran agent (wake + monitor yang menyala) per hari UTC
+  max_pipeline_runs_per_day: 4
+```
+
+Rahasia di `.env` profil (izin 600), minimal 32 karakter dan minimal 10 karakter berbeda
+(`taos doctor` dan `taos run` menolak rahasia lemah); tanpa rahasia yang sah webhook tetap mati
+dan `taos run` memberi tahu:
+
+```bash
+openssl rand -hex 32            # salin hasilnya; ketik langsung di Pi
+sudo -u taos nano /var/lib/taos/profiles/<profil>/.env
+#   WEBHOOK_SECRET=<64 karakter hex>
+sudo -u taos chmod 600 /var/lib/taos/profiles/<profil>/.env
+```
+
+Protokol: `POST /webhook`, `Content-Type: application/json`, header
+`X-Taos-Timestamp: <detik epoch>` dan
+`X-Taos-Signature: sha256=<hex HMAC-SHA256(WEBHOOK_SECRET, "<timestamp>." + body mentah)>`.
+Body JSON ketat: `{"action": "wake", "note": "..."}` (note opsional, ≤ 280 karakter),
+`{"action": "monitor", "target": "<nama monitor>"}`, atau
+`{"action": "pipeline", "target": "<nama pipeline terjadwal>"}`. Field lain ditolak.
+
+```bash
+SECRET='...isi WEBHOOK_SECRET...'
+BODY='{"action":"wake","note":"TradingView: BTC menembus 100k"}'
+TS=$(date +%s)
+SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+curl -sS -X POST http://127.0.0.1:8788/webhook \
+  -H 'Content-Type: application/json' \
+  -H "X-Taos-Timestamp: $TS" \
+  -H "X-Taos-Signature: sha256=$SIG" \
+  --data-binary "$BODY"
+# 202 {"status": "accepted", ...}; 401 = tanda tangan/timestamp salah atau replay;
+# 429 = batas laju atau sub-budget harian habis; 409 = run pipeline webhook masih berjalan;
+# 413 = body terlalu besar; 503 = agent sibuk / tidak dibangunkan (coba lagi nanti)
+```
+
+- Timestamp di luar ±`replay_window_s` ditolak; satu tanda tangan hanya diterima sekali (kirim
+  ulang = timestamp baru).
+- `note` diperlakukan sebagai teks **tidak tepercaya**: disaring ke ASCII polos (tanpa `<>[]`,
+  backtick, baris baru, atau karakter kontrol) lalu dipagari di prompt dengan peringatan agar
+  agent tidak mengikuti instruksi di dalamnya. Kode tidak pernah menafsirkannya.
+- Setiap permintaan dicatat di `logs/` (diterima/ditolak + alasan + alamat sumber), tanpa
+  rahasia, body, atau note.
+- `note` juga dibersihkan dari tautan (`http://…`, `www.…`) sebelum sampai ke agent.
+- Pengirim di luar Pi (mis. TradingView) tidak bisa menjangkau loopback: pasang relay milik
+  Anda di dalam tailnet, atau bind ke IP Tailscale Pi. Jangan pernah membuka port ini ke internet.
+
+**Ketahanan dan sisa risiko DoS.** Server memutus koneksi yang melewati tenggat total 15 detik
+(termasuk klien yang meneteskan header pelan-pelan), membatasi 8 koneksi serentak dan 2 per
+alamat sumber, dan menghitung batas global hanya untuk permintaan yang lolos HMAC, sehingga
+sampah tanpa rahasia dari satu alamat tidak menutup webhook bagi pengirim sah. Sisa risiko yang
+diterima: siapa pun yang bisa menjangkau port (mesin ini atau anggota tailnet) tetap bisa
+menghabiskan kuota per-sumber miliknya sendiri dan memakai 2 slot koneksi; pengirim sah dari
+alamat yang sama ikut terkena. Mitigasinya jaringan: bind loopback (default) atau batasi ACL
+Tailscale ke relay Anda saja. Dashboard memakai penjaga yang sama (tenggat 30 detik, 8 koneksi
+per alamat).
+
 ### Memori agent (F5)
 
 - Agent menyimpan pelajaran di "catatan agent" (maks 2000 karakter) lewat toolset `memory`

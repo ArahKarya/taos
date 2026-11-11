@@ -32,6 +32,8 @@ KNOWN_SECRETS: Final = (
     "SOLANA_RPC_URL",
     # Dead-man heartbeat (FR-SCH-06): URL ping biasanya memuat token rahasia.
     "HEARTBEAT_URL",
+    # Webhook masuk (B54): rahasia bersama HMAC, minimal 32 karakter.
+    "WEBHOOK_SECRET",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),
@@ -167,4 +169,6 @@ def required_secrets(config: TaosConfig) -> frozenset[str]:
             needed.add(venue.rpc_url_env)
     if config.gateway.telegram.allowed_user_ids:
         needed.add("TELEGRAM_BOT_TOKEN")
+    if config.webhook.enabled:
+        needed.add("WEBHOOK_SECRET")
     return frozenset(needed)

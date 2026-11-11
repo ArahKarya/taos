@@ -10,6 +10,10 @@
 - Dengan `placeholder` (adapter yang punya `edit_message`, FR-GW-01), desk sendiri mengirim
   "Thinking..." lalu mengeditnya menjadi jawaban akhir: satu pesan, bukan dua. Edit atau kirim
   placeholder gagal -> perilaku lama (jawaban dikirim sebagai pesan baru).
+- Giliran *terbatas* (webhook, B54): jalur sendiri berprioritas rendah (satu slot), agent baru per
+  giliran dengan toolset hanya-baca (`RESTRICTED_TOOLSETS`, tanpa trade/memori/skill/delegasi),
+  tidak pernah berbagi sesi dengan chat operator dan tanpa review memori latar belakang. Ditolak
+  bila antrian operator berisi pekerjaan; budget LLM diperiksa lagi saat giliran mulai.
 """
 
 import logging
@@ -48,12 +52,25 @@ THINKING = "Thinking..."
 BUSY_REPLY = "Busy: the agent is still working on earlier messages. Try again shortly."
 # Nilai kembali diabaikan: adapter mengembalikan SendResult, outbox/tiruan mengembalikan None.
 Send = Callable[[int, str], object]
+RESTRICTED_UNAVAILABLE = "restricted agent not configured"
+# Satu-satunya toolset yang boleh dipakai giliran yang dipicu dari luar (webhook): hanya baca.
+RESTRICTED_TOOLSETS: frozenset[str] = frozenset({"market", "account", "journal"})
+_IDLE_WAIT_S = 0.25
+
+
+def restricted_toolsets(config: TaosConfig) -> tuple[str, ...]:
+    """Toolset gateway operator dikurangi semua yang bisa menulis atau mendelegasikan."""
+    return tuple(t for t in config.gateway.telegram.toolsets if t in RESTRICTED_TOOLSETS)
 
 
 def build_agent_factory(
-    runtime: TradingRuntime, config: TaosConfig, model: ModelClient
+    runtime: TradingRuntime,
+    config: TaosConfig,
+    model: ModelClient,
+    *,
+    toolsets: tuple[str, ...] | None = None,
 ) -> AgentFactory:
-    toolsets = tuple(config.gateway.telegram.toolsets)
+    toolsets = tuple(config.gateway.telegram.toolsets) if toolsets is None else toolsets
     venue = runtime.venue.name
     trading = TradingContext(
         oms=runtime.oms,
@@ -140,8 +157,12 @@ class AgentDesk:
         max_queue: int = 3,
         after_turn: Callable[[], object] | None = None,
         placeholder: MessageChannel | None = None,
+        restricted_factory: AgentFactory | None = None,
     ) -> None:
         self._factory = factory
+        self._restricted_factory = restricted_factory
+        # Jalur webhook terpisah, satu slot: tidak pernah mengambil tempat pesan operator.
+        self._restricted: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=1)
         self._after_turn = after_turn  # review latar belakang (FR-MEM-04)
         self._send = send
         self._placeholder = placeholder
@@ -198,6 +219,23 @@ class AgentDesk:
             return AGENT_BUSY
         return None
 
+    def wake_restricted(self, chat: int, prompt: str) -> str | None:
+        """Giliran hanya-baca untuk pemicu dari luar (webhook, B54). Alasan bila tidak dibangunkan:
+        tanpa agent terbatas (fail-closed, tidak pernah jatuh ke agent penuh), budget habis, atau
+        sibuk (operator punya pekerjaan di antrian, atau slot webhook terisi)."""
+        if self._restricted_factory is None:
+            return RESTRICTED_UNAVAILABLE
+        reason = budget_reason(self._runtime.oms, self._config)
+        if reason:
+            return reason
+        if not self._queue.empty():
+            return AGENT_BUSY
+        try:
+            self._restricted.put_nowait((chat, prompt))
+        except queue.Full:
+            return AGENT_BUSY
+        return None
+
     def interrupt(self, reason: str) -> None:
         with self._lock:
             if self._current is not None:
@@ -233,17 +271,59 @@ class AgentDesk:
         store = SessionStore.open(self._runtime.paths.state_db)
         try:
             while not self._stop.is_set():
-                try:
-                    chat, text, placeholder_id = self._queue.get(timeout=0.5)
-                except queue.Empty:
-                    continue
-                self._turn(store, chat, text, placeholder_id)
+                self._step(store)
         finally:
             with self._lock:
                 for agent in self._agents.values():
                     agent.end_session()  # + hook memori on_session_end (FR-MEM-02)
                 self._agents.clear()
             store.close()
+
+    def _step(self, store: SessionStore) -> None:
+        """Satu giliran: pesan operator/monitor selalu didahulukan dari webhook."""
+        try:
+            chat, text, placeholder_id = self._queue.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self._turn(store, chat, text, placeholder_id)
+            return
+        try:
+            chat, text = self._restricted.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self._restricted_turn(store, chat, text)
+            return
+        try:
+            chat, text, placeholder_id = self._queue.get(timeout=_IDLE_WAIT_S)
+        except queue.Empty:
+            return
+        self._turn(store, chat, text, placeholder_id)
+
+    def _restricted_turn(self, store: SessionStore, chat: int, text: str) -> None:
+        factory = self._restricted_factory
+        # Budget diperiksa lagi saat giliran benar-benar mulai (bisa habis selama menunggu).
+        reason = budget_reason(self._runtime.oms, self._config)
+        if factory is None or reason:
+            _log.warning("webhook wake-up dropped at start: %s", reason or RESTRICTED_UNAVAILABLE)
+            return
+        agent: Agent | None = None
+        try:
+            agent = factory(store)
+            with self._lock:
+                self._current = agent
+            result = agent.run_turn(text)
+            reply = result.text or f"({result.status}) {result.error or 'no answer'}"
+        except Exception:
+            _log.exception("restricted agent turn failed")
+            reply = "The agent failed on an automatic wake-up; see the daemon log."
+        finally:
+            with self._lock:
+                self._current = None
+            if agent is not None:
+                agent.end_session()  # sesi sekali pakai: teks dari luar tidak terbawa
+        self._deliver(chat, reply, None)
 
     def _turn(self, store: SessionStore, chat: int, text: str, placeholder_id: int | None) -> None:
         try:
