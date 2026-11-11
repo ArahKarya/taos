@@ -601,9 +601,14 @@ class PipelineConfig(BaseModel):
 
     enabled: bool = Field(default=True, description="jalankan pekerja papan di taos run")
     workers: int = Field(default=2, ge=1, le=4, description="tugas papan bersamaan")
-    # Lease tidak diperpanjang selama tugas berjalan: harus melebihi durasi terburuk satu tugas
-    # (child analis berhenti sendiri di 240 s; panggilan sintesis jauh lebih singkat).
+    # Pekerja memperpanjang lease tiap sepertiga lease selama tugas berjalan (heartbeat); lease
+    # hanya menentukan seberapa cepat tugas milik pekerja yang mati diambil alih.
     lease_s: int = Field(default=600, ge=300, le=3600, description="lease klaim tugas, detik")
+    # Kolam iterasi Delegator papan per jendela 15 menit (default = ITERATION_POOL agents/delegate);
+    # minimal 8 = iterasi satu child, di bawahnya tidak ada analis yang bisa berjalan.
+    delegate_iteration_pool: int = Field(
+        default=40, ge=8, le=400, description="iterasi child analis papan per 15 menit"
+    )
     max_run_age_h: int = Field(
         default=24, ge=1, le=168, description="run terbuka lebih lama dari ini ditutup failed"
     )

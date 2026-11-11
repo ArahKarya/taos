@@ -4,7 +4,10 @@
   state.db sendiri (paling banyak `workers` sekaligus).
 - Budget LLM habis → jenis tugas ber-LLM tidak diklaim sama sekali (tugas menunggu `ready`,
   tanpa spam kegagalan). Handler yang menemukan budget habis di tengah jalan menunda tugasnya.
-- Lease kedaluwarsa disapu tiap putaran sebelum klaim baru.
+- Heartbeat: tiap putaran, lease tugas yang sedang dikerjakan diperpanjang (token sama, paling
+  jauh sampai umur maksimum run) sebelum lease kedaluwarsa disapu. Panggilan LLM/child yang lambat
+  tidak diklaim ulang dan dijalankan dua kali (biaya ganda). Pekerja yang lease-nya hilang tidak
+  bisa memperpanjang maupun menyelesaikan (`Board.extend`/`Board.complete` memeriksa token).
 """
 
 import logging
@@ -25,6 +28,7 @@ _log = logging.getLogger("taos.pipeline")
 STOP_TIMEOUT_S = 10
 DEFAULT_MAX_RUN_AGE = timedelta(hours=24)
 SPAWN_RETRY = timedelta(seconds=30)
+BEATS_PER_LEASE = 3  # perpanjang tiap sepertiga lease: dua putaran boleh terlewat
 
 Budget = Callable[[], str | None]
 Spawn = Callable[[Callable[[], None], str], object]
@@ -55,6 +59,7 @@ class BoardRunner(Periodic):
         policy: BreakerPolicy | None = None,
         clock: Callable[[], datetime] = utcnow,
         spawn: Spawn | None = None,
+        only_run: str | None = None,
     ) -> None:
         super().__init__("taos-board", interval_s=interval_s, clock=clock)
         self._state_db = state_db
@@ -66,16 +71,29 @@ class BoardRunner(Periodic):
         self._max_run_age = max_run_age
         self._policy = policy
         self._spawn: Spawn = spawn or _thread
+        self._only_run = only_run  # --inline: hanya run ini yang diklaim
         self._board = Board.open(state_db, clock=clock, policy=policy)
         self._lock = threading.Lock()
         self._active = 0
         self._threads: list[object] = []
         self._waiting_reason: str | None = None
         self._id = worker_id()
+        # task_id -> (klaim, heartbeat terakhir); diganti utuh di bawah `_lock`, tidak dimutasi.
+        self._held: dict[str, tuple[Claim, datetime]] = {}
 
     @property
     def kinds(self) -> frozenset[str]:
         return self._handlers.kinds
+
+    @property
+    def held(self) -> frozenset[str]:
+        """ID tugas yang lease-nya sedang dijaga heartbeat runner ini."""
+        with self._lock:
+            return frozenset(self._held)
+
+    @property
+    def workers(self) -> int:
+        return self._workers
 
     @property
     def free_slots(self) -> int:
@@ -97,12 +115,13 @@ class BoardRunner(Periodic):
         """Satu putaran: sapu lease dan run basi, lalu klaim sampai slot pekerja penuh.
 
         Tanpa pekerjaan, putaran hanya membaca state.db (review F8 M2). Jumlah tugas dikirim."""
+        self._heartbeat()
         self._board.expire_leases()
         self._board.expire_runs(self._max_run_age)
         kinds = self._kinds()
         sent = 0
         while self._reserve():
-            claim = self._board.claim(self._id, kinds, lease=self._lease)
+            claim = self._board.claim(self._id, kinds, lease=self._lease, run_id=self._only_run)
             if claim is None:
                 self._release()
                 break
@@ -111,14 +130,43 @@ class BoardRunner(Periodic):
             sent += 1
         return sent
 
+    def _heartbeat(self) -> None:
+        """Perpanjang lease yang jatuh tempo; lease yang hilang tidak dijaga lagi."""
+        now = self._clock()
+        due = now - self._lease / BEATS_PER_LEASE
+        with self._lock:
+            pending = [claim for claim, beat in self._held.values() if beat <= due]
+        for claim in pending:
+            kept = self._board.extend(claim, self._lease, max_age=self._max_run_age)
+            with self._lock:
+                if claim.task_id not in self._held:
+                    continue  # selesai di thread pekerja sementara itu
+                if kept:
+                    self._held = {**self._held, claim.task_id: (claim, now)}
+                else:
+                    self._held = {k: v for k, v in self._held.items() if k != claim.task_id}
+            if not kept:
+                _log.warning("board task %s lost its lease; its result will be dropped",
+                             claim.task_id)  # fmt: skip
+
+    def _hold(self, claim: Claim) -> None:
+        with self._lock:
+            self._held = {**self._held, claim.task_id: (claim, self._clock())}
+
+    def _drop(self, task_id: str) -> None:
+        with self._lock:
+            self._held = {k: v for k, v in self._held.items() if k != task_id}
+
     def _start(self, claim: Claim, name: str) -> bool:
         self._threads = [t for t in self._threads if _alive(t)]
+        self._hold(claim)
         try:
             self._threads.append(self._spawn(lambda: self._work(claim), name))
         except Exception:
             # Thread tidak bisa dibuat: slot dikembalikan dan tugas kembali `ready` tanpa
             # menghitung percobaan, alih-alih menggantung sampai lease kedaluwarsa.
             _log.exception("board worker for %s could not start", claim.task_id)
+            self._drop(claim.task_id)
             self._release()
             self._board.defer(claim, "worker thread could not start", SPAWN_RETRY)
             return False
@@ -154,6 +202,7 @@ class BoardRunner(Periodic):
         except Exception:
             _log.exception("board task %s could not be recorded", claim.task_id)
         finally:
+            self._drop(claim.task_id)
             board.close()
             self._release()
 

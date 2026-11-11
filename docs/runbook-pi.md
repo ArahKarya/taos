@@ -612,7 +612,8 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
 Satu halaman untuk memantau profil: mode, venue, PID daemon, kill switch, ekuitas, PnL hari ini,
 drawdown, posisi (perps: sisi, leverage, harga likuidasi, margin), order aktif termasuk stop,
 sinyal terakhir dengan keputusan/alasan risk, rekonsiliasi terakhir, strategi aktif, biaya LLM
-hari ini vs budget, dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
+hari ini vs budget, papan pipeline (run, tugas, pemutus, usulan terakhir; lihat bagian papan di
+bawah), dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
 
 Dashboard **hanya membaca**: tidak ada tombol kill/panic/order, setiap metode selain GET/HEAD
 dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/panic` atau Telegram.
@@ -730,14 +731,36 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
 - CLI: `taos board run <nama> -p <profil>` (antrikan; daemon yang mengerjakan),
   `taos board list -p <profil>`, `taos board show <run-id> -p <profil>`,
   `taos board cancel <run-id> -p <profil>` (idempoten).
+- Tanpa daemon: `taos board run <nama> -p <profil> --inline` mengerjakan run baru itu di
+  foreground dengan handler, budget LLM, dan lease yang sama, lalu mencetak status tiap tugas dan
+  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: hanya profil `paper` (shadow/live tetap
+  lewat daemon yang menjaga venue); ditolak tanpa mengantrikan apa pun bila `taos run` sedang
+  memegang profil (pakai perintah tanpa `--inline`); lock profil dipegang selama berjalan, jadi
+  daemon tidak bisa start di tengahnya; loop trading (guardian, sinkron, rekonsiliasi) tidak
+  dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run selesai (exit 0), saat tidak ada
+  lagi yang bisa jalan (budget LLM habis, kunci LLM tidak ada → tugas analis/sintesis tidak punya
+  handler), atau setelah 30 menit; sisa tugas tetap di papan untuk daemon (exit 1). Usulan inline
+  tidak dikirim ke Telegram (operator melihatnya langsung).
 - Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
   `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
-- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Lease tidak
-  diperpanjang selama tugas berjalan, jadi nilainya harus di atas durasi terburuk satu tugas (child
-  analis berhenti sendiri di 240 s). Lease yang lewat dihitung sebagai percobaan gagal dan tugas
-  kembali `ready` (sampai `max_attempts`, default 3, dengan backoff). Hasil hanya tercatat sekali
-  (token lease); usulan sintesis diantrikan ke outbox dalam transaksi yang sama dengan penyelesaian
-  tugasnya. Run yang masih terbuka setelah `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Selama tugas
+  berjalan, runner memperpanjang lease-nya tiap sepertiga lease (heartbeat, token lease yang sama),
+  jadi panggilan LLM/child yang lambat tidak diklaim ulang dan dibayar dua kali. Perpanjangan tidak
+  pernah melewati umur maksimum run (`pipeline.max_run_age_h`), dan pekerja yang lease-nya sudah
+  lewat atau tugasnya dibatalkan tidak bisa memperpanjang maupun menyelesaikan. `lease_s` kini hanya
+  menentukan seberapa cepat tugas milik proses yang mati diambil alih. Lease yang lewat dihitung
+  sebagai percobaan gagal dan tugas kembali `ready` (sampai `max_attempts`, default 3, dengan
+  backoff). Hasil hanya tercatat sekali (token lease); usulan sintesis diantrikan ke outbox dalam
+  transaksi yang sama dengan penyelesaian tugasnya. Run yang masih terbuka setelah
+  `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Kolam iterasi analis: `pipeline.delegate_iteration_pool` (default 40, rentang 8–400) = jumlah
+  iterasi child analis papan per jendela 15 menit (satu child memakai paling banyak 8). Habis →
+  tugas analis ditunda (bukan gagal) sampai jendela berikutnya. Naikkan bila template punya banyak
+  analis; biaya tetap dibatasi budget LLM harian R17.
+- Dashboard (`taos dashboard`) menampilkan bagian **Papan pipeline** per profil: run terbaru (nama,
+  pemicu, status, umur), tugas dengan status/percobaan, pemutus yang terbuka, dan usulan sintesis
+  terakhir (di-escape, berlabel USULAN, BUKAN ORDER), juga di `/api/summary.json` (`board`).
+  `state.db` dibuka `mode=ro`; DB atau tabel papan yang belum ada tampil "belum ada".
 - Pemutus sirkuit per jenis tugas: `pipeline.breaker_failures` kegagalan beruntun (bukan kegagalan
   permanen seperti payload salah) dalam `breaker_window_s` → tidak ada klaim baru selama
   `breaker_cooldown_s`, lalu satu tugas percobaan (half-open) yang menentukan buka/tutup. Jenis yang

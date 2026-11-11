@@ -594,9 +594,16 @@ def board_cancel_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
 def board_run_command(
     pipeline: Annotated[str, typer.Argument(help="Nama template di <profil>/pipelines/.")],
     profile: ProfileOption,
+    inline: Annotated[
+        bool,
+        typer.Option(
+            "--inline",
+            help="Kerjakan di foreground tanpa daemon (profil paper; ditolak bila daemon jalan).",
+        ),
+    ] = False,
 ) -> None:
-    """Antrikan satu run pipeline; dikerjakan oleh daemon `taos run`."""
-    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo))
+    """Antrikan satu run pipeline; dikerjakan daemon `taos run` (atau langsung dengan --inline)."""
+    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo, inline=inline))
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")

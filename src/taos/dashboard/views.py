@@ -78,6 +78,49 @@ class StrategyView:
 
 
 @dataclass(frozen=True)
+class BoardRunView:
+    id: str
+    name: str
+    trigger: str
+    status: str
+    age: str
+    tasks: str  # ringkasan jumlah per status, mis. "2 done, 1 failed"
+
+
+@dataclass(frozen=True)
+class BoardTaskView:
+    run_id: str
+    key: str
+    kind: str
+    status: str
+    attempts: str  # "percobaan/maksimum"
+    error: str
+
+
+@dataclass(frozen=True)
+class BreakerView:
+    kind: str
+    state: str
+    until: str
+
+
+@dataclass(frozen=True)
+class BoardView:
+    """Papan pipeline (B49). `available` False = state.db/tabel papan belum ada atau tak terbaca;
+    `note` menjelaskannya di dalam bagian ini, tanpa menjadikan seluruh profil kotak error."""
+
+    available: bool = False
+    note: str = "belum ada"
+    runs: tuple[BoardRunView, ...] = ()
+    tasks: tuple[BoardTaskView, ...] = ()
+    breakers: tuple[BreakerView, ...] = ()
+    proposal: str = ""
+    proposal_run: str = ""
+    proposal_at: str = ""
+    proposal_label: str = ""
+
+
+@dataclass(frozen=True)
 class ProfileView:
     """Satu profil. `error` terisi berarti data tidak bisa dibaca dan bagian lain kosong."""
 
@@ -101,3 +144,4 @@ class ProfileView:
     llm_budget: str = "-"
     notices: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    board: BoardView = field(default_factory=BoardView)

@@ -4,10 +4,12 @@ from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, datetime
 
+from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.journal import db
 from taos.pipeline.board import Board
 from taos.pipeline.dag import DagError
+from taos.pipeline.inline import run_inline
 from taos.pipeline.jobs import enqueue_pipeline
 from taos.pipeline.template import TemplateError
 from taos.pipeline.views import render_run, render_runs
@@ -68,10 +70,17 @@ def board_cancel(profile: str, run_id: str, write: Write) -> int:
     return 0
 
 
-def board_run(profile: str, name: str, write: Write) -> int:
+def board_run(profile: str, name: str, write: Write, *, inline: bool = False) -> int:
     paths = _paths(profile, write)
     if paths is None:
         return 1
+    if inline:
+        try:
+            config = load_config(paths.config)
+        except ConfigError as exc:
+            write(f"Error: {exc}")
+            return 1
+        return run_inline(paths, config, name, write)
     trigger = f"cli:{datetime.now(UTC).isoformat(timespec='microseconds')}"
     try:
         run_id = enqueue_pipeline(paths, name, trigger)

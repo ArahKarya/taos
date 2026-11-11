@@ -14,10 +14,10 @@ from taos.llm.types import LlmError, Message, ModelClient
 from taos.memory.store import plain_text
 from taos.pipeline.codec import dumps
 from taos.pipeline.handlers import TaskDeferred, TaskFailed
-from taos.pipeline.model import Claim
+from taos.pipeline.model import PROPOSAL_LABEL, Claim
 from taos.pipeline.payloads import SYNTHESIS, PayloadError, SynthesisPayload, parse_payload
 
-LABEL = "usulan, bukan order"
+LABEL = PROPOSAL_LABEL
 FENCE = "untrusted-board-data"
 PROPOSAL_MAX = 1500
 INPUT_MAX = 12_000
