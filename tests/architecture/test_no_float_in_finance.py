@@ -48,6 +48,8 @@ FINANCE_MODULES = (
     "src/taos/venues/binance_setup.py",
     "src/taos/venues/hyperliquid.py",
     "src/taos/venues/hyperliquid_codec.py",
+    "src/taos/venues/solana_codec.py",
+    "src/taos/venues/solana_rpc.py",
 )
 
 
