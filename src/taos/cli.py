@@ -5,7 +5,7 @@ import json
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, cast
 
@@ -13,7 +13,8 @@ import typer
 
 import taos
 from taos import operator
-from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
+from taos.backtest.cli import backtest_app
+from taos.backtest.command import parse_day
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
@@ -30,8 +31,6 @@ from taos.promote import promote
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
-
-_MAX_BPS = Decimal(1000)  # 10%: di atas itu hampir pasti salah ketik
 
 app = typer.Typer(
     name="taos",
@@ -113,46 +112,7 @@ def run_command(
     raise typer.Exit(run_profile(RunOptions(profile=profile), write=typer.echo))
 
 
-@app.command("backtest")
-def backtest_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
-    strategy: Annotated[str, typer.Argument(help="Nama strategi (folder di skills/ profil).")],
-    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
-    start: Annotated[str, typer.Option("--from", help="Awal periode, YYYY-MM-DD (UTC).")],
-    end: Annotated[str, typer.Option("--to", help="Akhir periode (eksklusif), YYYY-MM-DD.")],
-    timeframe: Annotated[
-        str | None, typer.Option("--timeframe", help="Ganti timeframe strategi.")
-    ] = None,
-    fee_bps: Annotated[str, typer.Option("--fee-bps", help="Fee per fill, bps.")] = "10",
-    slippage_bps: Annotated[
-        str, typer.Option("--slippage-bps", help="Slippage konstan per fill, bps.")
-    ] = "5",
-    as_json: Annotated[bool, typer.Option("--json", help="Keluaran JSON.")] = False,
-) -> None:
-    """Uji strategi atas data historis (hanya bagian script; Risk Engine yang sama)."""
-    try:
-        request = BacktestRequest(
-            profile=profile,
-            strategy=strategy,
-            start=parse_day(start),
-            end=parse_day(end),
-            timeframe=timeframe,
-            fee_bps=_non_negative(fee_bps, "--fee-bps"),
-            slippage_bps=_non_negative(slippage_bps, "--slippage-bps"),
-        )
-    except ValueError as exc:
-        typer.echo(f"Error: {exc}")
-        raise typer.Exit(1) from None
-    raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
-
-
-def _non_negative(value: str, option: str) -> Decimal:
-    try:
-        number = Decimal(value)
-    except InvalidOperation:
-        raise ValueError(f"{option} must be a number") from None
-    if not number.is_finite() or number < 0 or number >= _MAX_BPS:
-        raise ValueError(f"{option} must be between 0 and {_MAX_BPS}")
-    return number
+app.add_typer(backtest_app, name="backtest")
 
 
 @app.command("report")
