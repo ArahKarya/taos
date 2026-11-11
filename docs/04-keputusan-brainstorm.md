@@ -38,6 +38,10 @@ dari log ini.
 | B30 | 2026-11-10 | Skill buatan agent (F5) | **Draft saja**: agent membuat/menambal SKILL.md berstatus `draft`, `created_by: agent` | Hanya operator yang mengaktifkan; strategi buatan agent hanya jalan di paper sampai dipromosikan (FR-SKL-03) |
 | B31 | 2026-11-10 | Sub-agent (F5) | **Tiga role**: `technical_scanner`, `macro_news`, `sentiment` | `whale_onchain` ditunda ke F7 (belum ada sumber on-chain); child tanpa trade/memory/delegate/notifikasi |
 | B32 | 2026-11-10 | Skrip skill (F5) | **Tetap tidak dieksekusi** (B18 ditinjau ulang, dipertahankan) | `scripts/`/`references/` hanya dibaca `skill_view`; sinyal dari pustaka bawaan |
+| B33 | 2026-11-11 | Perps (F6) | **Paper dulu**: simulasi leverage, funding, likuidasi dengan data publik Hyperliquid | Koneksi Hyperliquid sungguhan (testnet/live, signer) ditunda ke fase lanjutan |
+| B34 | 2026-11-11 | Library Hyperliquid (F6) | **CCXT** untuk koneksi nanti; data publik paper lewat endpoint `info` mentah (string, tanpa float) | Satu pola adapter dengan Binance |
+| B35 | 2026-11-11 | Leverage (F6) | **Maks 3x, margin isolated** | Sesuai B11; rugi satu posisi tidak menyedot margin posisi lain; R12 ≥ 3× ATR harian ke likuidasi |
+| B36 | 2026-11-11 | Short (F6) | **Diizinkan di perps** | Qty posisi bertanda; stop short di atas harga masuk; tutup short = beli reduce_only |
 
 ## Topik terbuka (didiskusikan terpisah)
 
