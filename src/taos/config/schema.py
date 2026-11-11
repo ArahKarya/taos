@@ -18,9 +18,8 @@ from pydantic import (
     model_validator,
 )
 
-from taos.domain.onchain import is_mint
-
 from taos.config.signer_schema import SignerConfig
+from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
