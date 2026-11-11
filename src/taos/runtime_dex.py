@@ -91,6 +91,9 @@ def paper_dex_venue(
                              priority_fee_lamports=venue.priority_fee_lamports,
                              clock=clock)  # fmt: skip
     if venue.chain == "base" and isinstance(source, UniswapV3QuoteSource):
+        # Review #136 L1: alamat tanpa kontrak atau `decimals()` beda dari config = salah salin
+        # alamat/desimal; harga dan qty akan salah skala. Dicek sekali, fail-closed.
+        source.verify_tokens()
         return QuoteDexVenue(name, source, connection, slippage_bps=slippage,
                              emergency_slippage_pct=emergency, clock=clock)  # fmt: skip
     return None

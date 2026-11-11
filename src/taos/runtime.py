@@ -262,7 +262,10 @@ def _paper_dex_venue(
     connection: sqlite3.Connection,
     clock: Callable[[], datetime],
 ) -> QuoteDexVenue:
-    venue = paper_dex_venue(config, name, source, connection, clock)
+    try:
+        venue = paper_dex_venue(config, name, source, connection, clock)
+    except MarketDataError as exc:
+        raise RuntimeConfigError(f"venue '{name}': on-chain token check failed: {exc}") from None
     if venue is None:
         provider = "Jupiter" if config.venues[name].chain == "solana" else "Uniswap v3"
         raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs {provider} market data")

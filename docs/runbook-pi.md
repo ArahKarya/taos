@@ -357,9 +357,8 @@ venues:
     chain: base                   # EVM; bagi Risk Engine tetap spot (long saja)
     slippage_bps: 50              # batas price impact swap pembuka (<= emergency_slippage_pct)
     quote_notional: 500           # ukuran acuan bid/ask = level pertama book R13, dalam USDC
-    book_multiples: [1, 2]        # default Base: 500 dan 1000 USDC (budget order muat 2 level)
-    quote_ttl_s: 5                # default Base: 4 permintaan feed / 10 s, segar untuk risk default
-    fee_tiers: [100, 500, 3000, 10000]   # tier pool yang dicoba; dipilih harga terbaik
+    quote_ttl_s: 5                # default Base: 10 item feed / 5 s, segar untuk risk default
+    fee_tiers: [500, 3000]        # default; tiap tier +2 item per quote (100/10000 opsional)
     # rpc_url: https://...        # opsional; default RPC publik Base
     # quoter_address: 0x...       # opsional; default QuoterV2 resmi Base
     tokens:
@@ -367,7 +366,7 @@ venues:
       USDC: {address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6}
 risk:
   allowlist:
-    uni: [WETH/USDC]              # quote_ttl_s 5: satu simbol; 10 s: sampai 3 simbol
+    uni: [WETH/USDC]
 ```
 
 - **Stop di DEX hanya dijaga stop guardian dan hanya bekerja selama Pi (layanan `taos run`)
@@ -376,14 +375,22 @@ risk:
 - Alamat kontrak wajib ber-checksum EIP-55 (salin apa adanya dari sumber resmi; huruf kecil
   semua ditolak). ETH native = **WETH** untuk quote (pool v3 hanya memegang ERC-20); WETH wajib
   terdaftar karena gas dibayar dalam ETH.
-- **Budget laju.** RPC publik Base tidak memublikasikan angka pasti, jadi TAOS memakai budget
-  konservatif 10 permintaan HTTP per 10 detik (satu quote = satu batch JSON-RPC berisi semua tier
-  + harga gas + chain id). Dibagi seperti Jupiter: 6 untuk feed harga + guardian (boleh menunggu
-  dan di-retry) dan 4 untuk order (level book ke-2 + quote fill + potongan exit; tidak pernah
-  menunggu: habis/429 = order ditahan `VenueBackoffError`, tanpa swap). Loader menolak config yang
-  tidak muat (`quote_ttl_s` < 4, simbol melebihi jalur feed, book > 2 level, batas basi risk /
-  guardian lebih pendek dari `quote_ttl_s` + poll + 2). Bila memakai `quote_ttl_s: 10`, naikkan
-  `risk.max_price_age_s` dan `risk.stop_attach_timeout_s` ke 15 seperti profil Jupiter.
+- **Budget laju.** RPC publik Base membatasi ~25 **item** JSON-RPC per detik per IP (tiap item di
+  dalam batch dihitung; diukur review #136). Di atas itu jawabannya `-32007 "25/second request
+  limit reached"` per item atau HTTP 429. TAOS memakai 20 item/s (ruang aman 20%): 10 untuk feed
+  harga + guardian (boleh menunggu, di-retry) dan 10 untuk order (quote fill + potongan exit; tidak
+  pernah menunggu: habis/batas laju = order ditahan `VenueBackoffError`, tanpa swap). Satu quote =
+  1 + 2 x jumlah `fee_tiers` item (default 5); chain id dicek sekali. Loader menolak config yang
+  tidak muat (TTL terlalu pendek untuk jumlah simbol x item, book lebih dari 1 level dengan 2 tier,
+  batas basi risk / guardian lebih pendek dari `quote_ttl_s` + poll + 2, +1 s bila beli + jual tidak
+  muat jalur feed sekaligus). Bila memakai `quote_ttl_s: 10`, naikkan `risk.max_price_age_s` dan
+  `risk.stop_attach_timeout_s` ke 15 seperti profil Jupiter.
+- **Satu profil Base per IP.** Budget sisi klien hanya mengatur proses itu sendiri; profil Base
+  lain, `taos doctor`, atau alat lain di IP yang sama berbagi batas 25 item/s penyedia.
+- **Cek token saat start.** `taos run` menolak start bila alamat token tidak punya kontrak
+  (`eth_getCode` kosong), `decimals()` on-chain berbeda dari config, QuoterV2 tidak ada, atau RPC
+  bukan chain 8453. (Untuk Solana, cocokkan mint dan desimal dengan explorer secara manual.)
+- `rpc_url` opsional; **jangan menaruh kunci API di URL** (URL bisa muncul di log dan pesan error).
 - Hanya order market (swap). Fill = quote QuoterV2 untuk ukuran order sebenarnya di tier fee
   terbaik: beli `quoteExactOutputSingle` (qty WETH pasti), jual `quoteExactInputSingle`.
   QuoterV2 tidak memberi price impact: impact = selisih rate quote order vs quote acuan 1/100
@@ -393,7 +400,8 @@ risk:
   simbol (sama dengan Jupiter). Short dan jual melebihi saldo ditolak.
 - Fee gas = (`gasEstimate` QuoterV2 + 21000) x `eth_gasPrice`, dalam ETH, dikonversi ke USDC
   (harga dari fill untuk WETH/USDC, selain itu dari acuan `reference` WETH, mis. ETH/USDT) dan
-  dicatat sebagai fee USDC per fill. Fee data L1 Base tidak termasuk. Fee pool ada di quote.
+  dicatat sebagai fee USDC per fill. Angka ini di bawah biaya nyata: overhead router
+  (SwapRouter02) dan fee data L1 Base tidak termasuk. Fee pool ada di quote.
 - RPC yang ternyata bukan chain 8453 ditolak; data basi berarti order ditolak (fail-closed).
 - `taos backtest` memakai candle acuan dengan fee/slippage konstan; impact dan gas historis
   tidak tersedia (tercatat di catatan hasil).

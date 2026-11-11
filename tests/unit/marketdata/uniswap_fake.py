@@ -5,7 +5,12 @@ Bentuk dicocokkan dengan https://mainnet.base.org nyata (read-only, 2026-11-11):
   supaya pencocokan lewat `id` teruji);
 - `eth_chainId` -> "0x2105" (8453), `eth_gasPrice` -> "0x5b8d80" (6_000_000 wei);
 - `eth_call` QuoterV2 -> 4 word ABI (amount, sqrtPriceX96After, ticksCrossed, gasEstimate);
-- tier tanpa pool -> item `{"error": {"code": 3, "message": "execution reverted"}}`.
+- tier tanpa pool -> item `{"error": {"code": 3, "message": "execution reverted"}}`;
+- batas laju (diukur review #136, ~25 item/s): item
+  `{"error": {"code": -32007, "message": "25/second request limit reached"}}`, atau HTTP 429 dengan
+  SATU objek JSON (bukan array);
+- `eth_getCode` kontrak -> bytecode (tidak kosong), alamat tanpa kontrak -> "0x";
+  `decimals()` (0x313ce567) -> satu word.
 
 Model harga: per tier fee satu harga tengah (USDC per token; semua token non-USDC memakai harga
 itu), fee pool tier dibebankan ke harga, dan price impact linear terhadap notional
@@ -59,6 +64,10 @@ class FakeBaseRpc:
     charge_fee: bool = True  # False: harga tier = harga efektif (angka test mudah dihitung)
     statuses: list[int] = field(default_factory=list[int])  # status HTTP berikutnya (sekali)
     rpc_errors: list[int] = field(default_factory=list[int])  # kode error JSON-RPC berikutnya
+    limited_items: set[int] = field(default_factory=set[int])  # id item batch berikutnya: -32007
+    whole_error: dict[str, object] | None = None  # 200 dengan satu objek error (sekali)
+    decimals: dict[str, int] = field(default_factory=dict[str, int])  # override decimals()
+    no_code: set[str] = field(default_factory=set[str])  # alamat (huruf kecil) tanpa kontrak
     requests: list[list[dict[str, object]]] = field(default_factory=list[list[dict[str, object]]])
 
     def client(self) -> httpx.Client:
@@ -70,7 +79,17 @@ class FakeBaseRpc:
         if self.statuses:
             status = self.statuses.pop(0)
             return httpx.Response(status, json={"jsonrpc": "2.0", "id": None, "error": {
-                "code": -32016, "message": "over rate limit"}})  # fmt: skip
+                "code": -32007, "message": "25/second request limit reached"}})  # fmt: skip
+        if self.whole_error is not None:
+            body, self.whole_error = self.whole_error, None
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": None, "error": body})
+        if self.limited_items:
+            limited, self.limited_items = self.limited_items, set[int]()
+            return httpx.Response(200, json=[
+                {"jsonrpc": "2.0", "id": c["id"], "error": {
+                    "code": -32007, "message": "25/second request limit reached"}}
+                if c["id"] in limited else self._answer(c) for c in batch
+            ])  # fmt: skip
         if self.rpc_errors:
             code = self.rpc_errors.pop(0)
             return httpx.Response(200, json=[
@@ -85,11 +104,20 @@ class FakeBaseRpc:
             return {"jsonrpc": "2.0", "id": ident, "result": hex(self.chain_id)}
         if method == "eth_gasPrice":
             return {"jsonrpc": "2.0", "id": ident, "result": hex(self.gas_price)}
-        assert method == "eth_call", method
         params = call["params"]
         assert isinstance(params, list)
+        if method == "eth_getCode":
+            address = str(params[0]).lower()
+            known = address in DECIMALS or address == QUOTER.lower()
+            code = "0x6080604052" if known and address not in self.no_code else "0x"
+            return {"jsonrpc": "2.0", "id": ident, "result": code}
+        assert method == "eth_call", method
         target = params[0]
         assert isinstance(target, dict)
+        if target["data"] == "0x313ce567":
+            address = str(target["to"]).lower()
+            value = self.decimals.get(address, DECIMALS[address])
+            return {"jsonrpc": "2.0", "id": ident, "result": "0x" + _word(value)}
         assert target["to"] == QUOTER
         amount = self._quote(str(target["data"]))
         if amount is None:

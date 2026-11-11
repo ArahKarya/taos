@@ -43,7 +43,7 @@ def test_valid_evm_profile_with_defaults() -> None:
     assert venue.market == "spot"
     assert venue.rpc_url is None  # = RPC publik Base
     assert venue.quoter_address is None  # = QuoterV2 resmi Base
-    assert venue.fee_tiers == (100, 500, 3000, 10000)
+    assert venue.fee_tiers == (500, 3000)
     assert venue.tokens["USDC"].token_id == USDC["address"]
 
 
@@ -134,45 +134,69 @@ def test_allowlist_rules_apply_to_evm_too() -> None:
 def test_evm_defaults_fit_the_base_rpc_budget_and_default_staleness() -> None:
     venue = _config().venues["uni"]
 
-    assert (venue.quote_ttl_s, venue.book_multiples) == (5, (1, 2))
+    assert (venue.quote_ttl_s, venue.book_multiples) == (5, (1,))
+    assert venue.fee_tiers == (500, 3000)  # 5 item per quote
     assert venue.quote_notional == 500
-    explicit = _config({"quote_ttl_s": 10, "book_multiples": [1]},
+    explicit = _config({"quote_ttl_s": 10},
                        risk={"allowlist": {"uni": ["WETH/USDC"]}, "max_price_age_s": 15,
                              "stop_attach_timeout_s": 15})  # fmt: skip
-    assert (explicit.venues["uni"].quote_ttl_s, explicit.venues["uni"].book_multiples) == (10, (1,))
+    assert explicit.venues["uni"].quote_ttl_s == 10
     assert _issues(explicit) == {}
 
 
-def test_feed_budget_needs_a_long_enough_quote_ttl() -> None:
-    reason = _issues(_config({"quote_ttl_s": 3}))["venues.uni.quote_ttl_s"]
+ALL_TIERS = [100, 500, 3000, 10000]  # 9 item per quote
+
+
+def test_feed_budget_counts_batch_items() -> None:
+    reason = _issues(_config({"quote_ttl_s": 1, "fee_tiers": ALL_TIERS}))["venues.uni.quote_ttl_s"]
 
     assert "Base public RPC" in reason
+    assert "18 Base public RPC JSON-RPC items" in reason  # beli + jual x 9 item
     assert "rate budget" in reason
-    assert ">= 4" in reason
+    assert ">= 2" in reason
+    assert "venues.uni.quote_ttl_s" not in _issues(_config({"quote_ttl_s": 1}))  # 10 item muat
 
 
 def test_book_levels_must_fit_the_order_lane() -> None:
-    reason = _issues(_config({"book_multiples": [1, 2, 3]}))["venues.uni.book_multiples"]
+    reason = _issues(_config({"book_multiples": [1, 2]}))["venues.uni.book_multiples"]
 
-    assert "rate budget" in reason
-    assert "at most 2 level" in reason
+    assert "15 Base public RPC JSON-RPC items" in reason  # (2 + 1) quote x 5 item
+    assert "at most 1 level" in reason
+    assert _issues(_config({"book_multiples": [1, 2], "fee_tiers": [500]})) == {}  # 3 x 3 item
 
 
 def test_symbols_per_venue_follow_the_feed_budget() -> None:
     tokens = {"WETH": WETH, "USDC": USDC, "CBBTC": CBBTC}
     two = {"allowlist": {"uni": ["WETH/USDC", "CBBTC/USDC"]}}
+    busy = {"tokens": tokens, "fee_tiers": ALL_TIERS, "quote_ttl_s": 2}
 
-    assert "one symbol" in _issues(_config({"tokens": tokens}, risk=two))["risk.allowlist.uni"]
-    slower = _config({"tokens": tokens, "quote_ttl_s": 10},
-                     risk={**two, "max_price_age_s": 15, "stop_attach_timeout_s": 15})  # fmt: skip
-    assert _issues(slower) == {}  # 10 s: 2 permintaan feed per simbol, 6 slot = 3 simbol
+    assert "one symbol" in _issues(_config(busy, risk=two))["risk.allowlist.uni"]
+    assert _issues(_config({**busy, "quote_ttl_s": 4}, risk=two)) == {}  # 2 x 18 <= 4 x 10
 
 
 def test_cached_quote_must_stay_fresh_for_risk_and_guardian() -> None:
-    issues = _issues(_config({"quote_ttl_s": 10, "book_multiples": [1]}))
+    issues = _issues(_config({"quote_ttl_s": 10}))
 
     assert "max_price_age_s" in issues["risk.max_price_age_s"]
     assert "stop_attach_timeout_s" in issues["risk.stop_attach_timeout_s"]
+
+
+def test_freshness_counts_the_wait_between_legs() -> None:
+    # 9 item per quote: beli + jual (18) tidak muat jalur feed 10 sekaligus -> leg jual menunggu
+    # 1 s, dan umur quote (leg tertua) bertambah 1 s (review #136 M1e).
+    assert _issues(_config({"quote_ttl_s": 6})) == {}
+    issues = _issues(_config({"quote_ttl_s": 6, "fee_tiers": ALL_TIERS}))
+
+    assert ">= 11" in issues["risk.max_price_age_s"]
+
+
+def test_evm_fields_on_non_evm_venues_and_base_url_on_base_are_rejected() -> None:
+    cex = TaosConfig.model_validate({"venues": {"paper": {
+        "type": "paper", "rpc_url": "https://x.org", "fee_tiers": [500]}}})  # fmt: skip
+    issues = _issues(cex)
+    assert "EVM DEX" in issues["venues.paper.rpc_url"]
+    assert "venues.paper.fee_tiers" in issues
+    assert "chain base" in _issues(_config({"base_url": "https://x.org"}))["venues.uni.base_url"]
 
 
 def test_weth_as_quote_token_is_refused() -> None:

@@ -282,15 +282,26 @@ def test_exhausted_order_lane_is_a_backoff_not_a_venue_error(conn: object) -> No
     clock = Clock()
     fake = _fake()
     venue = _venue(conn, fake, clock)
-    for cid in "abcd":  # jalur order RPC publik Base: 4 permintaan / 10 s
+    for cid in "ab":  # jalur order RPC publik Base: 10 item / 1 s = 2 quote x 5 item
         assert venue.place(_order(cid, qty=D("0.01"))).accepted
     calls = fake.calls()
 
     with pytest.raises(VenueBackoffError):  # slot habis: gagal cepat, tidak tidur
-        venue.place(_order("e", qty=D("0.01")))
+        venue.place(_order("c", qty=D("0.01")))
     assert fake.calls() == calls
-    clock.advance(10)
-    assert venue.place(_order("e", qty=D("0.01"))).accepted
+    clock.advance(1)
+    assert venue.place(_order("c", qty=D("0.01"))).accepted
+
+
+def test_rate_limited_item_holds_the_order_without_a_swap(conn: object) -> None:
+    fake = _fake()
+    venue = _venue(conn, fake)
+    fake.limited_items = {2}  # satu item tier di batch fill kena -32007
+
+    with pytest.raises(VenueBackoffError, match="request limit"):
+        venue.place(_order("c", qty=D("0.01")))
+    assert venue.get_order("c") is None
+    assert _bal(venue, "USDC") == D(10_000)
 
 
 def test_no_fresh_quote_is_a_backoff(conn: object) -> None:

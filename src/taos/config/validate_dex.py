@@ -2,9 +2,11 @@
 
 Satu set aturan untuk semua chain; yang berbeda per chain hanya penyedia quote (budget lajunya),
 token native pembayar fee, dan field khusus chain:
-- `solana`: Jupiter lite-api (feed 3 + order 2 / 10 s), token native SOL;
-- `base`: RPC publik Base untuk Uniswap v3 QuoterV2 (feed 6 + order 4 / 10 s, satu batch = satu
-  permintaan), token native = WETH (gas dibayar ETH).
+- `solana`: Jupiter lite-api, satuan = permintaan HTTP (feed 3 + order 2 / 10 s), token native
+  SOL;
+- `base`: RPC publik Base untuk Uniswap v3 QuoterV2, satuan = ITEM JSON-RPC (penyedia membatasi
+  ~25 item/s, tiap item batch dihitung; budget 20 item/s = feed 10 + order 10). Bobot satu quote =
+  1 (`eth_gasPrice`) + 2 x jumlah `fee_tiers` (default 5). Token native = WETH (gas dibayar ETH).
 """
 
 import math
@@ -22,6 +24,7 @@ BUDGETS: dict[str, DexBudget] = {SOLANA: JUPITER_BUDGET, "base": BASE_RPC_BUDGET
 _NATIVE_NAMES = {SOLANA: "SOL", "base": "WETH"}
 _EVM_ONLY_FIELDS = ("rpc_url", "quoter_address", "fee_tiers")
 _SOLANA_ONLY_FIELDS = ("priority_fee_lamports",)
+_NON_EVM_DEX_FIELDS = ("base_url", *_SOLANA_ONLY_FIELDS)  # base_url = REST Jupiter/CEX
 _NUMBER_WORDS = {1: "one symbol", 2: "two symbols", 3: "three symbols"}
 
 
@@ -32,6 +35,7 @@ def check_dex(config: TaosConfig) -> list[ConfigIssue]:
             if venue.tokens:
                 issues.append(ConfigIssue(f"venues.{name}.chain", "tokens are only used by DEX"
                                           " venues; set chain: solana or base"))  # fmt: skip
+            issues.extend(_foreign_fields(name, venue, _EVM_ONLY_FIELDS, "EVM DEX venues"))
             continue
         issues.extend(_dex_shape(name, venue))
         issues.extend(_dex_chain_fields(name, venue))
@@ -61,12 +65,27 @@ def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
 
 def _dex_chain_fields(name: str, venue: VenueConfig) -> list[ConfigIssue]:
     """Field khusus chain lain kemungkinan besar salah salin profil: tolak, jangan diabaikan."""
-    foreign = _EVM_ONLY_FIELDS if venue.chain == SOLANA else _SOLANA_ONLY_FIELDS
+    foreign = _EVM_ONLY_FIELDS if venue.chain == SOLANA else _NON_EVM_DEX_FIELDS
+    return _foreign_fields(name, venue, foreign, f"chain {venue.chain}")
+
+
+def _foreign_fields(
+    name: str, venue: VenueConfig, fields: tuple[str, ...], owner: str
+) -> list[ConfigIssue]:
+    # Dibanding default (bukan `model_fields_set`): `config dump` menulis semua field, termasuk
+    # default, jadi hanya nilai yang benar-benar diubah yang salah tempat.
+    label = owner if owner.startswith("chain") else f"venues other than {owner}"
+    defaults = type(venue).model_fields
     return [
-        ConfigIssue(f"venues.{name}.{field}", f"not used by chain {venue.chain}")
-        for field in foreign
-        if field in venue.model_fields_set
+        ConfigIssue(f"venues.{name}.{field}", f"not used by {label}")
+        for field in fields
+        if getattr(venue, field) != defaults[field].get_default(call_default_factory=True)
     ]
+
+
+def quote_weight(venue: VenueConfig) -> int:
+    """Unit budget satu quote: 1 permintaan Jupiter, atau item batch QuoterV2 (gas + 2/tier)."""
+    return 1 if venue.chain == SOLANA else 1 + 2 * len(venue.fee_tiers)
 
 
 def _dex_registry(name: str, venue: VenueConfig) -> list[ConfigIssue]:
@@ -100,7 +119,7 @@ def _dex_allowlist(config: TaosConfig, name: str, venue: VenueConfig) -> list[Co
     field = f"risk.allowlist.{name}"
     symbols = config.risk.allowlist.get(name, ())
     budget = BUDGETS[_chain(venue)]
-    fits = budget.max_symbols(venue.quote_ttl_s)
+    fits = budget.max_symbols(venue.quote_ttl_s, quote_weight(venue))
     issues: list[ConfigIssue] = []
     if len(symbols) > fits:
         # Budget laju gratis (review #132 H1): jalur feed hanya muat sekian simbol.
@@ -163,30 +182,38 @@ def _dex_limits(config: TaosConfig, name: str, venue: VenueConfig) -> list[Confi
     return issues
 
 
-def _min_ttl(budget: DexBudget, symbols: int) -> int:
+def _min_ttl(budget: DexBudget, symbols: int, weight: int) -> int | None:
     """TTL terkecil (s) yang membuat feed `symbols` simbol muat di jalur feed."""
-    refreshes = budget.feed_calls // (symbols * budget.calls_per_level)
-    return math.ceil(budget.window_s / max(refreshes, 1))
+    for ttl in range(1, 601):
+        if budget.feed_calls_per_window(ttl, symbols, weight) <= budget.feed_capacity(ttl):
+            return ttl
+    return None
 
 
 def _dex_budget(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
-    budget = BUDGETS[_chain(venue)]
-    window, provider = f"{budget.window_s:g} s", budget.provider
+    budget, weight = BUDGETS[_chain(venue)], quote_weight(venue)
+    window, provider, unit = f"{budget.window_s:g} s", budget.provider, budget.unit
+    if weight > min(budget.feed_calls, budget.order_calls):
+        reason = (f"one quote is {weight} {unit}; the free rate budget allows"
+                  f" {budget.order_calls} per {window}")  # fmt: skip
+        return [ConfigIssue(f"venues.{name}.fee_tiers", reason)]
     issues: list[ConfigIssue] = []
     symbols = max(len(config.risk.allowlist.get(name, ())), 1)
-    feed = budget.feed_calls_per_window(venue.quote_ttl_s, symbols)
-    if feed > budget.feed_calls:
+    ttl = venue.quote_ttl_s
+    feed = budget.feed_calls_per_window(ttl, symbols, weight)
+    if feed > budget.feed_capacity(ttl):
         issues.append(ConfigIssue(
             f"venues.{name}.quote_ttl_s",
-            f"price feed needs {feed} {provider} requests per {window}; the free rate budget"
-            f" reserves {budget.feed_calls} (raise quote_ttl_s to >= {_min_ttl(budget, symbols)})",
+            f"price feed needs {feed} {provider} {unit} per {max(ttl, budget.window_s):g} s; the"
+            f" free rate budget reserves {budget.feed_capacity(ttl)} (raise quote_ttl_s to >="
+            f" {_min_ttl(budget, symbols, weight)})",
         ))  # fmt: skip
-    order = budget.order_calls_per_trade(len(venue.book_multiples))
+    order = budget.order_calls_per_trade(len(venue.book_multiples), weight)
     if order > budget.order_calls:
-        levels = (budget.order_calls - 1) // budget.calls_per_level + 1
+        levels = (budget.order_calls // weight - 1) // budget.calls_per_level + 1
         issues.append(ConfigIssue(
             f"venues.{name}.book_multiples",
-            f"an order needs {order} {provider} requests; the free rate budget leaves"
+            f"an order needs {order} {provider} {unit}; the free rate budget leaves"
             f" {budget.order_calls} per {window} (use at most {levels} level(s); raise"
             " quote_notional for more R13 depth)",
         ))  # fmt: skip
@@ -195,7 +222,11 @@ def _dex_budget(config: TaosConfig, name: str, venue: VenueConfig) -> list[Confi
 
 def _dex_freshness(config: TaosConfig, venue: VenueConfig) -> list[ConfigIssue]:
     """Quote ter-cache tidak boleh basi bagi R4 (feed harga) maupun guardian (review H1)."""
-    risk, ttl = config.risk, venue.quote_ttl_s
+    risk = config.risk
+    # Bila beli + jual satu pembaruan tidak muat sekaligus di jalur feed, leg kedua menunggu satu
+    # jendela; stempel quote = leg tertua, jadi tunggu itu menambah umur quote (review #136 M1e).
+    wait = math.ceil(BUDGETS[_chain(venue)].leg_wait_s(quote_weight(venue)))
+    ttl = venue.quote_ttl_s + wait
     issues: list[ConfigIssue] = []
     need_age = ttl + config.marketdata.poll_interval_s + FRESHNESS_MARGIN_S
     if risk.max_price_age_s < need_age:

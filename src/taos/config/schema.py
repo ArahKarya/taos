@@ -19,7 +19,7 @@ from pydantic import (
 )
 
 from taos.config.signer_schema import SignerConfig
-from taos.domain.evm import UNISWAP_V3_FEE_TIERS, is_checksum_address
+from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
@@ -28,7 +28,7 @@ VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
 # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44). base = EVM, Uniswap v3 (B47).
 Chain = Literal["solana", "base"]
-EVM_DEX_DEFAULTS: dict[str, object] = {"quote_ttl_s": 5, "book_multiples": (1, 2)}
+EVM_DEX_DEFAULTS: dict[str, object] = {"quote_ttl_s": 5}
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
 
@@ -236,25 +236,28 @@ class VenueConfig(BaseModel):
     rpc_url: str | None = Field(
         default=None,
         pattern=r"^https://\S+$",
-        description="DEX EVM: RPC JSON-RPC (read-only eth_call); kosong = RPC publik chain",
+        description="DEX EVM: RPC JSON-RPC (read-only eth_call); kosong = RPC publik chain;"
+        " jangan menaruh kunci API di URL",
     )
     quoter_address: Annotated[str, AfterValidator(_check_address)] | None = Field(
         default=None,
         description="DEX EVM: kontrak Uniswap v3 QuoterV2; kosong = deployment resmi chain",
     )
     fee_tiers: tuple[StrictInt, ...] = Field(
-        default=UNISWAP_V3_FEE_TIERS,
+        default=DEFAULT_FEE_TIERS,
         min_length=1,
         max_length=4,
-        description="DEX EVM: tier fee pool Uniswap v3 yang dicoba (100/500/3000/10000)",
+        description="DEX EVM: tier fee pool Uniswap v3 yang dicoba (dari 100/500/3000/10000;"
+        " tiap tier menambah 2 item RPC per quote)",
     )
 
     @model_validator(mode="before")
     @classmethod
     def _evm_dex_defaults(cls, data: object) -> object:
-        # Budget RPC publik Base (feed 6 + order 4 / 10 s) lebih longgar dari Jupiter: quote
-        # 5 s (4 permintaan feed / 10 s) dan book 2 level (3 permintaan order) tetap muat, dan
-        # quote 5 s cukup segar untuk batas basi default risk (10 s). Nilai eksplisit menang.
+        # Budget RPC publik Base (20 item/s: feed 10 + order 10; quote default 5 item): quote
+        # 5 s memakai 10 item feed per 5 s per simbol dan cukup segar untuk batas basi default
+        # risk (10 s). Book tetap 1 level (fill + potongan exit = 10 item order). Nilai eksplisit
+        # menang.
         if not isinstance(data, dict):
             return data
         fields = cast("dict[str, object]", data)

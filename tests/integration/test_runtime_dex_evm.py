@@ -29,7 +29,6 @@ venues:
     chain: base
     slippage_bps: 80
     quote_notional: 50
-    book_multiples: [1, 20]
     fee_tiers: [500, 3000]
     tokens:
       WETH: {{address: "{WETH}", decimals: 18, reference: ETH/USDT}}
@@ -106,6 +105,27 @@ def test_base_venue_refuses_non_uniswap_source() -> None:
     with pytest.raises(RuntimeConfigError, match="Uniswap v3"):
         build_paper_runtime("uni", source=Reference(clock), clock=clock,  # type: ignore[arg-type]
                             with_cache=False)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("fake", "message"),
+    [
+        (FakeBaseRpc(decimals={USDC.lower(): 18}), "USDC: decimals\\(\\) on chain is 18"),
+        (FakeBaseRpc(no_code={WETH.lower()}), "WETH: no contract"),
+    ],
+)
+def test_runtime_refuses_a_venue_whose_tokens_do_not_check_out(
+    fake: FakeBaseRpc, message: str
+) -> None:
+    _profile()
+    clock = Clock()
+    tokens = {"WETH": Token("WETH", WETH, 18, "ETH/USDT", chain="base"),
+              "USDC": Token("USDC", USDC, 6, chain="base")}  # fmt: skip
+    source = UniswapV3QuoteSource(tokens, Reference(clock), client=fake.client(), clock=clock,
+                                  sleep=lambda _s: None)  # fmt: skip
+
+    with pytest.raises(RuntimeConfigError, match=f"on-chain token check failed: {message}"):
+        build_paper_runtime("uni", source=source, clock=clock, with_cache=False)
 
 
 def test_guardian_closes_evm_position_when_price_drops() -> None:

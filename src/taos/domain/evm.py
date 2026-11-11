@@ -20,6 +20,8 @@ ETH_DECIMALS = 18
 TX_BASE_GAS = 21_000
 # Tier fee pool Uniswap v3 (hundredths of a bip): 0.01%, 0.05%, 0.3%, 1%.
 UNISWAP_V3_FEE_TIERS = (100, 500, 3000, 10000)
+# Default: tier likuid utama (0.05% dan 0.3%) -> batch quote 5 item (budget item RPC publik Base).
+DEFAULT_FEE_TIERS = (500, 3000)
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 

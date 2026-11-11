@@ -1,6 +1,7 @@
 """F7-4: sumber data Uniswap v3 QuoterV2 di Base (eth_call batch, tier terbaik, impact, gas)."""
 
 import json
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
@@ -11,7 +12,7 @@ from taos.domain.onchain import Token
 from taos.domain.types import Candle, PriceQuote
 from taos.llm.retry import RetryPolicy
 from taos.marketdata.dex_quotes import RateBudgetError
-from taos.marketdata.evm_rpc import BASE_RPC_BUDGET, EvmRpcClient, RpcCall
+from taos.marketdata.evm_rpc import EvmRpcClient, RpcCall
 from taos.marketdata.source import MarketDataError
 from taos.marketdata.uniswap_v3 import (
     UniswapV3QuoteSource,
@@ -24,6 +25,7 @@ from tests.unit.marketdata.uniswap_fake import (
     LIVE_EXACT_IN_CALLDATA,
     LIVE_EXACT_IN_RESULT,
     LIVE_SQRT_PRICE,
+    QUOTER,
     USDC,
     WETH,
     FakeBaseRpc,
@@ -63,15 +65,26 @@ class Reference:
 
 
 def _source(
-    fake: FakeBaseRpc, clock: Clock | None = None, **settings: object
+    fake: FakeBaseRpc,
+    clock: Clock | None = None,
+    monotonic: Callable[[], float] | None = None,
+    **settings: object,
 ) -> tuple[UniswapV3QuoteSource, list[float]]:
+    """Tanpa `monotonic`: jendela laju selalu kosong (waktu maju 100 s per panggilan)."""
     sleeps: list[float] = []
+    ticks = iter(range(0, 10**9, 100))
     source = UniswapV3QuoteSource(
         TOKENS, Reference(), settings=UniswapV3Settings(**settings),  # type: ignore[arg-type]
         client=fake.client(), clock=clock or Clock(), sleep=sleeps.append,
-        monotonic=lambda: 0.0, retry=RetryPolicy(max_attempts=3, base_delay=1, max_delay=10),
+        monotonic=monotonic or (lambda: float(next(ticks))),
+        retry=RetryPolicy(max_attempts=3, base_delay=1, max_delay=10),
     )  # fmt: skip
     return source, sleeps
+
+
+def _fixed(fake: FakeBaseRpc) -> tuple[UniswapV3QuoteSource, list[float]]:
+    """Jendela laju tidak bergerak (monotonic tetap 0): budget habis terlihat."""
+    return _source(fake, monotonic=lambda: 0.0)
 
 
 # --- ABI ---------------------------------------------------------------------------------------
@@ -146,10 +159,10 @@ def test_tie_goes_to_the_lowest_fee_tier() -> None:
 
 
 def test_reverted_tiers_are_skipped_and_all_reverted_fails_closed() -> None:
-    fake = FakeBaseRpc(tiers={10000: D(1980)}, impact_per_quote=D(0))
+    fake = FakeBaseRpc(tiers={3000: D(1980)}, impact_per_quote=D(0))
     source, _ = _source(fake)
 
-    assert source.swap_quote("WETH", "USDC", D(1)).fee_tier == 10000
+    assert source.swap_quote("WETH", "USDC", D(1)).fee_tier == 3000
     fake.tiers = {}
     with pytest.raises(MarketDataError, match="no Uniswap v3 pool") as caught:
         source.swap_quote("WETH", "USDC", D(1))
@@ -162,7 +175,7 @@ def test_only_configured_fee_tiers_are_asked() -> None:
 
     assert source.swap_quote("WETH", "USDC", D(1)).fee_tier == 500
     (batch,) = fake.requests
-    assert len(batch) == 2 + 2  # chain id, gas price, quote order + quote acuan
+    assert len(batch) == 1 + 2 + 1  # gas price, quote order + acuan, chain id (batch pertama)
 
 
 def test_gas_fee_is_estimate_plus_base_gas_times_gas_price_in_eth() -> None:
@@ -282,36 +295,146 @@ def test_json_rpc_rate_limit_inside_batch_is_a_budget_error() -> None:
 
 def test_order_lane_fails_fast_after_its_budget() -> None:
     fake = FakeBaseRpc()
-    source, sleeps = _source(fake)  # monotonic tetap 0: jendela tidak bergerak
+    source, sleeps = _fixed(fake)  # jendela tidak bergerak
+    source.verify_tokens()  # chain id sudah dicek: quote order = 5 item
+    calls = fake.calls()
 
-    for _ in range(BASE_RPC_BUDGET.order_calls):
+    for _ in range(2):  # 2 x 5 item = jalur order 10 item / 1 s (fill + potongan exit)
         source.swap_quote("WETH", "USDC", D(1))
     with pytest.raises(RateBudgetError, match="Base public RPC rate budget"):
         source.swap_quote("WETH", "USDC", D(1))
     assert sleeps == []
-    assert fake.calls() == BASE_RPC_BUDGET.order_calls
+    assert fake.calls() == calls + 2
 
 
 def test_feed_keeps_working_when_order_lane_is_exhausted() -> None:
     fake = FakeBaseRpc()
-    source, _ = _source(fake)
-    for _ in range(BASE_RPC_BUDGET.order_calls):
+    source, _ = _fixed(fake)
+    source.verify_tokens()
+    for _ in range(2):
         source.swap_quote("WETH", "USDC", D(1))
 
     assert source.quote("WETH/USDC").bid > 0
 
 
-def test_feed_lane_waits_for_a_slot() -> None:
-    clock = Clock()
+def test_lane_weight_is_the_batch_item_count() -> None:
     fake = FakeBaseRpc()
-    source, sleeps = _source(fake, clock)
-    for _ in range(3):  # 3 x 2 batch = 6 slot feed
-        source.quote("WETH/USDC")
-        clock.now += timedelta(seconds=11)  # quote kedaluwarsa; jendela monotonic tetap
+    source, sleeps = _fixed(fake)
 
-    source.quote("WETH/USDC")
+    source.quote("WETH/USDC")  # beli 6 item (+ chain id sekali), jual 5 item: 11 > 10 feed
 
-    assert sleeps == [10.0, 10.0]
+    assert [len(batch) for batch in fake.requests] == [6, 5]
+    assert sleeps == [1.0]  # leg jual menunggu satu jendela (1 s), di luar lock
+
+
+def test_default_quote_is_five_items_over_two_fee_tiers() -> None:
+    fake = FakeBaseRpc()
+    source, _ = _source(fake)
+    source.swap_quote("WETH", "USDC", D(1))
+
+    source.swap_quote("WETH", "USDC", D(1))
+
+    methods = [c["method"] for c in fake.requests[-1]]
+    assert methods == ["eth_gasPrice", *["eth_call"] * 4]  # tanpa eth_chainId lagi
+
+
+# --- review #136 M1: batas laju RPC publik Base -------------------------------------------------
+
+
+def test_item_rate_limit_is_a_budget_error_on_the_order_lane() -> None:
+    fake = FakeBaseRpc(limited_items={1})
+    source, sleeps = _source(fake)
+
+    with pytest.raises(RateBudgetError, match="request limit"):
+        source.swap_quote("WETH", "USDC", D(1))
+    assert sleeps == []
+    assert fake.calls() == 1
+
+
+def test_partially_rate_limited_batch_fails_the_whole_quote() -> None:
+    # Hanya item tier 3000 yang kena -32007: tier 500 TIDAK boleh dipilih seolah 3000 revert.
+    fake = FakeBaseRpc(tiers={500: D(2000), 3000: D(2100)}, impact_per_quote=D(0),
+                       limited_items={3})  # fmt: skip
+    source, _ = _source(fake)
+
+    with pytest.raises(RateBudgetError):
+        source.swap_quote("WETH", "USDC", D(1))
+    assert source.swap_quote("WETH", "USDC", D(1)).fee_tier == 3000  # tanpa batas: tier terbaik
+
+
+def test_feed_retries_item_rate_limits() -> None:
+    fake = FakeBaseRpc(limited_items={0})
+    source, sleeps = _source(fake)
+
+    assert source.quote("WETH/USDC").bid > 0
+    assert sleeps == [1]
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_single_object_error_body_is_a_rate_limit_not_malformed(status: int) -> None:
+    body = {"jsonrpc": "2.0", "id": None,
+            "error": {"code": -32007, "message": "25/second request limit reached"}}  # fmt: skip
+    client = EvmRpcClient("https://rpc.test", client=httpx.Client(transport=httpx.MockTransport(
+        lambda _r: httpx.Response(status, json=body))))  # fmt: skip
+
+    with pytest.raises(RateBudgetError) as caught:
+        client.batch([RpcCall("eth_chainId")], blocking=False)
+    assert caught.value.transient
+
+
+def test_single_object_non_rate_limit_error_is_transient() -> None:
+    fake = FakeBaseRpc(whole_error={"code": -32603, "message": "internal error"})
+    client = EvmRpcClient("https://rpc.test", client=fake.client())
+
+    with pytest.raises(MarketDataError, match="internal error") as caught:
+        client.batch([RpcCall("eth_chainId")], blocking=False)
+    assert caught.value.transient
+    assert not isinstance(caught.value, RateBudgetError)
+
+
+@pytest.mark.parametrize("message", ["25/second request limit reached", "rate limit exceeded"])
+def test_rate_limit_is_recognised_by_message(message: str) -> None:
+    body = [{"jsonrpc": "2.0", "id": 0, "error": {"code": -32000, "message": message}}]
+    client = EvmRpcClient("https://rpc.test", client=httpx.Client(transport=httpx.MockTransport(
+        lambda _r: httpx.Response(200, json=body))))  # fmt: skip
+
+    with pytest.raises(RateBudgetError):
+        client.batch([RpcCall("eth_chainId")], blocking=False)
+
+
+# --- review #136 L1: token terdaftar dicek on-chain ---------------------------------------------
+
+
+def test_verify_tokens_accepts_real_contracts_with_matching_decimals() -> None:
+    fake = FakeBaseRpc()
+    source, _ = _source(fake)
+
+    source.verify_tokens()
+
+    methods = [c["method"] for batch in fake.requests for c in batch]
+    assert methods.count("eth_getCode") == 1 + len(TOKENS)  # QuoterV2 + tiap token
+
+
+def test_verify_tokens_refuses_address_without_contract() -> None:
+    fake = FakeBaseRpc(no_code={CBBTC.lower()})
+
+    with pytest.raises(MarketDataError, match="CBBTC: no contract") as caught:
+        _source(fake)[0].verify_tokens()
+    assert not caught.value.transient
+
+
+def test_verify_tokens_refuses_wrong_decimals() -> None:
+    fake = FakeBaseRpc(decimals={USDC.lower(): 18})
+
+    with pytest.raises(MarketDataError, match="USDC: decimals\\(\\) on chain is 18, config says 6"):
+        _source(fake)[0].verify_tokens()
+
+
+def test_verify_tokens_refuses_wrong_chain_and_missing_quoter() -> None:
+    with pytest.raises(MarketDataError, match="chain 1"):
+        _source(FakeBaseRpc(chain_id=1))[0].verify_tokens()
+    with pytest.raises(MarketDataError, match="no QuoterV2"):
+        _source(FakeBaseRpc(no_code={QUOTER.lower()}))[0].verify_tokens()
 
 
 def test_quote_timestamp_is_the_older_leg() -> None:
@@ -354,6 +477,22 @@ def test_malformed_batch_responses_fail_closed(body: object) -> None:
     with pytest.raises(MarketDataError, match="malformed") as caught:
         client.batch([RpcCall("eth_chainId")])
     assert not caught.value.transient
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        [{"jsonrpc": "2.0", "id": 0, "result": "0x1"}],  # 1 item untuk 2 permintaan
+        [{"jsonrpc": "2.0", "id": 0, "result": "0x1"}] * 2,  # id ganda
+        [{"jsonrpc": "2.0", "id": i, "result": "0x1"} for i in range(3)],  # item lebih
+    ],
+)
+def test_batch_length_and_ids_must_match_the_request(body: object) -> None:
+    client = EvmRpcClient("https://rpc.test", client=httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=body))))  # fmt: skip
+
+    with pytest.raises(MarketDataError, match="malformed"):
+        client.batch([RpcCall("eth_chainId"), RpcCall("eth_gasPrice")])
 
 
 def test_network_error_is_transient() -> None:
