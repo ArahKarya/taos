@@ -107,6 +107,9 @@ class StrategySpec(BaseModel):
     version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")
     status: Literal["draft", "active", "watch", "archived"] = "draft"
     pinned: bool = False  # kurator tidak pernah mengubah strategi yang di-pin (FR-SKL-04)
+    # Perps (F6, B36): arah yang boleh dibuka; selain `long` hanya sah di venue perps.
+    sides: Literal["long", "short", "both"] = "long"
+    leverage: Positive | None = None  # perps: leverage order pembuka (<= risk.max_leverage)
     created_by: Literal["operator", "agent"] = "operator"
     decision_mode: DecisionMode = "script"
     signals: tuple[SignalSpec, ...] = Field(min_length=1, max_length=5)

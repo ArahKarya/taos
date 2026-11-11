@@ -31,6 +31,7 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         stop_loss: str | None = None,
         limit_price: str | None = None,
         trigger_price: str | None = None,
+        leverage: str | None = None,
         rationale: str = "",
     ) -> dict[str, object]:
         _one_entry_per_signal(ctx, side)
@@ -43,6 +44,7 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
             stop_loss=stop_loss,
             limit_price=limit_price,
             trigger_price=trigger_price,
+            leverage=leverage,
             rationale=rationale,
         )
         return _result(oms.submit(intent), oms)
@@ -113,11 +115,14 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
     limit_price: str | None,
     trigger_price: str | None,
     rationale: str,
+    leverage: str | None = None,
 ) -> OrderIntent:
     amount = to_decimal(qty, "qty")
     limit = to_decimal(limit_price, "limit_price") if limit_price else None
     trigger = to_decimal(trigger_price, "trigger_price") if trigger_price else None
     stop = to_decimal(stop_loss, "stop_loss") if stop_loss else None
+    # Leverage hanya usulan: R11/R12 Risk Engine yang memutuskan (perps, B35).
+    lever = to_decimal(leverage, "leverage") if leverage else None
     rules = _rules_for(ctx, symbol)
     if rules is not None:
         amount = floor_to_step(amount, rules.lot_size)
@@ -137,6 +142,7 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
         limit_price=limit,
         trigger_price=trigger,
         attached_stop_loss=stop,
+        leverage=lever,
         origin="agent",  # dipaksa kode; model tidak bisa memilih origin (FR-SEC-07)
         strategy_id=ctx.strategy_id,
         signal_id=ctx.signal_id,
@@ -223,7 +229,8 @@ def _register(
         (
             "propose_order",
             "Propose an order. The Risk Engine decides; read 'approved', 'status' and 'reason'. "
-            "Opening orders need stop_loss. Amounts are decimal strings.",
+            "Opening orders need stop_loss. Amounts are decimal strings. On perpetual futures "
+            "'sell' with no position opens a short; leverage (default 1) is capped by risk limits.",
             {
                 "symbol": _SYMBOL,
                 "side": {"type": "string", "enum": ["buy", "sell"]},
@@ -232,6 +239,7 @@ def _register(
                 "stop_loss": decimal,
                 "limit_price": decimal,
                 "trigger_price": decimal,
+                "leverage": decimal,
                 "rationale": {"type": "string", "maxLength": 2000},
             },
             ["symbol", "side", "type", "qty"],

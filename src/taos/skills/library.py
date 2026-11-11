@@ -1,6 +1,9 @@
 """Pustaka sinyal, stop, dan sizing bawaan (F2-8). Fungsi murni atas candle TERTUTUP.
 
-Spot long-only: sinyal menghasilkan `long` (masuk), `flat` (keluar), atau None (tidak ada aksi).
+Sinyal menghasilkan event `long` (bullish), `flat` (bearish), atau None. Runner menerjemahkannya
+menjadi aksi: di spot `long` = masuk, `flat` = keluar; di perps dengan `sides` yang mengizinkan
+short, `flat` saat tidak memegang posisi = buka short (F6, B36). Arah `short` hanya dipakai
+runner sebagai aksi buka short.
 Keputusan hanya memakai candle yang sudah tertutup, sehingga backtest dan paper melihat data
 yang sama (FR-SKL-06).
 """
@@ -22,7 +25,8 @@ from taos.skills.schema import (
     RsiReversion,
 )
 
-Direction = Literal["long", "flat"]
+Direction = Literal["long", "flat", "short"]
+Side = Literal["long", "short"]
 _HUNDRED = Decimal(100)
 
 
@@ -77,6 +81,25 @@ def exit_holds(spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candl
     return f"close below {spec.lookback}-bar low" if candles[-1].close < low else None
 
 
+def bullish_holds(
+    spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]
+) -> str | None:
+    """Cermin `exit_holds` untuk menutup short: kondisi bullish yang MASIH berlaku (F6)."""
+    closes = [c.close for c in candles]
+    if isinstance(spec, EmaCross):
+        fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
+        return f"EMA{spec.fast} above EMA{spec.slow}" if slow and fast[-1] > slow[-1] else None
+    if isinstance(spec, RsiReversion):
+        series = ind.rsi(closes, spec.period)
+        if series and series[-1] < spec.low:
+            return f"RSI{spec.period} below {_fmt(spec.low)}"
+        return None
+    if len(candles) < spec.lookback + 1:
+        return None
+    high = max(c.high for c in candles[-spec.lookback - 1 : -1])
+    return f"close above {spec.lookback}-bar high" if candles[-1].close > high else None
+
+
 def _ema_cross(spec: EmaCross, candles: Sequence[Candle]) -> SignalOutcome:
     closes = [c.close for c in candles]
     fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
@@ -117,28 +140,38 @@ def _breakout(spec: Breakout, candles: Sequence[Candle]) -> SignalOutcome:
     return SignalOutcome(None, f"close inside {spec.lookback}-bar range")
 
 
-def stop_price(spec: AtrStop | PctStop, entry: Decimal, candles: Sequence[Candle]) -> Decimal:
-    """Harga stop untuk posisi long. ValueError jika data tidak cukup (fail-closed)."""
+def stop_price(
+    spec: AtrStop | PctStop, entry: Decimal, candles: Sequence[Candle], side: Side = "long"
+) -> Decimal:
+    """Harga stop: di bawah entry untuk long, di atas untuk short (B36). ValueError jika data
+    tidak cukup (fail-closed)."""
+    sign = Decimal(-1) if side == "long" else Decimal(1)
     if isinstance(spec, PctStop):
-        return entry * (1 - spec.pct / _HUNDRED)
+        return entry * (1 + sign * spec.pct / _HUNDRED)
     series = ind.atr(candles, spec.period)
     if not series:
         raise ValueError("not enough candles for atr_stop")
-    stop = entry - series[-1] * spec.mult
+    stop = entry + sign * series[-1] * spec.mult
     if stop <= 0:
         raise ValueError("atr_stop is below zero; widen nothing, skip the trade")
     return stop
 
 
 def position_size(
-    spec: RiskPerTrade | FixedPct, *, equity: Decimal, entry: Decimal, stop: Decimal
+    spec: RiskPerTrade | FixedPct,
+    *,
+    equity: Decimal,
+    entry: Decimal,
+    stop: Decimal,
+    side: Side = "long",
 ) -> Decimal:
     """Qty base asset sebelum pembulatan lot. Risk Engine tetap memeriksa R8/R19."""
     if isinstance(spec, FixedPct):
         return equity * spec.pct / _HUNDRED / entry
-    distance = entry - stop
+    distance = entry - stop if side == "long" else stop - entry
     if distance <= 0:
-        raise ValueError("stop must be below entry for a long position")
+        raise ValueError(f"stop must be {'below' if side == 'long' else 'above'} entry "
+                         f"for a {side} position")  # fmt: skip
     return equity * spec.pct / _HUNDRED / distance
 
 
