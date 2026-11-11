@@ -45,6 +45,11 @@ Start = Annotated[str, typer.Option("--from", help="Awal periode, YYYY-MM-DD (UT
 End = Annotated[str, typer.Option("--to", help="Akhir periode (eksklusif), YYYY-MM-DD.")]
 Timeframe = Annotated[str | None, typer.Option("--timeframe", help="Ganti timeframe strategi.")]
 FeeBps = Annotated[str, typer.Option("--fee-bps", help="Fee per fill, bps.")]
+VenueFeeBps = Annotated[
+    str | None,
+    typer.Option("--fee-bps", help="Fee per fill, bps (bawaan: fee venue paper profil)."),
+]
+CsvPath = Annotated[Path | None, typer.Option("--csv", help="Tulis tabel ke file CSV.")]
 SlipBps = Annotated[str, typer.Option("--slippage-bps", help="Slippage konstan per fill, bps.")]
 AsJson = Annotated[bool, typer.Option("--json", help="Keluaran JSON (uang sebagai string).")]
 Grid = Annotated[
@@ -114,21 +119,23 @@ def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
 
 
-def _harness(
+def _harness(  # noqa: PLR0913, PLR0917 - opsi bersama sweep dan walk-forward
     base: BacktestRequest,
     grid: list[str] | None,
     objective: str,
     limits: tuple[str, int],
     jobs: int,
+    fee_bps: str | None,
 ) -> HarnessRequest:
     max_dd, min_trades = limits
+    fee = None if fee_bps is None else non_negative(fee_bps, "--fee-bps")
     try:
         drawdown = Decimal(max_dd)
     except InvalidOperation:
         raise ValueError("--max-dd must be a number") from None
     return HarnessRequest(
         base=base, grid=tuple(grid or ()), objective=objective, max_drawdown_pct=drawdown,
-        min_trades=min_trades, jobs=jobs,
+        min_trades=min_trades, jobs=jobs, fee_bps=fee,
     )  # fmt: skip
 
 
@@ -143,17 +150,15 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
     min_trades: MinTrades = MIN_TRADES,
     jobs: Jobs = 1,
-    csv_path: Annotated[
-        Path | None, typer.Option("--csv", help="Tulis tabel sweep ke file CSV.")
-    ] = None,
-    fee_bps: FeeBps = "10",
+    csv_path: CsvPath = None,
+    fee_bps: VenueFeeBps = None,
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
 ) -> None:
     """Semua kombinasi grid atas SATU periode. In-sample: bukan perkiraan kinerja."""
     try:
-        base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
-        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
+        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps))
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
     except ValueError as exc:
         raise _fail(exc) from None
     code = sweep_profile(request, write=typer.echo, as_json=as_json, csv_path=csv_path)
@@ -171,24 +176,31 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     step: Annotated[
         str | None, typer.Option("--step", help="Geser jendela (bawaan = --test).")
     ] = None,
+    holdout: Annotated[
+        str | None,
+        typer.Option("--holdout", help="Sisihkan periode terakhir, dinilai sekali, mis. 30d."),
+    ] = None,
     grid: Grid = None,
     objective: ObjectiveOpt = "return",
     max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
     min_trades: MinTrades = MIN_TRADES,
     jobs: Jobs = 1,
-    fee_bps: FeeBps = "10",
+    csv_path: CsvPath = None,
+    fee_bps: VenueFeeBps = None,
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
 ) -> None:
     """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
     try:
-        base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
-        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
+        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps))
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
         plan = WalkForwardPlan(
             train=parse_span(train),
             test=parse_span(test),
             step=parse_span(step) if step else None,
+            holdout=parse_span(holdout) if holdout else None,
         )
     except ValueError as exc:
         raise _fail(exc) from None
-    raise typer.Exit(walkforward_profile(request, plan, write=typer.echo, as_json=as_json))
+    code = walkforward_profile(request, plan, write=typer.echo, as_json=as_json, csv_path=csv_path)
+    raise typer.Exit(code)

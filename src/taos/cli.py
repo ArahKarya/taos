@@ -330,6 +330,20 @@ def status_command(
         )
     for venue, outcome in result.reconciliation.items():
         _echo_reconciliation(profile, venue, outcome)
+    _echo_unbooked_fees(profile)
+
+
+def _echo_unbooked_fees(profile: str) -> None:
+    """Fee swap Solana FAILED yang tidak dibukukan OMS (dibaca dari tabel swap, tanpa RPC)."""
+    from taos.dex_ops import unbooked_fee_lines  # noqa: PLC0415
+
+    try:
+        lines = unbooked_fee_lines(profile)
+    except (ConfigError, ProfileError, OSError) as exc:
+        typer.echo(f"unbooked swap fees unavailable: {exc}")
+        return
+    for line in lines:
+        typer.echo(line)
 
 
 @app.command("memory")
@@ -445,9 +459,28 @@ def dex_swaps_command(profile: ProfileOption) -> None:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
     for row in rows:
+        flag = " [SUSPECT at finalized]" if row.finality == "suspect" else ""
         typer.echo(f"{row.created_at:%Y-%m-%d %H:%M:%S} {row.client_order_id} {row.order.side}"
-                   f" {row.order.qty} {row.order.symbol} {row.status} {row.signature or '-'}"
-                   f" {row.reason}".rstrip())  # fmt: skip
+                   f" {row.order.qty} {row.order.symbol} {row.status}{flag}"
+                   f" {row.signature or '-'} {row.reason}".rstrip())  # fmt: skip
+    burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
+    if burned:
+        typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
+    _echo_token_account_check(profile)
+
+
+def _echo_token_account_check(profile: str) -> None:
+    """Saldo token di luar ATA wallet: diperingatkan, tidak pernah dihitung diam-diam."""
+    from taos.dex_ops import token_account_check  # noqa: PLC0415
+    from taos.signer.client import SignerUnavailableError  # noqa: PLC0415
+
+    try:
+        warnings = token_account_check(profile)
+    except (SignerUnavailableError, VenueError, RuntimeConfigError) as exc:
+        typer.echo(f"token account check skipped: {exc}")
+        return
+    for warning in warnings:
+        typer.echo(f"warning: {warning}")
 
 
 @dex_app.command("resolve")
@@ -594,9 +627,16 @@ def board_cancel_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
 def board_run_command(
     pipeline: Annotated[str, typer.Argument(help="Nama template di <profil>/pipelines/.")],
     profile: ProfileOption,
+    inline: Annotated[
+        bool,
+        typer.Option(
+            "--inline",
+            help="Kerjakan di foreground tanpa daemon (profil paper; ditolak bila daemon jalan).",
+        ),
+    ] = False,
 ) -> None:
-    """Antrikan satu run pipeline; dikerjakan oleh daemon `taos run`."""
-    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo))
+    """Antrikan satu run pipeline; dikerjakan daemon `taos run` (atau langsung dengan --inline)."""
+    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo, inline=inline))
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")

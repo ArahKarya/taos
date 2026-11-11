@@ -13,6 +13,7 @@ Hanya bagian `script` yang dijalankan: strategi mode LLM diuji sebagai strategi 
 """
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -48,7 +49,16 @@ from taos.venues.base import VenueCapabilities
 from taos.venues.paper import PaperVenue
 from taos.venues.paper_perp import PaperPerpVenue
 
-__all__ = ["BacktestData", "BacktestError", "BacktestOptions", "BacktestResult", "run_backtest"]
+__all__ = [
+    "BacktestData",
+    "BacktestError",
+    "BacktestOptions",
+    "BacktestResult",
+    "atr_gap_notes",
+    "candle_coverage",
+    "missing_candle_notes",
+    "run_backtest",
+]
 
 _BPS = Decimal(10_000)
 _CENT = Decimal("0.01")
@@ -73,6 +83,51 @@ def run_backtest(
         raise BacktestError(str(exc)) from None
     finally:
         conn.close()
+
+
+def candle_coverage(
+    data: BacktestData, symbol: str, timeframe: str, period: tuple[datetime, datetime]
+) -> tuple[int, int]:
+    """(candle yang ada, candle yang diharapkan) di dalam periode `[awal, akhir)`."""
+    start, end = period
+    span = timeframe_delta(timeframe)
+    present = {
+        c.open_time
+        for c in data.candles.get((symbol, timeframe), ())
+        if start <= c.open_time and c.open_time + span <= end
+    }
+    return len(present), int((end - start) / span)
+
+
+def missing_candle_notes(
+    data: BacktestData, symbols: Sequence[str], timeframe: str, period: tuple[datetime, datetime]
+) -> list[str]:
+    """Riwayat yang bolong atau lebih pendek dari periode tidak boleh lolos diam-diam."""
+    notes: list[str] = []
+    for symbol in symbols:
+        present, expected = candle_coverage(data, symbol, timeframe, period)
+        if present < expected:
+            notes.append(
+                f"{symbol}: {present} of {expected} candles in the period have data;"
+                " results cover those candles only"
+            )
+    return notes
+
+
+def atr_gap_notes(data: BacktestData, symbols: Sequence[str], start: datetime) -> list[str]:
+    """Risk Engine butuh ATR 1h (R12/R19). Venue yang menyimpan riwayat pendek (Hyperliquid
+    ~5000 candle per interval) membuat semua sinyal sebelum riwayat itu ditolak (#115)."""
+    notes: list[str] = []
+    for symbol in symbols:
+        series = data.candles.get((symbol, ATR_TIMEFRAME), ())
+        first = series[0].open_time if series else None
+        if first is None or first > start:
+            since = first.strftime("%Y-%m-%d %H:%M") if first else "never"
+            notes.append(
+                f"{symbol}: {ATR_TIMEFRAME} ATR history starts {since}; signals"
+                " before ATR is available are rejected by the Risk Engine"
+            )
+    return notes
 
 
 def _script_only(strategy: Strategy) -> tuple[Strategy, list[str]]:
@@ -288,7 +343,7 @@ class _Simulation:
             equity=tuple(equity),
             rejections=tuple(self._rejections),
             signals=self._signals,
-            notes=tuple(notes + self._coverage(timeline) + self._warnings()),
+            notes=tuple(notes + self._coverage() + self._warnings()),
         )
 
     def _label(self, trade: Trade) -> Trade:
@@ -306,33 +361,12 @@ class _Simulation:
                 prices.append((bars[0].open, bars[-1].close))
         return buy_and_hold_pct(prices, fee_rate=self._options.fee_bps / _BPS, slippage=self._slip)
 
-    def _coverage(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> list[str]:
+    def _coverage(self) -> list[str]:
         """Riwayat yang bolong atau lebih pendek dari periode tidak boleh lolos diam-diam."""
-        expected = int((self._options.end - self._options.start) / self._span)
-        notes: list[str] = []
-        for symbol in self._strategy.spec.symbols:
-            present = sum(1 for _, bars in timeline if symbol in bars)
-            if present < expected:
-                notes.append(
-                    f"{symbol}: {present} of {expected} candles in the period have data;"
-                    " results cover those candles only"
-                )
-        return notes
-
-    def _atr_gaps(self) -> list[str]:
-        """Risk Engine butuh ATR 1h (R12/R19). Venue yang menyimpan riwayat pendek (Hyperliquid
-        ~5000 candle per interval) membuat semua sinyal sebelum riwayat itu ditolak (#115)."""
-        notes: list[str] = []
-        for symbol in self._strategy.spec.symbols:
-            series = self._data.candles.get((symbol, ATR_TIMEFRAME), ())
-            first = series[0].open_time if series else None
-            if first is None or first > self._options.start:
-                since = first.strftime("%Y-%m-%d %H:%M") if first else "never"
-                notes.append(
-                    f"{symbol}: {ATR_TIMEFRAME} ATR history starts {since}; signals"
-                    " before ATR is available are rejected by the Risk Engine"
-                )
-        return notes
+        spec, options = self._strategy.spec, self._options
+        return missing_candle_notes(
+            self._data, spec.symbols, spec.timeframe, (options.start, options.end)
+        )
 
     def _warnings(self) -> list[str]:
         warnings: list[str] = []
@@ -340,7 +374,7 @@ class _Simulation:
         for symbol in self._strategy.spec.symbols:
             if symbol not in allowed:
                 warnings.append(f"{symbol} is not in the {self._name} allowlist: R3 rejects it")
-        warnings.extend(self._atr_gaps())
+        warnings.extend(atr_gap_notes(self._data, self._strategy.spec.symbols, self._options.start))
         for symbol in self._strategy.spec.symbols:
             dust = self._oms.journal.dust_qty(self._name, symbol)
             price = self._market.price(symbol)

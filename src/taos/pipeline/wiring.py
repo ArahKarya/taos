@@ -12,6 +12,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import timedelta
 
+from taos.agents.delegate import DelegationLimits
 from taos.agents.wiring import build_delegator
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
@@ -73,11 +74,16 @@ def build_runner(
         budget=lambda: budget_exhausted(runtime.oms, config),
         hook=proposal_notifier(config),
         max_run_age=timedelta(hours=settings.max_run_age_h),
-        policy=BreakerPolicy(
-            failures=settings.breaker_failures,
-            window=timedelta(seconds=settings.breaker_window_s),
-            cooldown=timedelta(seconds=settings.breaker_cooldown_s),
-        ),
+        policy=breaker_policy(config),
+    )
+
+
+def breaker_policy(config: TaosConfig) -> BreakerPolicy:
+    settings = config.pipeline
+    return BreakerPolicy(
+        failures=settings.breaker_failures,
+        window=timedelta(seconds=settings.breaker_window_s),
+        cooldown=timedelta(seconds=settings.breaker_cooldown_s),
     )
 
 
@@ -99,6 +105,7 @@ def board_handlers(
     delegator = build_delegator(
         paths=paths, config=config, secrets=secrets, trading=trading, model=model,
         parent_session_id=COST_SESSION,
+        limits=DelegationLimits(iteration_pool=config.pipeline.delegate_iteration_pool),
     )  # fmt: skip
     ledger = LlmCostLedger.for_oms(runtime.oms)
     costed = CostRecordingModel(model, ledger, COST_SESSION, task="pipeline")

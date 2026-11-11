@@ -11,6 +11,7 @@ from dataclasses import replace
 
 from taos.backtest.engine import run_backtest
 from taos.backtest.grid import Variant, format_params
+from taos.backtest.harness_coverage import SHORT_HISTORY, period_gaps
 from taos.backtest.harness_exec import MAX_JOBS, RunFn, Runner, slice_data
 from taos.backtest.harness_results import SweepResult, SweepRow
 from taos.backtest.harness_select import (
@@ -34,6 +35,7 @@ from taos.backtest.harness_walk import (
 )
 from taos.backtest.results import BacktestData, BacktestOptions
 from taos.config.schema import TaosConfig
+from taos.skills.schema import StrategySpec
 
 __all__ = [
     "DEFAULT_MAX_DRAWDOWN",
@@ -87,8 +89,19 @@ def run_sweep(  # noqa: PLR0913 - varian, data, periode, objektif, eksekusi
         rows=rows,
         best=best,
         skipped=skipped,
-        warnings=tuple(_sweep_warnings(rows, best, objective, spec.decision_mode)),
+        warnings=(
+            *_sweep_warnings(rows, best, objective, spec.decision_mode),
+            *_history_warnings(data, spec, options),
+        ),
     )
+
+
+def _history_warnings(
+    data: BacktestData, spec: StrategySpec, options: BacktestOptions
+) -> list[str]:
+    """Sweep menilai satu periode: riwayat pendek tidak dilewati, tetapi diperingatkan."""
+    gaps = period_gaps(data, spec.symbols, spec.timeframe, (options.start, options.end))
+    return [f"{gap} ({SHORT_HISTORY})" for gap in gaps]
 
 
 def _sweep_warnings(

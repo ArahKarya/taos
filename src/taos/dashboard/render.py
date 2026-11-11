@@ -11,7 +11,7 @@ from datetime import datetime
 from html import escape
 
 from taos.dashboard import fmt
-from taos.dashboard.views import KillView, ProfileView
+from taos.dashboard.views import BoardView, KillView, ProfileView
 
 _STYLE = """
 body{font:14px/1.4 system-ui,sans-serif;margin:16px;background:#111;color:#ddd}
@@ -23,6 +23,7 @@ th{color:#999;font-weight:normal}.num{text-align:right;font-variant-numeric:tabu
 .error{background:#4a1515;border:1px solid #a33;padding:8px;border-radius:4px}
 .warn{color:#f0b040}.on{color:#ff6060;font-weight:bold}.ok{color:#60d060}
 .muted{color:#888}ul{margin:4px 0;padding-left:20px}
+.proposal{white-space:pre-wrap;border-left:3px solid #f0b040;padding:4px 8px;margin:4px 0}
 """
 
 
@@ -55,6 +56,7 @@ def _profile(view: ProfileView) -> str:
         _signals(view),
         _reconciliations(view),
         _strategies(view),
+        _board(view.board),
         _notices(view.notices),
     )
     return head + "".join(parts) + "</section>"
@@ -175,6 +177,46 @@ def _strategies(view: ProfileView) -> str:
     if view.strategy_errors:
         table += f'<p class="warn">{view.strategy_errors} SKILL.md file(s) failed to load</p>'
     return table
+
+
+def _board(board: BoardView) -> str:
+    """Papan pipeline: hanya analisis/usulan. Semua teks dari state.db lewat `_e`."""
+    head = "<h3>Papan pipeline (analisis, bukan order)</h3>"
+    if not board.available or not board.runs:
+        return f'{head}<p class="muted">{_e(board.note or "belum ada")}</p>'
+    runs = _table(
+        "Run terbaru",
+        ("Run", "Name", "Trigger", "Status", "Age", "Tasks"),
+        [(r.id, r.name, r.trigger, r.status, r.age, r.tasks) for r in board.runs],
+    )
+    tasks = _table(
+        "Tugas",
+        ("Run", "Task", "Kind", "Status", "Attempts", "Error"),
+        [(t.run_id, t.key, t.kind, t.status, t.attempts, t.error) for t in board.tasks],
+    )
+    return head + runs + tasks + _breakers(board) + _proposal(board)  # fmt: skip
+
+
+def _breakers(board: BoardView) -> str:
+    if not board.breakers:
+        return '<h3>Pemutus sirkuit terbuka</h3><p class="muted">none</p>'
+    items = "".join(
+        f"<li>{_e(b.kind)}: {_e(b.state)} until {_e(b.until)}</li>" for b in board.breakers
+    )
+    return f'<h3>Pemutus sirkuit terbuka</h3><ul class="warn">{items}</ul>'
+
+
+def _proposal(board: BoardView) -> str:
+    if not board.proposal:
+        return '<h3>Usulan sintesis terbaru</h3><p class="muted">belum ada</p>'
+    label = _e(board.proposal_label.upper())
+    return (
+        f"<h3>Usulan sintesis terbaru — {label}</h3>"
+        f'<p class="muted">run {_e(board.proposal_run)} · {_e(board.proposal_at)}</p>'
+        f'<div class="proposal">{_e(board.proposal)}</div>'
+        '<p class="muted">Ini usulan, bukan order: tidak ada yang dieksekusi. Order tetap hanya'
+        " lewat Risk Engine &rarr; OMS.</p>"
+    )
 
 
 def _notices(notices: Sequence[str]) -> str:

@@ -1,6 +1,6 @@
 """Format angka dashboard dari `Decimal` ke teks; tidak pernah lewat float."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import ROUND_HALF_EVEN, Decimal
 
 from taos.domain.money_format import amount, price_for, signed_amount
@@ -45,6 +45,18 @@ def price(value: Decimal | None, symbol: str) -> str:
 
 def pct(value: Decimal) -> str:
     return money(value)
+
+
+def age(delta: timedelta) -> str:
+    """Umur ringkas: `<1m`, `42m`, `1h 30m`, `2d 3h` (jam masa depan dianggap 0)."""
+    minutes = max(int(delta.total_seconds() // 60), 0)
+    if minutes < 1:
+        return "<1m"
+    hours, mins = divmod(minutes, 60)
+    if hours < 1:
+        return f"{mins}m"
+    days, hrs = divmod(hours, 24)
+    return f"{hours}h {mins}m" if days < 1 else f"{days}d {hrs}h"
 
 
 def wib(value: str | None) -> str:

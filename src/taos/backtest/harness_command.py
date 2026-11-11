@@ -7,7 +7,7 @@ dimuat sekali (dengan warmup terpanjang dari semua kombinasi) lalu dibagi ke set
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -16,6 +16,7 @@ from typing import cast
 from taos.backtest import command
 from taos.backtest.command import BacktestRequest, BacktestSource
 from taos.backtest.engine import BacktestError
+from taos.backtest.fees import default_fee
 from taos.backtest.grid import GridError, Variant, expand, parse_grid
 from taos.backtest.harness import (
     DEFAULT_MAX_DRAWDOWN,
@@ -28,7 +29,9 @@ from taos.backtest.harness import (
     run_sweep,
     run_walkforward,
 )
+from taos.backtest.harness_csv import write_walkforward_csv
 from taos.backtest.harness_report import render_sweep, render_walkforward, write_csv
+from taos.backtest.harness_results import EXPLICIT_FEE
 from taos.backtest.results import BacktestData, BacktestOptions
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
@@ -49,6 +52,9 @@ class HarnessRequest:
     max_drawdown_pct: Decimal = DEFAULT_MAX_DRAWDOWN
     min_trades: int = MIN_TRADES
     jobs: int = 1
+    # --fee-bps yang diberikan operator; None = fee venue paper profil (`fees.default_fee`).
+    # Harness tidak memakai `base.fee_bps`.
+    fee_bps: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -58,6 +64,8 @@ class _Setup:
     variants: tuple[Variant, ...]
     skipped: tuple[str, ...]
     objective: Objective
+    fee_bps: Decimal
+    fee_source: str
 
 
 def parse_span(value: str) -> timedelta:
@@ -92,6 +100,7 @@ def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti te
             )  # fmt: skip
         finally:
             shutdown_logging()
+        result = replace(result, fee_source=setup.fee_source)
         if csv_path is not None:
             write_csv(csv_path, result)
     except (*_ERRORS, OSError) as exc:
@@ -114,6 +123,7 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
     source: BacktestSource | None = None,
     write: Callable[[str], None] = print,
     as_json: bool = False,
+    csv_path: Path | None = None,
     now: Callable[[], datetime] = _utcnow,
 ) -> int:
     try:
@@ -128,7 +138,10 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
             )  # fmt: skip
         finally:
             shutdown_logging()
-    except _ERRORS as exc:
+        result = replace(result, fee_source=setup.fee_source)
+        if csv_path is not None:
+            write_walkforward_csv(csv_path, result)
+    except (*_ERRORS, OSError) as exc:
         write(f"Error: {exc}")
         return 1
     if as_json:
@@ -150,7 +163,11 @@ def _setup(request: HarnessRequest, *, require_grid: bool) -> _Setup:
     paths, config, strategy = command.prepare(request.base)
     _check_aligned(request.base.start, strategy.spec.timeframe)
     variants, skipped = expand(strategy, parse_grid(request.grid, strategy.spec))
-    return _Setup(paths, config, variants, skipped, objective)
+    if request.fee_bps is not None:
+        fee_bps, fee_source = request.fee_bps, EXPLICIT_FEE
+    else:
+        fee_bps, fee_source = default_fee(config)
+    return _Setup(paths, config, variants, skipped, objective, fee_bps, fee_source)
 
 
 def _check_aligned(start: datetime, timeframe: str) -> None:
@@ -168,7 +185,9 @@ def _check_aligned(start: datetime, timeframe: str) -> None:
 def _check_plan(plan: WalkForwardPlan, timeframe: str) -> None:
     # Batas jendela di tengah candle membuat candle itu hilang dari train maupun test.
     span = timeframe_delta(timeframe)
-    for name, value in (("--train", plan.train), ("--test", plan.test), ("--step", plan.step)):
+    spans = (("--train", plan.train), ("--test", plan.test), ("--step", plan.step),
+             ("--holdout", plan.holdout))  # fmt: skip
+    for name, value in spans:
         if value is not None and value % span:
             raise HarnessError(f"{name} must be a multiple of the strategy timeframe ({timeframe})")
 
@@ -179,7 +198,7 @@ def _load(
     if base.start >= now:
         raise BacktestError("--from is in the future; there is no history to replay yet")
     options = BacktestOptions(
-        start=base.start, end=min(base.end, now), fee_bps=base.fee_bps,
+        start=base.start, end=min(base.end, now), fee_bps=setup.fee_bps,
         slippage_bps=base.slippage_bps,
     )  # fmt: skip
     # Warmup terpanjang dari semua kombinasi: satu muatan data cukup untuk setiap run.

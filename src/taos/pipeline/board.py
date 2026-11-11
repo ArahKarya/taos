@@ -123,19 +123,23 @@ class Board:
 
     # --- klaim dan penyelesaian ---------------------------------------------------------
 
-    def claim(self, worker: str, kinds: Collection[str], *, lease: timedelta) -> Claim | None:
+    def claim(
+        self, worker: str, kinds: Collection[str], *, lease: timedelta, run_id: str | None = None
+    ) -> Claim | None:
         """Klaim satu tugas `ready` dari jenis yang dilayani pekerja, menghormati pemutus.
+
+        `run_id` membatasi klaim ke satu run (`taos board run --inline` tidak mengerjakan run lain).
 
         Jenis yang pemutusnya menolak dikeluarkan di SQL (review F8 M1: tidak ada kelaparan), dan
         kunci tulis hanya diambil bila memang ada kandidat (M2: putaran idle hanya membaca).
         """
         now = self._clock()
         allowed = sorted(k for k in kinds if brk.allows(load_breaker(self._conn, k), now))
-        if not allowed or not self._candidates(allowed, now, limit=1):
+        if not allowed or not self._candidates(allowed, now, limit=1, run_id=run_id):
             return None
         with transaction(self._conn):
             refused: set[str] = set()
-            for task_id, kind in self._candidates(allowed, now, limit=CANDIDATES):
+            for task_id, kind in self._candidates(allowed, now, limit=CANDIDATES, run_id=run_id):
                 if kind in refused:
                     continue
                 token = self._take(task_id, kind, worker, now + lease, now)
@@ -145,13 +149,15 @@ class Board:
                 return self._claim_view(task_id, token)
         return None
 
-    def _candidates(self, kinds: Sequence[str], now: datetime, *, limit: int) -> list[_Pair]:
+    def _candidates(
+        self, kinds: Sequence[str], now: datetime, *, limit: int, run_id: str | None = None
+    ) -> list[_Pair]:
         marks = ", ".join("?" for _ in kinds)  # hanya "?": jenis tugas tetap lewat parameter
         rows = self._conn.execute(
             "SELECT id, kind FROM pipeline_tasks WHERE status = 'ready'"  # noqa: S608
             f" AND (not_before IS NULL OR not_before <= ?) AND kind IN ({marks})"
-            " ORDER BY created_at, rowid LIMIT ?",
-            (stamp(now), *kinds, limit),
+            " AND (? IS NULL OR run_id = ?) ORDER BY created_at, rowid LIMIT ?",
+            (stamp(now), *kinds, run_id, run_id, limit),
         ).fetchall()
         return [(str(task_id), str(kind)) for task_id, kind in rows]
 
@@ -282,6 +288,37 @@ class Board:
             if moved.rowcount != 1:
                 return False
             update_breaker(self._conn, claim.kind, partial(_release, task=claim.task_id), now)
+        return True
+
+    def extend(self, claim: Claim, lease: timedelta, *, max_age: timedelta) -> bool:
+        """Heartbeat: perpanjang lease yang MASIH dipegang (token sama), tanpa menggantinya.
+
+        Ditolak (False) bila tugas tidak lagi `claimed` dengan token ini, lease-nya sudah lewat
+        (walau belum disapu: lease yang hilang tidak dihidupkan lagi), atau run-nya tidak berjalan.
+        Perpanjangan tidak pernah melewati `created_at` run + `max_age`, batas yang sama dengan
+        `expire_runs`; tugas yang macet selamanya tetap berakhir."""
+        return _retrying(lambda: self._extend(claim, lease, max_age))
+
+    def _extend(self, claim: Claim, lease: timedelta, max_age: timedelta) -> bool:
+        now = self._clock()
+        with transaction(self._conn):
+            row = self._conn.execute(
+                "SELECT r.created_at, t.lease_until FROM pipeline_tasks t"
+                " JOIN pipeline_runs r ON r.id = t.run_id WHERE t.id = ? AND t.status = 'claimed'"
+                " AND t.lease_token = ? AND t.lease_until >= ? AND r.status = 'running'",
+                (claim.task_id, claim.token, stamp(now)),
+            ).fetchone()
+            if row is None:
+                return False
+            until = min(now + lease, datetime.fromisoformat(str(row[0])) + max_age)
+            if until <= now:
+                return False
+            if stamp(until) > str(row[1]):  # tidak pernah memperpendek lease
+                self._conn.execute(
+                    "UPDATE pipeline_tasks SET lease_until = ?, updated_at = ?"
+                    " WHERE id = ? AND status = 'claimed' AND lease_token = ?",
+                    (stamp(until), stamp(now), claim.task_id, claim.token),
+                )
         return True
 
     # --- penyapuan (dipanggil runner tiap putaran; hanya membaca bila tidak ada kerja) ----

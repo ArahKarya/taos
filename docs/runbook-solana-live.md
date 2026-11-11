@@ -100,8 +100,24 @@ Bila suatu saat aktif, yang dijamin kode:
   untuk pasangan base SOL, dan dikonversi ke token quote untuk base lain;
 - jual SOL tidak pernah menghabiskan `sol_fee_reserve` (default 0.01 SOL) di wallet;
 - swap yang gagal/kedaluwarsa membuat simbol itu menunggu 2, 4, 8 ... maks 30 detik;
-- konfirmasi di commitment `confirmed`; rekonsiliasi berkala menandai selisih bila fork langka
-  membatalkannya.
+- konfirmasi di commitment `confirmed`; setiap sinkron fill memeriksa ulang paling banyak 5 fill
+  (terlama dulu) di `finalized` dan berhenti pada error RPC transient pertama. Fill yang tidak ada
+  di finalized >= 150 slot setelah slot-nya pada DUA sinkron terpisah (fork), mendarat dengan
+  error, atau di slot lain ditandai `finality = suspect` dan operator mendapat peringatan Telegram
+  (penanda di tabel: gagal kirim diulang, tidak hilang saat restart). Suspect dicek ulang beberapa
+  kali dan kembali `finalized` bila transaksinya muncul. Fill dari `taos dex resolve` (slot tidak
+  diketahui) dan fill lebih tua dari 1 jam tidak pernah dinilai "hilang" (RPC bisa memangkas
+  riwayat): setelah 5 kali tidak ditemukan menjadi `unverified` tanpa peringatan. Fill yang sudah
+  ada sebelum migrasi 0009 ditandai `legacy` (tidak dicek). Posisi journal **tidak** diubah
+  otomatis (periksa wallet + rekonsiliasi, lalu `taos baseline` bila saldo memang berbeda);
+- swap yang mendarat FAILED tetap membayar fee jaringan: fee itu dicatat di baris swap (dinilai
+  seperti fee fill) dan di log WARNING, tetapi **tidak** masuk PnL journal (OMS hanya membukukan
+  fee lewat fill). Totalnya tampil di `taos status` dan `taos dex swaps`; `taos dex resolve --as
+  failed` untuk transaksi yang mendarat dengan error juga mencatat fee-nya (dalam SOL);
+- penolakan kirim `insufficient_funds` (wallet kurang SOL untuk fee/sewa, atau kurang token
+  input; termasuk wallet yang belum pernah didanai, #142): panggilan itu tidak menyiarkan, order
+  tetap SUBMITTED sampai blockhash kedaluwarsa (~1-2 menit) lalu EXPIRED, tanpa swap kedua;
+  operator mendapat peringatan untuk mengisi wallet.
 
 ## 4a. Swap macet (`taos dex`)
 
@@ -147,7 +163,10 @@ hanya menyebut skema + host.
 
 ## 6. Rekonsiliasi
 
-Saldo wallet (SOL native dalam lamport + akun token SPL untuk mint terdaftar, `Decimal` eksak)
-dibandingkan dengan posisi journal seperti venue live lain (baseline operator B22). Selisih kecil
-SOL dari fee transaksi FAILED atau fee jual tampil sebagai `dust_only`. Saldo wSOL di ATA tidak
-dihitung sebagai SOL.
+Saldo wallet dibaca dalam SATU `getMultipleAccounts`: akun wallet + ATA wallet untuk setiap mint
+terdaftar (program Token dan Token-2022), `Decimal` eksak; ATA yang belum ada = 0. SOL = lamport
+native + wSOL di ATA wSOL wallet (definisi yang sama dengan fill). Token di akun token BUKAN ATA
+tidak dihitung; sebagai pengaman, saat start dan di `taos dex swaps` (butuh `taos signer` berjalan)
+TAOS membaca semua akun token wallet per mint dan memperingatkan bila totalnya berbeda dari ATA. Saldo dibandingkan dengan posisi journal seperti venue
+live lain (baseline operator B22). Selisih kecil SOL dari fee transaksi FAILED atau fee jual
+tampil sebagai `dust_only`.

@@ -267,18 +267,29 @@ def _paper_venue(
     clock: Callable[[], datetime],
 ) -> tuple[PaperVenue, Decimal]:
     venue_config = config.venues[name]
+    fee_bps = paper_fee_bps(venue_config)
     if venue_config.chain is not None:
-        return _paper_dex_venue(config, name, source, connection, clock), PAPER_DEX_FEE_BPS
+        return _paper_dex_venue(config, name, source, connection, clock), fee_bps
     native = paper_native_stop(venue_config.exchange)
     if venue_config.market == "perp":
         venue = PaperPerpVenue(name, source, connection, native_stop=native,
-                               fee_bps=PAPER_PERP_FEE_BPS, clock=clock)  # fmt: skip
-        return venue, PAPER_PERP_FEE_BPS
+                               fee_bps=fee_bps, clock=clock)  # fmt: skip
+        return venue, fee_bps
     capabilities = VenueCapabilities(native_stop=native)
-    entry = spot_exchange(venue_config.exchange)
-    fee_bps = entry.fee_bps if entry is not None else PAPER_FEE_BPS
     return PaperVenue(name, source, connection, capabilities=capabilities,
                       fee_bps=fee_bps, clock=clock), fee_bps  # fmt: skip
+
+
+def paper_fee_bps(venue: VenueConfig) -> Decimal:
+    """Fee taker venue paper: estimasi DEX, perps Hyperliquid, atau fee bursa spot di tabel B50.
+
+    Satu sumber untuk `taos run` dan bawaan `--fee-bps` harness backtest."""
+    if venue.chain is not None:
+        return PAPER_DEX_FEE_BPS
+    if venue.market == "perp":
+        return PAPER_PERP_FEE_BPS
+    entry = spot_exchange(venue.exchange)
+    return entry.fee_bps if entry is not None else PAPER_FEE_BPS
 
 
 def _paper_dex_venue(

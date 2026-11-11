@@ -4,6 +4,10 @@ Baris `pending` ditulis SEBELUM transaksi dikirim (signature, blockhash, lastVal
 sehingga setelah crash/restart venue melanjutkan konfirmasi signature yang sama dan tidak pernah
 membangun swap kedua untuk order itu. Penolakan juga dicatat: panggilan ulang dengan id sama
 mendapat jawaban yang sama, bukan swap baru.
+
+Baris `failed` menyimpan fee jaringan yang tetap terbakar (`failed_fee`, kolom fee/fee_asset dengan
+filled_qty NULL): OMS hanya membukukan fee lewat fill, jadi fee ini dilaporkan terpisah
+(`failed_fees`). Kolom `finality` (migrasi 0009) mencatat cek ulang fill di commitment finalized.
 """
 
 import sqlite3
@@ -17,10 +21,12 @@ from taos.domain.types import Side
 from taos.journal.decimal_codec import from_db, from_db_optional, to_db, to_db_optional
 
 SwapStatus = Literal["pending", "confirmed", "failed", "expired", "rejected"]
+Finality = Literal["unchecked", "finalized", "suspect", "unverified", "legacy"]
 _COLUMNS = (
     "venue, client_order_id, symbol, side, qty, input_mint, output_mint, in_units,"
     " min_out_units, signature, blockhash, last_valid_block_height, status, reason, filled_qty,"
-    " price, fee, fee_asset, slot, created_at, settled_at"
+    " price, fee, fee_asset, slot, created_at, settled_at, finality, finality_misses,"
+    " finality_alerted"
 )
 
 
@@ -48,6 +54,14 @@ class SwapFill:
 
 
 @dataclass(frozen=True)
+class SwapFee:
+    """Fee jaringan transaksi FAILED: terbayar walau swap tidak terjadi."""
+
+    amount: Decimal
+    asset: str
+
+
+@dataclass(frozen=True)
 class SwapRow:
     venue: str
     order: SwapOrder
@@ -59,6 +73,10 @@ class SwapRow:
     fill: SwapFill | None
     created_at: datetime
     settled_at: datetime | None
+    failed_fee: SwapFee | None = None
+    finality: Finality = "unchecked"
+    finality_misses: int = 0
+    finality_alerted: bool = False
 
     @property
     def client_order_id(self) -> str:
@@ -101,6 +119,56 @@ class SwapStore:
             r for r in self.with_status("confirmed") if r.settled_at and r.settled_at >= since
         )
 
+    def finality_candidates(self, limit: int, max_misses: int = 5) -> tuple[SwapRow, ...]:
+        """Fill yang masih perlu dicek di finalized, terlama dulu, paling banyak `limit`: belum
+        diputuskan, atau suspect yang masih dicek ulang / peringatannya belum terkirim."""
+        rows = self._conn.execute(
+            f"SELECT {_COLUMNS} FROM solana_swaps WHERE venue = ? AND status = 'confirmed'"  # noqa: S608
+            " AND (finality = 'unchecked' OR (finality = 'suspect' AND (finality_misses < ?"
+            " OR finality_alerted = 0))) ORDER BY settled_at, created_at LIMIT ?",
+            (self._venue, max_misses, limit),
+        ).fetchall()
+        return tuple(_row(r) for r in rows)
+
+    def failed_fees(self) -> dict[str, Decimal]:
+        """Total fee swap FAILED per aset (tidak dibukukan OMS; lihat docstring modul)."""
+        totals: dict[str, Decimal] = {}
+        for row in self.with_status("failed"):
+            if row.failed_fee is not None:
+                fee = row.failed_fee
+                totals[fee.asset] = totals.get(fee.asset, Decimal(0)) + fee.amount
+        return totals
+
+    def note(self, row: SwapRow, reason: str) -> SwapRow:
+        """Alasan sementara swap yang masih pending (mis. penolakan kirim), tanpa menyelesaikan."""
+        self._conn.execute(
+            "UPDATE solana_swaps SET reason = ? WHERE venue = ? AND client_order_id = ?"
+            " AND status = 'pending'",
+            (reason, self._venue, row.client_order_id),
+        )
+        return replace(row, reason=reason)
+
+    def mark_finality(
+        self, row: SwapRow, finality: Finality, note: str = "", *, misses: int | None = None
+    ) -> SwapRow:
+        """Simpan hasil cek finalized. Catatan baru ditambahkan ke `reason` (sekali per isi)."""
+        fresh = note and f"finality: {note}" not in row.reason
+        reason = f"{row.reason}; finality: {note}".lstrip("; ") if fresh else row.reason
+        count = row.finality_misses if misses is None else misses
+        self._conn.execute(
+            "UPDATE solana_swaps SET finality = ?, reason = ?, finality_misses = ? WHERE venue = ?"
+            " AND client_order_id = ? AND status = 'confirmed'",
+            (finality, reason, count, self._venue, row.client_order_id),
+        )
+        return replace(row, finality=finality, reason=reason, finality_misses=count)
+
+    def mark_alerted(self, row: SwapRow) -> SwapRow:
+        self._conn.execute(
+            "UPDATE solana_swaps SET finality_alerted = 1 WHERE venue = ? AND client_order_id = ?",
+            (self._venue, row.client_order_id),
+        )
+        return replace(row, finality_alerted=True)
+
     def insert_rejected(self, order: SwapOrder, reason: str) -> SwapRow:
         return self._insert(order, "rejected", reason)
 
@@ -111,20 +179,30 @@ class SwapStore:
                             last_valid=last_valid_block_height)  # fmt: skip
 
     def finish(
-        self, row: SwapRow, status: SwapStatus, *, reason: str = "", fill: SwapFill | None = None
+        self,
+        row: SwapRow,
+        status: SwapStatus,
+        *,
+        reason: str = "",
+        fill: SwapFill | None = None,
+        fee: SwapFee | None = None,
     ) -> SwapRow:
         settled = self._clock()
+        if fill is not None:
+            fee = SwapFee(fill.fee, fill.fee_asset)
         self._conn.execute(
             "UPDATE solana_swaps SET status = ?, reason = ?, filled_qty = ?, price = ?, fee = ?,"
             " fee_asset = ?, slot = ?, settled_at = ? WHERE venue = ? AND client_order_id = ?"
             " AND status = 'pending'",
             (status, reason, to_db_optional(fill.qty if fill else None),
              to_db_optional(fill.price if fill else None),
-             to_db_optional(fill.fee if fill else None), fill.fee_asset if fill else None,
+             to_db_optional(fee.amount if fee else None), fee.asset if fee else None,
              fill.slot if fill else None, settled.isoformat(), self._venue,
              row.client_order_id),
         )  # fmt: skip
-        return replace(row, status=status, reason=reason, fill=fill, settled_at=settled)
+        failed_fee = fee if fill is None else None
+        return replace(row, status=status, reason=reason, fill=fill, settled_at=settled,
+                       failed_fee=failed_fee)  # fmt: skip
 
     def _insert(  # noqa: PLR0913 - satu argumen per kolom identitas transaksi
         self,
@@ -153,19 +231,23 @@ class SwapStore:
 def _row(row: tuple[object, ...]) -> SwapRow:
     (venue, cid, symbol, side, qty, input_mint, output_mint, in_units, min_out, signature,
      blockhash, last_valid, status, reason, filled, price, fee, fee_asset, slot, created,
-     settled) = row  # fmt: skip
+     settled, finality, misses, alerted) = row  # fmt: skip
     order = SwapOrder(str(cid), str(symbol), cast("Side", side), from_db(str(qty)),
                       str(input_mint), str(output_mint), int(str(in_units)),
                       int(str(min_out)))  # fmt: skip
     fill_qty = from_db_optional(cast("str | None", filled))
-    fill = None
+    fill, failed_fee = None, None
     if fill_qty is not None:
         fill = SwapFill(fill_qty, from_db(str(price)), from_db(str(fee)), str(fee_asset),
                         int(cast("int", slot)))  # fmt: skip
+    elif fee is not None:
+        failed_fee = SwapFee(from_db(str(fee)), str(fee_asset))
     return SwapRow(
         venue=str(venue), order=order, status=cast("SwapStatus", status), reason=str(reason),
         signature=cast("str | None", signature), blockhash=cast("str | None", blockhash),
         last_valid_block_height=cast("int | None", last_valid), fill=fill,
         created_at=datetime.fromisoformat(str(created)),
         settled_at=datetime.fromisoformat(str(settled)) if settled else None,
+        failed_fee=failed_fee, finality=cast("Finality", finality),
+        finality_misses=int(cast("int", misses)), finality_alerted=bool(alerted),
     )  # fmt: skip
