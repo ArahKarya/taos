@@ -9,8 +9,12 @@ Urutan pemeriksaan (review #133 C2, MEDIUM-1, LOW-1):
 3. remaining accounts dipotong per langkah route_plan (`jupiter.SwapVariant`), habis tepat;
    akun pertama tiap leg = program AMM resmi varian itu;
 4. wallet hanya boleh di posisi authority Jupiter dan (route biasa) posisi authority leg;
-   authority leg = wallet (route) atau PDA Jupiter (shared), dan di route biasa akun token user
-   tiap leg hanya ATA input/output wallet.
+   authority leg = wallet (route) atau PDA Jupiter (shared); program token leg = Token/Token-2022;
+   mint pool DLMM memuat mint yang dinyatakan untuk leg yang menyentuh token input/output;
+5. aliran token (review ulang M1): akun sumber/tujuan tiap leg (arah dari `a_to_b` untuk
+   Whirlpool) dipetakan ke indeks token route_plan; indeks 0 = akun input dan indeks terakhir =
+   akun output (ATA wallet di route biasa, ATA PDA di shared), satu indeks = satu akun dan
+   sebaliknya. Route biasa tidak boleh punya token perantara.
 """
 
 from dataclasses import dataclass
@@ -48,8 +52,11 @@ def check_jupiter(view: TxView, ix: CompiledInstruction, scope: Scope) -> Effect
     fixed = p.SHARED_FIXED_ACCOUNTS if route.shared else p.ROUTE_FIXED_ACCOUNTS
     legs = split_legs(accounts, fixed, route.steps)
     _check_wallet_positions(accounts, scope.wallet, _wallet_positions(route, legs))
-    for leg in legs:
+    final = max(step.output_index for step in route.steps)
+    for leg, step in zip(legs, route.steps, strict=True):
         _check_leg(accounts, leg, scope, route)
+        _check_leg_tokens(accounts, leg, step, scope, final)
+    _check_token_flow(accounts, legs, route, scope)
     return Effect("swap", route.in_amount, route.min_out)
 
 
@@ -190,9 +197,60 @@ def _check_leg(
         _require(authority == expected, f"Jupiter {variant.name} step authority mismatch")
         return
     _require(authority == scope.wallet, f"Jupiter {variant.name} step authority mismatch")
-    own = (scope.input_ata, scope.output_ata)
-    for offset in variant.user_accounts:
+
+
+def _check_leg_tokens(
+    accounts: tuple[Pubkey, ...], leg: Leg, step: jupiter.RouteStep, scope: Scope, final: int
+) -> None:
+    """Program token leg = Token/Token-2022; mint pool (DLMM) memuat mint yang dinyatakan (L3)."""
+    variant = leg.variant
+    for offset in variant.token_programs:
         _require(
-            accounts[leg.start + offset] in own,
-            f"Jupiter {variant.name} step uses a token account other than input/output",
+            accounts[leg.start + offset] in p.TOKEN_PROGRAMS,
+            f"Jupiter {variant.name} step token program is not Token or Token-2022",
         )
+    if not variant.mints:
+        return
+    pool_mints = {accounts[leg.start + offset] for offset in variant.mints}
+    expected = [scope.input_mint] if step.input_index == 0 else []
+    expected += [scope.output_mint] if step.output_index == final else []
+    _require(
+        all(mint in pool_mints for mint in expected),
+        f"Jupiter {variant.name} step mint does not match the declared mints",
+    )
+
+
+_FLOW = "moves tokens between unexpected accounts"
+
+
+def _check_token_flow(
+    accounts: tuple[Pubkey, ...], legs: tuple[Leg, ...], route: jupiter.JupiterRoute, scope: Scope
+) -> None:
+    """Indeks token route_plan <-> akun sumber/tujuan leg harus satu-satu dan konsisten (M1)."""
+    final = max(step.output_index for step in route.steps)
+    by_index = {
+        0: _route_source(accounts, route, scope),
+        final: _route_dest(accounts, route, scope),
+    }
+    by_account = {account: index for index, account in by_index.items()}
+    for leg, step in zip(legs, route.steps, strict=True):
+        source, destination = leg.variant.user_direction(step.payload)
+        for index, offset in ((step.input_index, source), (step.output_index, destination)):
+            account = accounts[leg.start + offset]
+            consistent = by_index.setdefault(index, account) == account
+            _require(
+                consistent and by_account.setdefault(account, index) == index,
+                f"Jupiter {leg.variant.name} step {_FLOW}",
+            )
+    if not route.shared:
+        _require(set(by_index) == {0, final}, f"Jupiter route without shared accounts {_FLOW}")
+
+
+def _route_source(
+    accounts: tuple[Pubkey, ...], route: jupiter.JupiterRoute, scope: Scope
+) -> Pubkey:
+    return accounts[p.SHARED_PROGRAM_SOURCE] if route.shared else scope.input_ata
+
+
+def _route_dest(accounts: tuple[Pubkey, ...], route: jupiter.JupiterRoute, scope: Scope) -> Pubkey:
+    return accounts[p.SHARED_PROGRAM_DEST] if route.shared else scope.output_ata

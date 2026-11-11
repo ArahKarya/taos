@@ -4,9 +4,11 @@ Hanya dibaca proses `taos signer`. Default-nya menolak semua transaksi: tanpa mi
 tidak ada nilai yang boleh ditandatangani.
 """
 
+import ipaddress
 import re
 from decimal import Decimal
 from typing import Annotated, Self
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
@@ -128,6 +130,13 @@ class SignerConfig(BaseModel):
         default=False,
         description="HANYA dev: izinkan klien bila OS tidak bisa memberi kredensial peer",
     )
+    allow_private_endpoints: bool = Field(
+        default=False,
+        description=(
+            "izinkan rpc_url/quote_url ke localhost/alamat privat (mis. node RPC sendiri); "
+            "operator wajib memastikan endpoint itu tepercaya"
+        ),
+    )
     max_logged_rejections_per_minute: int = Field(
         default=60,
         ge=1,
@@ -144,7 +153,34 @@ class SignerConfig(BaseModel):
         bad = [p for p in self.allowed_programs if not _is_base58(p)]
         if bad:
             raise ValueError(f"signer.allowed_programs has invalid addresses: {bad}")
+        for name in ("rpc_url", "quote_url"):
+            _check_endpoint(name, getattr(self, name), self.allow_private_endpoints)
         return self
+
+
+def _check_endpoint(name: str, url: str, allow_private: bool) -> None:
+    """Review L6: tanpa kredensial di URL; host lokal/privat hanya dengan flag eksplisit."""
+    parts = urlsplit(url)
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ValueError(f"signer.{name} must not contain credentials (user:password@)")
+    host = (parts.hostname or "").lower()
+    if not host:
+        raise ValueError(f"signer.{name} has no host")
+    if not allow_private and _is_private_host(host):
+        raise ValueError(
+            f"signer.{name} points to a local/private host; set allow_private_endpoints: true "
+            "only for an RPC you operate and trust"
+        )
+
+
+def _is_private_host(host: str) -> bool:
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return not address.is_global
 
 
 def _is_base58(value: str) -> bool:

@@ -36,6 +36,8 @@ _log = logging.getLogger("taos.signer")
 Clock = Callable[[], datetime]
 Reply = dict[str, str]
 INTERNAL_ERROR = "internal signer error; see the signer log"
+# Permintaan yang boleh sedang membaca ALT/quote bersamaan (server melayani maks 4 koneksi).
+MAX_NETWORK_CHECKS = 2
 
 
 def _utc_now() -> datetime:
@@ -60,6 +62,7 @@ class SignerService:
         self._tables = tables
         self._clock = clock
         self._lock = threading.Lock()
+        self._network = threading.BoundedSemaphore(MAX_NETWORK_CHECKS)
         self._rejections: tuple[str, int] = ("", 0)  # (menit UTC, jumlah baris tertulis)
 
     @property
@@ -76,7 +79,10 @@ class SignerService:
         except RequestError as exc:
             return self._reject_unparsed(str(exc))
         except Exception:
+            # Termasuk RecursionError dsb. (review L4): thread tetap hidup dan penolakan dicatat.
             _log.exception("signer request failed")
+            with self._lock:
+                self._record(DecisionRecord(self._clock(), "rejected", INTERNAL_ERROR))
             return {"rejected": INTERNAL_ERROR}
 
     def _dispatch(self, body: dict[str, Any]) -> Reply:
@@ -124,15 +130,24 @@ class SignerService:
         return {"signed_tx": signed}
 
     def _prepare(self, view: TxView, request: SignRequest) -> tuple[TxView, int | None]:
-        """Tanpa lock: baca ALT dan quote acuan, hanya untuk swap yang diizinkan (L2)."""
+        """Tanpa lock: baca ALT dan quote acuan, hanya untuk swap yang diizinkan (L2).
+
+        Pra-cek murah dulu (L5): signer dan bentuk route Jupiter harus sah sebelum ada panggilan
+        jaringan, dan paling banyak `MAX_NETWORK_CHECKS` permintaan berjaringan berjalan bersamaan.
+        """
         ctx = request.context
         if ctx.purpose != "swap" or not self._config.allow_swap:
             return view, None
-        resolved = resolve_lookup_tables(view, self._tables)
+        policy.precheck_swap(view, self._key.pubkey)
+        if not self._network.acquire(blocking=False):
+            raise PolicyViolation("signer busy with network checks; try again")
         try:
+            resolved = resolve_lookup_tables(view, self._tables)
             reference = self._quotes.reference_out(ctx.input_mint, ctx.output_mint, ctx.in_amount)
         except ReferenceQuoteError as exc:
             raise PolicyViolation(str(exc)) from None
+        finally:
+            self._network.release()
         return resolved, reference
 
     def _reject(self, request: SignRequest, message_hash: str | None, exc: Exception) -> Reply:

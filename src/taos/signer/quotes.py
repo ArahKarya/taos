@@ -11,7 +11,7 @@ from typing import Protocol, cast
 
 import httpx
 
-from taos.signer.httpbound import BoundedHttpError, fetch_json
+from taos.signer.httpbound import BoundedHttpError, fetch_json, make_client
 
 _DIGITS = re.compile(r"[0-9]{1,20}")
 # Jawaban quote Jupiter beberapa KB; lebih dari ini dianggap tidak wajar.
@@ -36,7 +36,7 @@ class JupiterReferenceQuotes:
     ) -> None:
         self._url = url
         self._timeout_s = timeout_s
-        self._client = httpx.Client(timeout=timeout_s, transport=transport)
+        self._client = make_client(timeout_s, transport)
 
     def close(self) -> None:
         self._client.close()

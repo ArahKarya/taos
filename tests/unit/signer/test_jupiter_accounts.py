@@ -98,7 +98,7 @@ def test_hidden_foreign_ata_at_leg_user_position_rejected(
 
     reason = _signed(make_service, tx, table)
 
-    assert "token account other than input/output" in reason
+    assert "moves tokens between unexpected accounts" in reason
 
 
 def test_route_variant_with_wallet_authority_leg_accepted(

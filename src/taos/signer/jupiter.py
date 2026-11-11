@@ -28,7 +28,10 @@ class SwapVariant:
     Tata letak dari instruksi AMM di IDL jupiter-cpi (`whirlpoolSwap`, `raydiumClmmSwap`,
     `meteoraDlmmSwap`) dan dicocokkan dengan transaksi Jupiter nyata (`tests/fixtures`): leg
     dimulai dengan akun program AMM; leg `variable` diikuti tick/bin array tambahan dan diakhiri
-    alamat program Jupiter. `authority` dan `user_accounts` adalah offset di dalam leg.
+    alamat program Jupiter. Semua offset dihitung di dalam leg (program AMM = 0):
+    `authority`; `user_accounts` = (sumber, tujuan) leg; `token_programs` = posisi program token;
+    `mints` = posisi mint pool (hanya DLMM menaruh mint di leg-nya). Whirlpool: `a_to_b` = 0
+    membalik sumber/tujuan (A->B memakai tokenOwnerAccountA sebagai sumber).
     """
 
     name: str
@@ -38,13 +41,23 @@ class SwapVariant:
     variable: bool
     authority: int
     user_accounts: tuple[int, int]
+    token_programs: tuple[int, ...]
+    mints: tuple[int, ...] = ()
+    flips_on_payload: bool = False
+
+    def user_direction(self, payload: bytes) -> tuple[int, int]:
+        """(offset sumber, offset tujuan) leg untuk payload langkah ini."""
+        source, destination = self.user_accounts
+        if self.flips_on_payload and payload == b"\x00":
+            return destination, source
+        return source, destination
 
 
 # Tag = indeks varian `Swap` di IDL; dicocokkan dengan transaksi nyata (fixture).
 SWAP_VARIANTS: Final[dict[int, SwapVariant]] = {
-    17: SwapVariant("Whirlpool", 1, p.WHIRLPOOL, 12, False, 2, (4, 6)),
-    26: SwapVariant("RaydiumClmm", 0, p.RAYDIUM_CLMM, 11, True, 1, (4, 5)),
-    38: SwapVariant("MeteoraDlmm", 0, p.METEORA_DLMM, 16, True, 11, (5, 6)),
+    17: SwapVariant("Whirlpool", 1, p.WHIRLPOOL, 12, False, 2, (4, 6), (1,), (), True),
+    26: SwapVariant("RaydiumClmm", 0, p.RAYDIUM_CLMM, 11, True, 1, (4, 5), (9,)),
+    38: SwapVariant("MeteoraDlmm", 0, p.METEORA_DLMM, 16, True, 11, (5, 6), (12, 13), (7, 8)),
 }
 
 
@@ -54,6 +67,7 @@ class RouteStep:
     percent: int
     input_index: int
     output_index: int
+    payload: bytes = b""
 
 
 @dataclass(frozen=True)
@@ -134,11 +148,11 @@ def _step(reader: _Reader) -> RouteStep:
     variant = SWAP_VARIANTS.get(tag)
     if variant is None:
         raise PolicyViolation(f"Jupiter swap variant {tag} is not allowed")
-    for byte in reader.take(variant.payload):
-        if byte not in _FLAG:
-            raise PolicyViolation(f"Jupiter {variant.name} payload is invalid")
+    payload = reader.take(variant.payload)
+    if any(byte not in _FLAG for byte in payload):
+        raise PolicyViolation(f"Jupiter {variant.name} payload is invalid")
     percent, input_index, output_index = reader.take(3)
-    return RouteStep(tag, percent, input_index, output_index)
+    return RouteStep(tag, percent, input_index, output_index, payload)
 
 
 def _check_plan(steps: tuple[RouteStep, ...]) -> None:

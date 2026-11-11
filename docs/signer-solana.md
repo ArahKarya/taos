@@ -105,6 +105,8 @@ signer:
   rpc_url: https://api.devnet.solana.com   # RPC milik signer untuk membaca ALT (https saja);
                               # swap mainnet WAJIB disetel ke RPC mainnet, kalau tidak swap ditolak
   rpc_timeout_s: 5            # tenggat TOTAL baca semua ALT satu permintaan, jawaban maks 64 KB
+  allow_private_endpoints: false  # true hanya untuk node RPC milik sendiri di localhost/jaringan
+                              # privat; URL dengan kredensial (user:pass@) selalu ditolak
   allowed_peer_uids: []       # kosong = uid signer sendiri (mode lemah)
   allow_unverified_peer: false
   request_timeout_s: 5        # tenggat TOTAL per koneksi
@@ -205,11 +207,11 @@ RPC/quote sama sekali.
 3. **Leg per langkah.** Remaining accounts (mulai indeks 9 untuk `route`, 13 untuk shared)
    dipotong per langkah `route_plan` sesuai tata letak IDL jupiter-cpi, dan harus habis tepat:
 
-   | Varian (tag) | Program resmi (dipin) | Akun leg (IDL) | Authority leg | Akun token user |
-   |---|---|---|---|---|
-   | Whirlpool (17) | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | 12 tetap | offset 2 (`tokenAuthority`) | offset 4, 6 (`tokenOwnerAccountA/B`) |
-   | RaydiumClmm (26) | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | 11 + tick array tambahan, diakhiri alamat program Jupiter | offset 1 (`payer`) | offset 4, 5 (`input/outputTokenAccount`) |
-   | MeteoraDlmm (38) | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | 16 + bin array tambahan, diakhiri alamat program Jupiter | offset 11 (`user`) | offset 5, 6 (`userTokenIn/Out`) |
+   | Varian (tag) | Program resmi (dipin) | Akun leg (IDL) | Authority leg | Sumber → tujuan | Program token | Mint |
+   |---|---|---|---|---|---|---|
+   | Whirlpool (17) | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | 12 tetap | 2 (`tokenAuthority`) | `a_to_b`=1: 4 → 6; `a_to_b`=0: 6 → 4 (`tokenOwnerAccountA/B`) | 1 | — |
+   | RaydiumClmm (26) | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | 11 + tick array tambahan, diakhiri alamat program Jupiter | 1 (`payer`) | 4 → 5 (`input/outputTokenAccount`) | 9 | — |
+   | MeteoraDlmm (38) | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | 16 + bin array tambahan, diakhiri alamat program Jupiter | 11 (`user`) | 5 → 6 (`userTokenIn/Out`) | 12, 13 | 7, 8 (`tokenX/YMint`) |
 
    Offset dihitung dari akun program AMM (offset 0) dan diverifikasi pada 7 transaksi Jupiter
    nyata (1, 2, dan 3 langkah; split route DLMM+Whirlpool) di `tests/fixtures/jupiter_swaps.json`
@@ -217,11 +219,33 @@ RPC/quote sama sekali.
    **program AMM resmi varian itu**; leg yang terpotong, leg variabel tanpa terminator, atau akun
    sisa di luar leg = tolak.
 4. **Wallet hanya di posisi authority.** `route`: wallet hanya di indeks 1 dan di authority tiap
-   leg; authority leg wajib wallet dan akun token user leg hanya ATA input/output wallet (menutup
-   ATA wallet untuk mint yang tidak muncul di transaksi sama sekali). Shared: wallet hanya di
-   indeks 2; authority setiap leg wajib PDA program Jupiter (bukan wallet). Akibatnya route
-   multi-hop **non-shared** (yang butuh ATA wallet untuk mint perantara) ditolak; Jupiter memakai
-   shared route untuk multi-hop.
+   leg, dan authority leg wajib wallet. Shared: wallet hanya di indeks 2; authority setiap leg
+   wajib PDA program Jupiter (bukan wallet).
+5. **Arah dan aliran token tiap leg** (review ulang M1). Sumber/tujuan leg (tabel di atas; arah
+   Whirlpool dari flag `a_to_b` di data langkah) dipetakan ke indeks token `route_plan`: indeks 0
+   = akun input (ATA wallet untuk `input_mint` di `route`, ATA PDA posisi 4 di shared), indeks
+   terakhir = akun output (ATA wallet untuk `output_mint` / ATA PDA posisi 5). Satu indeks = satu
+   akun dan satu akun = satu indeks, jadi leg terbalik, ATA yang sama di kedua sisi, atau perantara
+   yang tidak menyambung (keluaran leg n ≠ masukan leg n+1) ditolak. `route` biasa tidak boleh
+   punya token perantara sama sekali (menutup ATA wallet untuk mint yang tidak muncul di transaksi);
+   Jupiter memakai shared route untuk multi-hop. Diverifikasi pada ketujuh fixture nyata, termasuk
+   multi-hop shared yang leg perantaranya memakai akun milik PDA.
+6. **Program token dan mint leg** (L3). Posisi program token tiap leg wajib Token atau
+   Token-2022; mint pool DLMM (`tokenX/YMint`) wajib memuat `input_mint` bila langkah itu
+   memakai token input (indeks 0) dan `output_mint` bila memakai token output (indeks terakhir).
+   Whirlpool dan Raydium CLMM tidak menaruh mint di akun leg-nya (IDL), jadi untuk keduanya mint
+   terikat lewat akun token sumber/tujuan.
+7. **Pra-cek sebelum jaringan** (L5). Sebelum ALT/quote diambil: fee payer dan penanda tangan
+   sah, tepat satu instruksi Jupiter dengan program statis, dan data route-nya terdekode penuh.
+   Paling banyak 2 permintaan boleh sedang berjaringan bersamaan; sisanya ditolak "signer busy".
+
+**Asumsi kesetaraan pemotongan leg (review ulang M2).** Signer memotong leg variabel (Raydium
+CLMM, Meteora DLMM) pada **alamat program Jupiter pertama setelah jumlah akun tetap IDL**. Ini
+diambil dari pola transaksi nyata, bukan dari kode program Jupiter (tertutup). Pemeriksaan di atas
+hanya bermakna bila pemotongan ini **sama** dengan cara program Jupiter on-chain memotong remaining
+accounts. Bila Jupiter memotong berbeda (mis. menghitung tick/bin array dari data pool, atau
+menerima alamat Jupiter di tengah leg), transaksi rakitan bisa membuat signer memeriksa akun di
+leg yang salah. Asumsi ini wajib diuji sebelum swap diaktifkan (daftar di bawah).
 
 **Pin program AMM: apa yang terverifikasi.** Ketiga program id cocok dengan sumber resmi
 (`declare_id!` di orca-so/whirlpools `programs/whirlpool/src/lib.rs` dan raydium-io/raydium-clmm
@@ -254,6 +278,17 @@ review ulangnya (ALT dibaca, posisi wallet dan program AMM dipin), yang tersisa:
 - **Tenggat HTTP** diperiksa di antara potongan jawaban; satu potongan yang macet dibatasi timeout
   baca httpx, jadi satu permintaan keluar paling lama < 2 × tenggatnya. Kerja jaringan terjadi di
   luar lock, sehingga tidak menahan permintaan lain.
+- **Latensi terburuk satu `sign` swap** (L7) ≈ `request_timeout_s` (baca permintaan) + < 2 ×
+  `rpc_timeout_s` (semua ALT) + < 2 × `quote_timeout_s` + tunggu lock (evaluasi permintaan lain,
+  milidetik); dengan default ≈ 25 detik. `SignerClient` default memakai timeout socket 5 detik:
+  klien yang menyerah **tidak membatalkan** permintaan. Signer tetap bisa menandatangani dan
+  mencatat baris `signed` (yang dihitung ke batas harian) walau jawabannya tidak pernah diterima.
+  Pemanggil sebaiknya memberi `timeout_s` ≥ latensi terburuk dan memperlakukan timeout sebagai
+  "status tidak diketahui" (cek log keputusan / chain), bukan sebagai penolakan.
+- **Klien HTTP signer** memakai `trust_env=False` (variabel proxy/CA/netrc proses diabaikan);
+  URL dengan kredensial ditolak; host lokal/privat hanya dengan `allow_private_endpoints: true`.
+  Operator tetap wajib memasok RPC yang dipercaya: rahasia API key di path/query URL tersimpan di
+  config signer dan tidak pernah dikirim ke agent.
 - **Mint Token-2022** yang ditandai `token_2022: true` dianggap tanpa ekstensi berbahaya; signer
   tidak bisa memverifikasinya offline.
 - **Mode user yang sama** tidak melindungi dari agent yang dikompromikan (lihat tabel di atas).
@@ -261,6 +296,25 @@ review ulangnya (ALT dibaca, posisi wallet dan program AMM dipin), yang tersisa:
   mode user khusus config berada di home `taos-signer`, bukan di profil agent.
 - `allow_swap` tetap default `false`; perubahan ini membuat swap *bisa* diaktifkan dengan aman
   untuk uji mainnet kecil, bukan mengaktifkannya.
+
+### Daftar wajib sebelum `allow_swap: true`
+
+1. Wallet signer khusus, hanya berisi mint terdaftar, saldo kecil; mode user OS khusus.
+2. `rpc_url` = RPC mainnet yang dipercaya operator (bukan dari agent); `quote_url` default.
+3. **Uji kesetaraan pemotongan leg (M2) dengan `simulateTransaction`**, tanpa dana dan tanpa
+   mengirim transaksi. Simulasi tidak memverifikasi tanda tangan (`"sigVerify": false`,
+   `"replaceRecentBlockhash": true`, `"innerInstructions": true`), tetapi fee payer dan akun
+   sumber harus ada dan bersaldo; tanpa dana sendiri, minta quote/swap Jupiter untuk **alamat
+   publik** wallet yang sudah memegang token input (cukup public key, tanpa kunci). Rakit variasi
+   yang memasukkan alamat program Jupiter lebih awal di leg CLMM/DLMM (terminator dini) atau
+   memindahkan tick/bin array melewati terminator, lalu bandingkan inner instructions (CPI ke
+   program AMM dan daftar akunnya) dengan hasil kebijakan signer atas transaksi yang sama.
+   Lulus bila **setiap** variasi yang diterima signer juga dipotong Jupiter dengan cara yang sama
+   (inner instructions menunjukkan CPI ke program AMM yang sama dengan akun yang sama), dan setiap
+   variasi yang dipotong Jupiter berbeda ditolak signer. Ulangi di devnet bila ada pool yang sama.
+4. Ambil ulang fixture (`tests/fixtures/jupiter_swaps.json` + `jupiter_alts.json`) dan jalankan
+   test signer; varian/tata letak baru = pin ulang dulu.
+5. `SignerClient(timeout_s=...)` di venue ≥ latensi terburuk di atas.
 
 ## Log keputusan
 

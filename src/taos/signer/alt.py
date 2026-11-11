@@ -26,7 +26,7 @@ from solders.message import MessageV0
 from solders.pubkey import Pubkey
 
 from taos.signer import programs as p
-from taos.signer.httpbound import BoundedHttpError, fetch_json
+from taos.signer.httpbound import BoundedHttpError, fetch_json, make_client
 from taos.signer.txview import PolicyViolation, TxView
 
 META_SIZE: Final = 56
@@ -77,7 +77,7 @@ class RpcLookupTables:
     ) -> None:
         self._url = url
         self._timeout_s = timeout_s
-        self._client = httpx.Client(timeout=timeout_s, transport=transport)
+        self._client = make_client(timeout_s, transport)
 
     def close(self) -> None:
         self._client.close()
