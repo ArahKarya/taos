@@ -18,9 +18,10 @@ satu-satunya jalan membangun swap baru adalah `await_confirmation(...)` yang mem
   ulang: blockhash bisa basi karena salinan lama sudah lama beredar (dan mungkin mendarat), atau
   node tertinggal.
 - -32002 `AlreadyProcessed` → bukan error: signature sudah ada di bank; lanjut konfirmasi.
-- -32002 `InsufficientFundsForFee`/`InsufficientFundsForRent`, atau log simulasi berisi
-  "insufficient funds"/"insufficient lamports" → ditolak, `insufficient_funds`, tidak transient,
-  tidak aman: tergantung keadaan saldo; salinan lama bisa mendarat saat keadaan berbeda.
+- -32002 `InsufficientFundsForFee`/`InsufficientFundsForRent`/`AccountNotFound` (pembayar fee
+  belum pernah didanai), atau log simulasi berisi "insufficient funds"/"insufficient lamports"
+  → ditolak, `insufficient_funds`, tidak transient, tidak aman: tergantung keadaan saldo;
+  salinan lama bisa mendarat saat keadaan berbeda.
 - -32002 lainnya (mis. slippage Jupiter) → ditolak, `simulation_failed`, tidak transient, tidak
   aman (alasan sama: tergantung keadaan).
 - -32003 → ditolak, `signature_invalid`, tidak transient, AMAN: tanda tangan byte ini tidak
@@ -63,7 +64,11 @@ RATE_LIMITED = 429
 _TRANSIENT_READ_CODES = frozenset(
     {RATE_LIMITED, BLOCK_NOT_AVAILABLE, NODE_UNHEALTHY, BLOCK_STATUS_NOT_AVAILABLE}
 )
-_INSUFFICIENT_ERRS = frozenset({"InsufficientFundsForFee", "InsufficientFundsForRent"})
+# `AccountNotFound` di tingkat transaksi = akun pembayar fee belum pernah menerima dana ("found
+# no record of a prior credit"); devnet mengembalikannya dengan logs kosong (#141).
+_INSUFFICIENT_ERRS = frozenset(
+    {"InsufficientFundsForFee", "InsufficientFundsForRent", "AccountNotFound"}
+)
 _INSUFFICIENT_LOGS = ("insufficient funds", "insufficient lamports")
 
 Json = dict[str, object]
