@@ -29,11 +29,19 @@ def db_path(tmp_path: Path) -> Path:
 def make_service(keypair: Keypair, db_path: Path) -> Iterator[ServiceFactory]:
     ledgers: list[SignerLedger] = []
 
-    def factory(config: SignerConfig | None = None, now: datetime = NOW) -> SignerService:
+    def factory(
+        config: SignerConfig | None = None,
+        now: datetime = NOW,
+        quotes: txbuild.FakeQuotes | None = None,
+    ) -> SignerService:
         ledger = SignerLedger(db_path)
         ledgers.append(ledger)
         return SignerService(
-            WalletKey(keypair), config or txbuild.signer_config(), ledger, clock=lambda: now
+            WalletKey(keypair),
+            config or txbuild.signer_config(),
+            ledger,
+            quotes=quotes or txbuild.FakeQuotes(),
+            clock=lambda: now,
         )
 
     yield factory

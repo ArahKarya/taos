@@ -113,3 +113,32 @@ def test_wallet_key_wrapper_signs(tmp_path: Path) -> None:
     key = WalletKey(kp)
 
     assert key.sign_message(b"m") == kp.sign_message(b"m")
+
+
+def test_key_file_opened_without_following_symlinks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os  # noqa: PLC0415
+
+    flags: list[int] = []
+    real_open = os.open
+
+    def spy(path: object, flag: int, *args: object) -> int:
+        flags.append(flag)
+        return real_open(path, flag, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("taos.signer.key.os.open", spy)
+    load_signer_key(_write(tmp_path / "k", str(Keypair())))
+
+    assert flags[0] & os.O_NOFOLLOW
+    assert flags[0] & os.O_NONBLOCK
+
+
+def test_fifo_key_path_refused_without_blocking(tmp_path: Path) -> None:
+    import os  # noqa: PLC0415
+
+    fifo = tmp_path / "k"
+    os.mkfifo(fifo, 0o600)
+
+    with pytest.raises(SignerKeyError, match="regular file"):
+        load_signer_key(fifo)

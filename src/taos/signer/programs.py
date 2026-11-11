@@ -27,14 +27,17 @@ def anchor_discriminator(name: str) -> bytes:
 # diterima; varian token-ledger dan exact-out ditolak karena jumlah masuknya tidak tertulis.
 JUPITER_ROUTE: Final = anchor_discriminator("route")
 JUPITER_SHARED_ROUTE: Final = anchor_discriminator("shared_accounts_route")
-# Ekor argumen yang tetap (Borsh, setelah route_plan yang panjangnya bervariasi):
-# in_amount u64, quoted_out_amount u64, slippage_bps u16, platform_fee_bps u8.
-JUPITER_TAIL_LEN: Final = 8 + 8 + 2 + 1
 
 # Indeks akun di instruksi Jupiter (urutan dari IDL).
 ROUTE_AUTHORITY, ROUTE_SOURCE, ROUTE_USER_DEST, ROUTE_DEST, ROUTE_DEST_MINT = 1, 2, 3, 4, 5
+ROUTE_PLATFORM_FEE, ROUTE_FIXED_ACCOUNTS = 6, 9
 SHARED_AUTHORITY, SHARED_SOURCE, SHARED_DEST = 2, 3, 6
-SHARED_SOURCE_MINT, SHARED_DEST_MINT = 7, 8
+SHARED_SOURCE_MINT, SHARED_DEST_MINT, SHARED_PLATFORM_FEE, SHARED_FIXED_ACCOUNTS = 7, 8, 9, 13
+
+# Biaya untuk batas fee harian (lamport): fee dasar per tanda tangan dan rent akun token 165 byte.
+BASE_FEE_LAMPORTS: Final = 5_000
+ATA_RENT_LAMPORTS: Final = 2_039_280
+MAX_COMPUTE_UNITS: Final = 1_400_000
 
 # Tag instruksi program bawaan.
 CB_SET_LIMIT, CB_SET_PRICE = 2, 3

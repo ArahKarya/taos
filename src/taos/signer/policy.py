@@ -16,6 +16,7 @@ Aturan ALT dan risiko sisa yang diterima: `docs/signer-solana.md`.
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import Protocol
 
 from solders.instruction import CompiledInstruction
 from solders.pubkey import Pubkey
@@ -24,6 +25,7 @@ from taos.config.signer_schema import SignerConfig, SignerMintConfig
 from taos.signer import programs as p
 from taos.signer import rules
 from taos.signer.protocol import SignContext
+from taos.signer.scope import build_scope
 from taos.signer.txview import PolicyViolation, TxView
 
 Checker = Callable[[TxView, CompiledInstruction, rules.Scope], rules.Effect]
@@ -38,10 +40,20 @@ _CHECKERS: dict[Pubkey, Checker] = {
 _TRANSFER_SELF_PROGRAMS = frozenset({p.COMPUTE_BUDGET, p.SYSTEM})
 
 
+class DailyUsage(Protocol):
+    """Pemakaian hari UTC ini menurut log keputusan."""
+
+    def signed_amount(self, mint: str) -> Decimal: ...
+
+    def fee_lamports(self) -> int: ...
+
+
 @dataclass(frozen=True)
 class Approval:
     input_mint: str
     in_amount: Decimal  # unit token (mis. SOL, bukan lamport)
+    min_out: int  # unit terkecil, dari data route Jupiter (0 untuk transfer_self)
+    fee_lamports: int  # fee dasar + fee prioritas + rent ATA, perkiraan atas
 
 
 def evaluate(
@@ -49,19 +61,21 @@ def evaluate(
     context: SignContext,
     wallet: Pubkey,
     config: SignerConfig,
-    spent_today: Callable[[str], Decimal],
+    usage: DailyUsage,
 ) -> Approval:
     """Approval bila semua aturan lolos; selain itu PolicyViolation dengan alasannya."""
     _check_signers(view, wallet)
     input_cfg = _mint_config(config, context.input_mint, "input_mint")
     _mint_config(config, context.output_mint, "output_mint")
-    scope = _scope(context, wallet, config)
-    _check_purpose_shape(view, context)
+    _check_purpose_shape(view, context, config)
+    scope = build_scope(view, context, wallet, config)
     effects = [_check_instruction(view, ix, scope, config) for ix in view.instructions]
-    _check_effects(effects, context)
+    min_out = _check_effects(effects, context)
+    fee = _fee_lamports(effects, view.signature_slots)
     amount = Decimal(context.in_amount).scaleb(-input_cfg.decimals)
-    _check_limits(amount, input_cfg, spent_today(context.input_mint))
-    return Approval(input_mint=context.input_mint, in_amount=amount)
+    _check_limits(amount, input_cfg, usage.signed_amount(context.input_mint))
+    _check_fee_limit(fee, config, usage.fee_lamports())
+    return Approval(context.input_mint, amount, min_out, fee)
 
 
 def _check_signers(view: TxView, wallet: Pubkey) -> None:
@@ -70,6 +84,8 @@ def _check_signers(view: TxView, wallet: Pubkey) -> None:
     header = view.message.header
     if header.num_required_signatures != 1 or view.signature_slots != 1:
         raise PolicyViolation("transaction must need exactly one signature (the signer wallet)")
+    if header.num_readonly_signed_accounts != 0:
+        raise PolicyViolation("fee payer must be writable")
 
 
 def _mint_config(config: SignerConfig, mint: str, field: str) -> SignerMintConfig:
@@ -79,29 +95,12 @@ def _mint_config(config: SignerConfig, mint: str, field: str) -> SignerMintConfi
     raise PolicyViolation(f"{field} is not an allowed mint")
 
 
-def _scope(context: SignContext, wallet: Pubkey, config: SignerConfig) -> rules.Scope:
-    input_mint = Pubkey.from_string(context.input_mint)
-    output_mint = Pubkey.from_string(context.output_mint)
-    owned: frozenset[Pubkey] = frozenset()
-    for entry in config.mints.values():
-        owned |= rules.wallet_atas(wallet, Pubkey.from_string(entry.mint))
-    return rules.Scope(
-        wallet=wallet,
-        purpose=context.purpose,
-        input_mint=input_mint,
-        output_mint=output_mint,
-        input_atas=rules.wallet_atas(wallet, input_mint),
-        output_atas=rules.wallet_atas(wallet, output_mint),
-        owned_token_accounts=owned,
-        max_cu_price=config.max_compute_unit_price_micro_lamports,
-        max_cu_limit=config.max_compute_unit_limit,
-    )
-
-
-def _check_purpose_shape(view: TxView, context: SignContext) -> None:
+def _check_purpose_shape(view: TxView, context: SignContext, config: SignerConfig) -> None:
     if context.in_amount <= 0:
         raise PolicyViolation("in_amount must be positive")
     if context.purpose == "swap":
+        if not config.allow_swap:
+            raise PolicyViolation("swap purpose is disabled (signer.allow_swap is false)")
         if context.input_mint == context.output_mint:
             raise PolicyViolation("swap input_mint and output_mint must differ")
         return
@@ -126,7 +125,8 @@ def _check_instruction(
     return checker(view, ix, scope)
 
 
-def _check_effects(effects: list[rules.Effect], context: SignContext) -> None:
+def _check_effects(effects: list[rules.Effect], context: SignContext) -> int:
+    """Jumlah dicocokkan dengan konteks; mengembalikan min_out dari route (0 = transfer_self)."""
     for kind in ("cu_limit", "cu_price"):
         if sum(1 for e in effects if e.kind == kind) > 1:
             raise PolicyViolation(f"duplicate compute budget instruction ({kind})")
@@ -135,7 +135,7 @@ def _check_effects(effects: list[rules.Effect], context: SignContext) -> None:
     if context.purpose == "transfer_self":
         if lamports != context.in_amount:
             raise PolicyViolation("transferred lamports differ from the declared in_amount")
-        return
+        return 0
     if len(swaps) != 1:
         raise PolicyViolation("swap transaction must contain exactly one Jupiter route")
     swap = swaps[0]
@@ -145,6 +145,26 @@ def _check_effects(effects: list[rules.Effect], context: SignContext) -> None:
         raise PolicyViolation("Jupiter minimum output is below the declared min_out_amount")
     if lamports > context.in_amount:
         raise PolicyViolation("wrapped SOL exceeds the declared in_amount")
+    return swap.min_out
+
+
+def _fee_lamports(effects: list[rules.Effect], signatures: int) -> int:
+    # Tanpa SetComputeUnitLimit, anggap batas maksimum: perkiraan atas, bukan bawah.
+    limits = [e.amount for e in effects if e.kind == "cu_limit"]
+    prices = [e.amount for e in effects if e.kind == "cu_price"]
+    units = limits[0] if limits else p.MAX_COMPUTE_UNITS
+    price = prices[0] if prices else 0
+    priority = -(-units * price // 1_000_000)  # micro-lamport → lamport, dibulatkan ke atas
+    rent = p.ATA_RENT_LAMPORTS * sum(1 for e in effects if e.kind == "ata")
+    return p.BASE_FEE_LAMPORTS * signatures + priority + rent
+
+
+def _check_fee_limit(fee: int, config: SignerConfig, spent_today: int) -> None:
+    if spent_today + fee > config.max_fee_lamports_per_day:
+        raise PolicyViolation(
+            f"fees of {fee} lamports would exceed the daily fee limit "
+            f"({spent_today} already used today)"
+        )
 
 
 def _check_limits(amount: Decimal, mint: SignerMintConfig, spent_today: Decimal) -> None:

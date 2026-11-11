@@ -410,3 +410,12 @@ lama saat pasar bergejolak.
 
 Belum diuji: reboot Pi sungguhan (urutan jaringan/jam saat boot) dan `systemctl enable`. Lakukan saat
 Pi bebas dari pekerjaan lain: `sudo systemctl enable taos-run@<p>`, `sudo reboot`, lalu bagian 8.
+
+## Signer Solana (F7-2)
+
+Signer DEX berjalan sebagai unit systemd sendiri di bawah user OS khusus `taos-signer` (kunci 600
+milik user itu, folder socket 750 berbagi grup dengan user agent). Langkah lengkap, unit file, dan
+batas kebijakan: [`docs/signer-solana.md`](signer-solana.md). Mode user yang sama hanya untuk
+pengembangan: ia tidak melindungi kunci dari proses agent yang dikompromikan. Wallet signer harus
+wallet khusus berdana kecil yang hanya berisi mint terdaftar di `signer.mints`. Swap tetap mati
+(`signer.allow_swap: false`) sampai pengujian mainnet diputuskan.

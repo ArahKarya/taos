@@ -89,6 +89,8 @@ def _view(tx: VersionedTransaction) -> TxView:
     static_keys = tuple(message.account_keys)
     if not static_keys:
         raise PolicyViolation("transaction has no account keys")
+    if len(set(static_keys)) != len(static_keys):
+        raise PolicyViolation("transaction lists a duplicate account key")
     loaded = 0
     if isinstance(message, MessageV0):
         for lookup in message.address_table_lookups:

@@ -30,6 +30,7 @@ signer:
     SOL: {{mint: {tb.WSOL}, decimals: 9, max_in_per_tx: 0.5, max_in_per_day: 1}}
     USDC: {{mint: {tb.USDC}, decimals: 6, max_in_per_tx: 50, max_in_per_day: 100}}
   max_compute_unit_price_micro_lamports: 100000
+  allow_swap: true
 """
 
 
@@ -61,7 +62,9 @@ class Running:
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def _run(self) -> None:
-        self.code.append(run_signer(PROFILE, write=self.output.append, stop=self.stop))
+        self.code.append(
+            run_signer(PROFILE, write=self.output.append, stop=self.stop, quotes=tb.FakeQuotes())
+        )
 
     def __enter__(self) -> "Running":
         self.thread.start()
@@ -169,7 +172,9 @@ def test_replaces_stale_socket_of_dead_signer(tmp_path: Path) -> None:
     stale.bind(str(path))
     stale.close()  # tidak listen: seperti signer yang mati
 
-    server = SignerServer(path, lambda line: {"rejected": "x"}, timeout_s=1)
+    server = SignerServer(
+        path, lambda line: {"rejected": "x"}, timeout_s=1, allowed_uids=frozenset({os.geteuid()})
+    )
     server.start()
     try:
         assert path.stat().st_mode & 0o777 == 0o600
@@ -183,7 +188,7 @@ def test_oversize_request_over_socket_is_rejected(keypair: Keypair) -> None:
     with Running(spaths), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(5)
         sock.connect(str(spaths.socket))
-        sock.sendall(b'{"op":"sign","tx":"' + b"A" * 20_000 + b'"}\n')
+        sock.sendall(b'{"op":"sign","tx":"' + b"A" * 9_000 + b'"}\n')
         reply = sock.makefile("rb").readline()
 
     assert json.loads(reply) == {"rejected": "request too large"}

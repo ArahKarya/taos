@@ -64,7 +64,7 @@ def test_accepts_route_variant_with_program_as_empty_destination(
     make_service: ServiceFactory, keypair: Keypair
 ) -> None:
     wallet = keypair.pubkey()
-    data = p.JUPITER_ROUTE + (0).to_bytes(4, "little")
+    data = p.JUPITER_ROUTE + tb.plan(bytes([38, 100, 0, 1]))
     tail = (5_000_000).to_bytes(8, "little") + (40_000).to_bytes(8, "little") + bytes(3)
     metas = [
         AccountMeta(p.TOKEN, False, False),
@@ -80,7 +80,7 @@ def test_accepts_route_variant_with_program_as_empty_destination(
     tx = tb.encode_v0(wallet, [Instruction(p.JUPITER_V6, data + tail, metas)])
     ctx = tb.swap_context(5_000_000, 40_000, input_mint=str(tb.USDC), output_mint=str(tb.WSOL))
 
-    assert "signed_tx" in _sign(make_service(), tx, ctx)
+    assert "signed_tx" in _sign(make_service(quotes=tb.FakeQuotes(40_000)), tx, ctx)
 
 
 def test_accepts_transfer_self(make_service: ServiceFactory, keypair: Keypair) -> None:

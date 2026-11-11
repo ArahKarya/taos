@@ -20,6 +20,7 @@ from solders.transaction import VersionedTransaction
 from taos.config.signer_schema import SignerConfig, SignerMintConfig
 from taos.signer import programs as p
 from taos.signer.protocol import SignContext
+from taos.signer.quotes import ReferenceQuoteError
 
 USDC = Pubkey.from_string("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v")
 WSOL = p.WRAPPED_SOL_MINT
@@ -48,8 +49,21 @@ def signer_config(**overrides: object) -> SignerConfig:
             ),
         },
         "max_compute_unit_price_micro_lamports": 100_000,
+        "allow_swap": True,
     }
     return SignerConfig.model_validate({**base, **overrides})
+
+
+def signer_config_with(extra_mint: Pubkey, **overrides: object) -> SignerConfig:
+    """Config uji dengan satu mint terdaftar tambahan."""
+    mints = dict(signer_config().mints)
+    mints["EXTRA"] = SignerMintConfig(
+        mint=str(extra_mint),
+        decimals=5,
+        max_in_per_tx=Decimal(1000),
+        max_in_per_day=Decimal(1000),
+    )
+    return signer_config(mints=mints, **overrides)
 
 
 def cu_limit(units: int = 300_000) -> Instruction:
@@ -125,13 +139,18 @@ class Route:
     destination: Pubkey | None = None
     discriminator: bytes = p.JUPITER_SHARED_ROUTE
     pool_accounts: tuple[Pubkey, ...] = field(default_factory=tuple)
+    route_plan: bytes = field(default_factory=lambda: plan(WHIRLPOOL_STEP))
+    trailing: bytes = b""
+    platform_fee_account: Pubkey = p.JUPITER_V6
 
-    def instruction(self) -> Instruction:
+    def args(self) -> bytes:
         tail = struct.pack(
             "<QQHB", self.in_amount, self.quoted_out, self.slippage_bps, self.platform_fee_bps
         )
-        # Satu langkah route_plan palsu: isi tidak diperiksa signer (lihat residual risk).
-        data = self.discriminator + bytes([3]) + struct.pack("<I", 1) + bytes([7, 100, 0, 1])
+        return self.discriminator + bytes([3]) + self.route_plan + tail + self.trailing
+
+    def instruction(self) -> Instruction:
+        data = self.args()
         metas = [
             AccountMeta(p.TOKEN, False, False),
             AccountMeta(_PROGRAM_AUTHORITY, False, False),
@@ -142,13 +161,21 @@ class Route:
             AccountMeta(self.destination or ata(self.wallet, self.output_mint), False, True),
             AccountMeta(self.input_mint, False, False),
             AccountMeta(self.output_mint, False, False),
+            AccountMeta(self.platform_fee_account, False, False),
             AccountMeta(p.JUPITER_V6, False, False),
-            AccountMeta(p.TOKEN_2022, False, False),
             AccountMeta(_EVENT_AUTHORITY, False, False),
             AccountMeta(p.JUPITER_V6, False, False),
             *(AccountMeta(acc, False, True) for acc in self.pool_accounts),
         ]
-        return Instruction(p.JUPITER_V6, data + tail, metas)
+        return Instruction(p.JUPITER_V6, data, metas)
+
+
+# Langkah route_plan: tag varian Swap, payload, percent, input_index, output_index.
+WHIRLPOOL_STEP = bytes([17, 1, 100, 0, 1])
+
+
+def plan(*steps: bytes) -> bytes:
+    return struct.pack("<I", len(steps)) + b"".join(steps)
 
 
 _PROGRAM_AUTHORITY = Pubkey.new_unique()
@@ -214,6 +241,21 @@ def decode(signed_b64: str) -> VersionedTransaction:
 
 def new_wallet() -> Keypair:
     return Keypair()
+
+
+class FakeQuotes:
+    """Quote acuan tetap; mencatat permintaan, bisa disetel gagal."""
+
+    def __init__(self, out_amount: int = 15_000_000, *, fail: bool = False) -> None:
+        self.out_amount = out_amount
+        self.fail = fail
+        self.calls: list[tuple[str, str, int]] = []
+
+    def reference_out(self, input_mint: str, output_mint: str, in_amount: int) -> int:
+        self.calls.append((input_mint, output_mint, in_amount))
+        if self.fail:
+            raise ReferenceQuoteError("reference quote unavailable")
+        return self.out_amount
 
 
 OTHER = Pubkey.new_unique()

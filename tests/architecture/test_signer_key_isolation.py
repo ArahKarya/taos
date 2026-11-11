@@ -8,6 +8,7 @@ Tidak ada modul di luar `taos.signer` yang boleh mengimpor `taos.signer.key` (te
 import ast
 from pathlib import Path
 
+from tests.architecture.signer_imports import dynamic_import_findings, resolved_imports
 from tests.architecture.test_layering import imported_modules
 
 KEY_MODULE = "taos.signer.key"
@@ -78,3 +79,72 @@ def test_cli_imports_signer_app_lazily(repo_root: Path) -> None:
     }
 
     assert not any(m.startswith("taos.signer") for m in top_level)
+
+
+# --- review #133 M5 -------------------------------------------------------------------------
+
+SERVER_SIDE = ("taos.signer.key", "taos.signer.app", "taos.signer.service", "taos.signer.policy")
+
+
+def test_detector_resolves_relative_imports() -> None:
+    source = "from .key import load_signer_key\n"
+
+    assert "taos.signer.key" in resolved_imports(source, "taos.signer.client")
+    assert "taos.signer.key" in resolved_imports("from ..signer import key\n", "taos.oms.x")
+
+
+def test_detector_flags_string_and_dynamic_imports() -> None:
+    assert dynamic_import_findings('importlib.import_module("taos.signer.key")\n')
+    assert dynamic_import_findings('__import__("taos.signer.app")\n')
+    assert dynamic_import_findings('NAME = "taos.signer.service"\n')
+    assert not dynamic_import_findings('NAME = "taos.signer.client"\n')
+
+
+def test_no_dynamic_or_string_references_to_server_side_signer(repo_root: Path) -> None:
+    src = repo_root / "src" / "taos"
+    offenders = {
+        str(path.relative_to(src)): found
+        for path in sorted(src.rglob("*.py"))
+        if path.relative_to(src).parts[0] != "signer"
+        and (found := dynamic_import_findings(path.read_text(encoding="utf-8")))
+    }
+
+    assert offenders == {}
+
+
+def test_only_client_side_signer_modules_imported_outside_signer(repo_root: Path) -> None:
+    src = repo_root / "src" / "taos"
+    allowed = {f"taos.signer.{n.removesuffix('.py')}" for n in CLIENT_SIDE} | {"taos.signer"}
+    offenders: dict[str, set[str]] = {}
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src)
+        if rel.parts[0] == "signer":
+            continue
+        module = "taos." + ".".join(rel.with_suffix("").parts)
+        found = {
+            ".".join(m.split(".")[:3])
+            for m in resolved_imports(path.read_text(encoding="utf-8"), module)
+            if m.startswith("taos.signer")
+        } - allowed
+        if rel.as_posix() == "cli.py":
+            found -= {"taos.signer.app"}  # impor lazy di perintah `signer` (dicek terpisah)
+        if found:
+            offenders[rel.as_posix()] = found
+
+    assert offenders == {}
+
+
+def test_agent_entrypoints_do_not_load_the_key_module() -> None:
+    import subprocess  # noqa: PLC0415
+    import sys  # noqa: PLC0415
+
+    code = (
+        "import sys, taos.cli, taos.run, taos.runtime, taos.live_runtime, taos.chat; "
+        "print(sorted(m for m in sys.modules if m.startswith('taos.signer')))"
+    )
+    out = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", code], capture_output=True, text=True, check=True
+    ).stdout
+
+    loaded = eval(out)  # noqa: S307 - output repr list dari subprocess sendiri
+    assert not set(loaded) & set(SERVER_SIDE)

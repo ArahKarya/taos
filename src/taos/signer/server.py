@@ -11,9 +11,11 @@ import os
 import socket
 import stat
 import threading
+import time
 from collections.abc import Callable
 from pathlib import Path
 
+from taos.signer import peercred
 from taos.signer.protocol import MAX_REQUEST_BYTES, encode
 
 _log = logging.getLogger("taos.signer")
@@ -55,10 +57,27 @@ def _is_listening(path: Path) -> bool:
 
 
 class SignerServer:
-    def __init__(self, path: Path, handler: LineHandler, *, timeout_s: float) -> None:
+    """`allowed_uids`: uid peer yang dilayani (dicek sebelum permintaan dibaca).
+
+    `group_access`: socket 660 untuk mode user khusus (agent di grup yang sama); default 600.
+    """
+
+    def __init__(  # noqa: PLR0913 - konfigurasi server, semuanya keyword
+        self,
+        path: Path,
+        handler: LineHandler,
+        *,
+        timeout_s: float,
+        allowed_uids: frozenset[int],
+        allow_unverified: bool = False,
+        group_access: bool = False,
+    ) -> None:
         self._path = path
         self._handler = handler
         self._timeout_s = timeout_s
+        self._allowed_uids = allowed_uids
+        self._allow_unverified = allow_unverified
+        self._mode = 0o660 if group_access else 0o600
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
@@ -68,9 +87,14 @@ class SignerServer:
         prepare_socket_path(self._path)
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            sock.bind(str(self._path))
-            # chmod, bukan umask (umask berlaku untuk seluruh proses); folder signer sudah 700.
-            os.chmod(self._path, 0o600)
+            # umask ketat selama bind agar socket tidak pernah ada dengan izin longgar (L2);
+            # signer belum menjalankan thread lain saat start, jadi perubahan proses ini aman.
+            previous = os.umask(0o077)
+            try:
+                sock.bind(str(self._path))
+            finally:
+                os.umask(previous)
+            os.chmod(self._path, self._mode)
             sock.listen(MAX_CONNECTIONS)
         except OSError:
             sock.close()
@@ -110,17 +134,54 @@ class SignerServer:
 
     def _serve(self, conn: socket.socket) -> None:
         try:
-            conn.settimeout(self._timeout_s)
-            # Baca paling banyak batas + 1 byte: kelebihannya cukup untuk menolak "too large"
-            # tanpa pernah menampung permintaan yang lebih besar di memori.
-            line = conn.makefile("rb").readline(MAX_REQUEST_BYTES + 1)
+            refusal = self._refuse_peer(conn)
+            if refusal is not None:
+                _log.warning("signer refused a client: %s", refusal)
+                _send(conn, {"rejected": refusal})
+                return
+            line = _read_line(conn, time.monotonic() + self._timeout_s)
             if line:
                 _send(conn, self._handler(line))
-        except OSError:
-            _log.warning("signer client went away or timed out")
+        except (OSError, _DeadlineError):
+            _log.warning("signer client went away or exceeded the request deadline")
         finally:
             conn.close()
             self._slots.release()
+
+    def _refuse_peer(self, conn: socket.socket) -> str | None:
+        uid = peercred.peer_uid(conn)
+        if uid is None:
+            return None if self._allow_unverified else "peer credentials unavailable"
+        return None if uid in self._allowed_uids else "peer is not allowed"
+
+
+class _DeadlineError(Exception):
+    pass
+
+
+def _read_line(conn: socket.socket, deadline: float) -> bytes:
+    """Satu baris dengan tenggat TOTAL per koneksi (M3), bukan per recv.
+
+    Membaca paling banyak batas + 1 byte: kelebihannya cukup untuk menolak "too large" tanpa
+    menampung permintaan yang lebih besar.
+    """
+    buffer = bytearray()
+    while len(buffer) <= MAX_REQUEST_BYTES:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _DeadlineError
+        conn.settimeout(remaining)
+        try:
+            chunk = conn.recv(MAX_REQUEST_BYTES + 1 - len(buffer))
+        except TimeoutError:
+            raise _DeadlineError from None
+        if not chunk:
+            break
+        buffer += chunk
+        newline = buffer.find(b"\n")
+        if newline >= 0:
+            return bytes(buffer[: newline + 1])
+    return bytes(buffer)
 
 
 def _send(conn: socket.socket, reply: dict[str, str]) -> None:

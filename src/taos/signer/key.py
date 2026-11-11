@@ -58,12 +58,8 @@ class WalletKey:
         raise TypeError("WalletKey cannot be pickled")
 
 
-def check_key_permissions(path: Path) -> None:
+def _check_info(info: os.stat_result, path: Path) -> None:
     """File biasa milik user ini, tanpa akses group/other (600 atau lebih ketat)."""
-    try:
-        info = path.lstat()
-    except FileNotFoundError:
-        raise SignerKeyError(f"signer key file not found: {path}") from None
     if not stat.S_ISREG(info.st_mode):
         raise SignerKeyError(f"signer key file must be a regular file (not a symlink): {path}")
     if info.st_uid != os.geteuid():
@@ -76,11 +72,45 @@ def check_key_permissions(path: Path) -> None:
         )
 
 
-def load_signer_key(path: Path) -> WalletKey:
-    check_key_permissions(path)
-    raw = path.read_bytes()
+def _read_key_file(path: Path) -> bytes:
+    """Buka tanpa mengikuti symlink lalu periksa fd yang sama (tanpa celah TOCTOU, L1).
+
+    O_NONBLOCK agar FIFO yang ditanam tidak membuat start menggantung.
+    """
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        raise SignerKeyError(f"signer key file not found: {path}") from None
+    except OSError:
+        # ELOOP (symlink) dan sejenisnya.
+        raise SignerKeyError(
+            f"signer key file must be a regular file (not a symlink): {path}"
+        ) from None
+    try:
+        _check_info(os.fstat(fd), path)
+        raw = _read_bounded(fd)
+    finally:
+        os.close(fd)
     if len(raw) > _MAX_KEY_FILE_BYTES:
         raise SignerKeyError("signer key file is too large (content not shown)")
+    return raw
+
+
+def _read_bounded(fd: int) -> bytes:
+    chunks: list[bytes] = []
+    size = 0
+    while size <= _MAX_KEY_FILE_BYTES:
+        chunk = os.read(fd, _MAX_KEY_FILE_BYTES + 1 - size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
+def load_signer_key(path: Path) -> WalletKey:
+    raw = _read_key_file(path)
     try:
         text = raw.decode("ascii").strip()
     except UnicodeDecodeError:

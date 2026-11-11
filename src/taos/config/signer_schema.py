@@ -31,6 +31,8 @@ TOKEN = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"  # noqa: S105 - alamat pro
 TOKEN_2022 = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"  # noqa: S105 - alamat publik
 SYSTEM = "11111111111111111111111111111111"
 DEFAULT_PROGRAMS = (JUPITER_V6, COMPUTE_BUDGET, ASSOCIATED_TOKEN, TOKEN, TOKEN_2022, SYSTEM)
+WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
+DEFAULT_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote"
 
 
 class SignerMintConfig(BaseModel):
@@ -42,11 +44,19 @@ class SignerMintConfig(BaseModel):
     max_in_per_day: _Amount = Field(
         gt=0, description="jumlah masuk maks per hari UTC (unit token), dihitung dari log signer"
     )
+    token_2022: bool = Field(
+        default=False,
+        description=(
+            "mint Token-2022; hanya untuk mint TANPA transfer hook/transfer fee/permanent delegate"
+        ),
+    )
 
     @model_validator(mode="after")
     def _day_covers_one_tx(self) -> Self:
         if self.max_in_per_day < self.max_in_per_tx:
             raise ValueError("max_in_per_day must be >= max_in_per_tx")
+        if self.token_2022 and self.mint == WRAPPED_SOL_MINT:
+            raise ValueError("wrapped SOL is a Token-program mint; token_2022 must be false")
         return self
 
 
@@ -72,7 +82,47 @@ class SignerConfig(BaseModel):
         default=1_400_000, gt=0, le=1_400_000, strict=True, description="compute unit maks"
     )
     request_timeout_s: int = Field(
-        default=5, ge=1, le=60, strict=True, description="batas waktu satu permintaan klien"
+        default=5, ge=1, le=60, strict=True, description="batas waktu total satu koneksi klien"
+    )
+    allow_swap: bool = Field(
+        default=False,
+        description="izinkan swap (mati = hanya transfer_self; tunggu keputusan uji mainnet)",
+    )
+    max_slippage_bps: int = Field(
+        default=100,
+        ge=0,
+        le=1000,
+        strict=True,
+        description="min_out tx wajib >= quote acuan signer x (1 - bps/10000)",
+    )
+    quote_url: str = Field(
+        default=DEFAULT_QUOTE_URL,
+        pattern=r"^https://",
+        description="endpoint quote Jupiter yang dipakai signer sebagai acuan (hanya baca)",
+    )
+    quote_timeout_s: int = Field(
+        default=5, ge=1, le=30, strict=True, description="batas waktu quote acuan"
+    )
+    max_fee_lamports_per_day: int = Field(
+        default=20_000_000,
+        ge=0,
+        strict=True,
+        description="fee prioritas + fee dasar + rent ATA maks per hari UTC (lamport)",
+    )
+    allowed_peer_uids: tuple[int, ...] = Field(
+        default=(),
+        description="uid proses yang boleh memakai socket (kosong = uid signer sendiri)",
+    )
+    allow_unverified_peer: bool = Field(
+        default=False,
+        description="HANYA dev: izinkan klien bila OS tidak bisa memberi kredensial peer",
+    )
+    max_logged_rejections_per_minute: int = Field(
+        default=60,
+        ge=1,
+        le=10_000,
+        strict=True,
+        description="baris penolakan maks per menit di log keputusan (sisanya dihitung saja)",
     )
 
     @model_validator(mode="after")

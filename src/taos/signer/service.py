@@ -11,6 +11,7 @@ import logging
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from solders.transaction import VersionedTransaction
@@ -26,6 +27,7 @@ from taos.signer.protocol import (
     parse_line,
     parse_sign_request,
 )
+from taos.signer.quotes import ReferenceQuoteError, ReferenceQuotes
 from taos.signer.txview import PolicyViolation, TxView, decode_transaction
 
 _log = logging.getLogger("taos.signer")
@@ -45,13 +47,16 @@ class SignerService:
         config: SignerConfig,
         ledger: SignerLedger,
         *,
+        quotes: ReferenceQuotes,
         clock: Clock = _utc_now,
     ) -> None:
         self._key = key
         self._config = config
         self._ledger = ledger
+        self._quotes = quotes
         self._clock = clock
         self._lock = threading.Lock()
+        self._rejections: tuple[str, int] = ("", 0)  # (menit UTC, jumlah baris tertulis)
 
     @property
     def pubkey(self) -> str:
@@ -92,6 +97,7 @@ class SignerService:
                 view = decode_transaction(request.tx)
                 base = dataclasses.replace(base, message_hash=view.message_hash)
                 approval = self._evaluate(view, request, now)
+                self._check_reference(request, approval)
             except PolicyViolation as exc:
                 self._record(dataclasses.replace(base, reason=str(exc)))
                 _log.warning("signer rejected %s: %s", request.context.purpose, exc)
@@ -99,32 +105,69 @@ class SignerService:
             signed = self._sign(view)
             self._ledger.record(
                 dataclasses.replace(
-                    base, decision="signed", reason="policy passed", in_amount=approval.in_amount
+                    base,
+                    decision="signed",
+                    reason="policy passed",
+                    in_amount=approval.in_amount,
+                    fee_lamports=approval.fee_lamports,
                 )
             )
         _log.info("signer signed %s of %s", request.context.purpose, approval.in_amount)
         return {"signed_tx": signed}
 
     def _evaluate(self, view: TxView, request: SignRequest, now: datetime) -> policy.Approval:
-        day = now.date().isoformat()
-        return policy.evaluate(
-            view,
-            request.context,
-            self._key.pubkey,
-            self._config,
-            lambda mint: self._ledger.signed_on(mint, day),
-        )
+        usage = _LedgerUsage(self._ledger, now.date().isoformat())
+        return policy.evaluate(view, request.context, self._key.pubkey, self._config, usage)
+
+    def _check_reference(self, request: SignRequest, approval: policy.Approval) -> None:
+        """min_out dari route wajib dekat quote acuan milik signer sendiri (H2)."""
+        ctx = request.context
+        if ctx.purpose != "swap":
+            return
+        try:
+            reference = self._quotes.reference_out(ctx.input_mint, ctx.output_mint, ctx.in_amount)
+        except ReferenceQuoteError as exc:
+            raise PolicyViolation(str(exc)) from None
+        required = reference * (10_000 - self._config.max_slippage_bps) // 10_000
+        if approval.min_out < required:
+            raise PolicyViolation(
+                f"Jupiter minimum output {approval.min_out} is below the signer's reference "
+                f"quote minimum {required}"
+            )
 
     def _sign(self, view: TxView) -> str:
         signed = VersionedTransaction(view.message, [self._key.signer()])
         return base64.b64encode(bytes(signed)).decode("ascii")
 
     def _record(self, rec: DecisionRecord) -> None:
-        # Penolakan tetap dijawab walau pencatatannya gagal; yang wajib tercatat adalah `signed`.
+        """Catat penolakan; di atas batas per menit hanya penghitung agregat yang naik (M3).
+
+        Penolakan tetap dijawab walau pencatatannya gagal; yang wajib tercatat adalah `signed`.
+        """
+        minute = rec.decided_at.strftime("%Y-%m-%dT%H:%M")
+        current, written = self._rejections
+        written = written if current == minute else 0
         try:
-            self._ledger.record(rec)
+            if written >= self._config.max_logged_rejections_per_minute:
+                self._ledger.suppress_rejection(minute)
+            else:
+                self._ledger.record(rec)
+                written += 1
         except Exception:
             _log.exception("signer could not record a rejection")
+        self._rejections = (minute, written)
+
+
+class _LedgerUsage:
+    def __init__(self, ledger: SignerLedger, day: str) -> None:
+        self._ledger = ledger
+        self._day = day
+
+    def signed_amount(self, mint: str) -> Decimal:
+        return self._ledger.signed_on(mint, self._day)
+
+    def fee_lamports(self) -> int:
+        return self._ledger.fee_lamports_on(self._day)
 
 
 def _base_record(now: datetime, request: SignRequest) -> DecisionRecord:

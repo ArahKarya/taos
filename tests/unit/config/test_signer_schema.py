@@ -94,3 +94,21 @@ def test_signer_section_parses_from_yaml() -> None:
 def test_unknown_signer_field_rejected() -> None:
     with pytest.raises(ConfigError):
         parse_config("signer:\n  key_path: /etc/passwd\n")
+
+
+def test_hardened_defaults() -> None:
+    config = SignerConfig()
+
+    assert config.allow_swap is False
+    assert config.allowed_peer_uids == ()
+    assert config.allow_unverified_peer is False
+    assert config.quote_url.startswith("https://lite-api.jup.ag/")
+
+
+def test_quote_url_must_be_https() -> None:
+    with pytest.raises(ValidationError):
+        SignerConfig(quote_url="http://lite-api.jup.ag/swap/v1/quote")
+
+
+def test_mint_token_2022_flag_defaults_off() -> None:
+    assert _mint().token_2022 is False
