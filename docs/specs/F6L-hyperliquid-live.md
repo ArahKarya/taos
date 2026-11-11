@@ -82,8 +82,8 @@ terpisah, DEX (F7 PRD).
 
 ## Kriteria penerimaan F6L
 
-- [ ] CI (lokal) hijau; tidak ada regresi spot/paper; `risk/` dan `oms/` ≥ 95%.
-- [ ] Tidak ada float pada harga, qty, margin, funding, harga likuidasi.
-- [ ] Kunci tidak pernah muncul di log/error/repr/hasil tool (test redaksi).
-- [ ] Review silang B15 untuk setiap PR yang menyentuh `risk/` atau `oms/`.
-- [ ] Uji testnet F6L-4 lulus dan dicatat di runbook.
+- [x] CI (lokal) hijau; tidak ada regresi spot/paper; `risk/` dan `oms/` ≥ 95% (95%, PR #124).
+- [x] Tidak ada float pada harga, qty, margin, funding, harga likuidasi (uji arsitektur no-float mencakup modul Hyperliquid).
+- [x] Kunci tidak pernah muncul di log/error/repr/hasil tool (test redaksi #118, #117, S7).
+- [x] Review silang B15 untuk setiap PR yang menyentuh `risk/` atau `oms/` (#124; #123 juga direview walau hanya `venues/`).
+- [ ] Uji testnet F6L-4 lulus dan dicatat di runbook — **ditunda** (#120): akun operator belum punya saldo testnet.
