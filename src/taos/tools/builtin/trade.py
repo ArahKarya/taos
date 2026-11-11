@@ -76,12 +76,12 @@ def register_trade_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         else:
             with oms.lock:
                 position = oms.journal.position(ctx.venue, symbol)
-            if position is None or position.qty <= 0:
+            if position is None or position.qty == 0:
                 raise ValueError(f"no open position in {symbol}")
             result = oms.reduce_position(
                 ctx.venue,
                 symbol,
-                position.qty * share,
+                abs(position.qty) * share,
                 origin="agent",
                 reason="agent partial close",
             )
@@ -146,13 +146,15 @@ def _build_intent(  # noqa: PLR0913 - mencerminkan parameter tool
 
 
 def _one_entry_per_signal(ctx: TradingContext, side: Side) -> None:
-    """Agent strategi: satu sinyal (satu candle) = paling banyak satu order pembuka disetujui."""
-    if ctx.signal_id is None or side != "buy":
+    """Agent strategi: satu sinyal (satu candle) = paling banyak satu order pembuka disetujui,
+    long maupun short (B36)."""
+    del side
+    if ctx.signal_id is None:
         return
     with ctx.oms.lock:
         row = ctx.oms.journal.connection.execute(
             "SELECT 1 FROM order_intents i JOIN risk_decisions d ON d.intent_id = i.id"
-            " WHERE i.signal_id = ? AND i.side = 'buy' AND d.decision = 'approved' LIMIT 1",
+            " WHERE i.signal_id = ? AND i.reduce_only = 0 AND d.decision = 'approved' LIMIT 1",
             (ctx.signal_id,),
         ).fetchone()
     if row is not None:
@@ -254,7 +256,7 @@ def _register(
         ),
         (
             "move_stop",
-            "Tighten the stop of a long position (never loosens).",
+            "Tighten the stop of an open long or short position (never loosens).",
             {"symbol": _SYMBOL, "new_stop": decimal},
             ["symbol", "new_stop"],
             move,

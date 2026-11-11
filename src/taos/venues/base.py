@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from taos.domain.types import (
     Balance,
@@ -24,6 +24,8 @@ class VenueCapabilities:
     oco: bool = False
     reduce_only_native: bool = False
     cancel_on_disconnect: bool = False
+    # Perps (F6): posisi bertanda dengan margin; tidak ada saldo base untuk dijual.
+    perp: bool = False
 
 
 @dataclass(frozen=True)
@@ -38,9 +40,10 @@ class OrderRequest:
     limit_price: Decimal | None = None
     trigger_price: Decimal | None = None
     reduce_only: bool = False
+    leverage: Decimal | None = None  # perps (F6); spot mengabaikannya
 
     def __post_init__(self) -> None:
-        for name in ("qty", "limit_price", "trigger_price"):
+        for name in ("qty", "limit_price", "trigger_price", "leverage"):
             value: object = getattr(self, name)
             if value is not None and not isinstance(value, Decimal):
                 raise TypeError(f"{name} must be Decimal")
@@ -94,3 +97,36 @@ class Venue(Protocol):
     def is_tradable(self, symbol: str) -> bool:
         """Apakah order untuk simbol ini bisa dieksekusi sekarang (cek ringan, tanpa order)."""
         ...
+
+
+@dataclass(frozen=True)
+class PerpEvent:
+    """Event perps dari venue yang tidak berasal dari order TAOS (F6): funding atau likuidasi."""
+
+    id: str
+    venue: str
+    symbol: str
+    kind: Literal["funding", "liquidation"]
+    qty: Decimal  # qty posisi bertanda saat event
+    price: Decimal  # mark (funding) atau harga likuidasi
+    amount: Decimal  # arus kas collateral: funding (+/-) atau sisa margin yang dikembalikan
+    period: str
+    at: datetime
+
+
+@dataclass(frozen=True)
+class VenuePosition:
+    symbol: str
+    qty: Decimal  # bertanda
+    avg_entry: Decimal
+    margin: Decimal
+    leverage: Decimal
+
+
+@runtime_checkable
+class PerpVenue(Protocol):
+    """Venue perps: posisi bertanda dengan margin, plus event funding/likuidasi (F6)."""
+
+    def perp_positions(self) -> Mapping[str, VenuePosition]: ...
+
+    def fetch_perp_events(self, since: datetime) -> tuple[PerpEvent, ...]: ...

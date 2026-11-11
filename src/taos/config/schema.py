@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
-BaseCurrency = Literal["USDT", "IDR"]
+BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
 VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
 NotifyLevel = Literal["all", "trades", "errors", "none"]

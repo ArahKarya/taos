@@ -88,7 +88,11 @@ class SnapshotBuilder:
         for asset, balance in self._venue.balances().items():
             account += self._value(asset, balance, quote_asset, positions)
         realized = sum((p.realized_pnl for p in positions.values()), _ZERO)
-        complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty > 0)
+        complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty != 0)
+        if self._venue.capabilities().perp:
+            # Perps (F6): saldo hanya collateral; PnL posisi belum terealisasi ditambahkan.
+            unrealized = self._unrealized(positions.values())
+            return Valuation(equity=account + unrealized, realized=realized, complete=complete)
         if self._kind != "ccxt":
             return Valuation(equity=account, realized=realized, complete=complete)
         # Batas atas: nilai saldo milik TAOS saja (total dikurangi baseline operator, B22).
@@ -108,7 +112,7 @@ class SnapshotBuilder:
         total = _ZERO
         for position in positions:
             quote = self._market.quote(position.symbol)
-            if position.qty > 0 and quote is not None:
+            if position.qty != 0 and quote is not None:  # bertanda: short untung saat turun
                 total += (quote.mid - position.avg_entry) * position.qty
         return total
 

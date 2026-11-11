@@ -23,6 +23,7 @@ from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits
 from taos.venues.base import OrderRequest, VenueCapabilities, VenueError
 from taos.venues.paper import PaperVenue
+from taos.venues.paper_perp import PaperPerpVenue
 
 D = Decimal
 T0 = datetime(2026, 11, 4, 3, 0, tzinfo=UTC)
@@ -50,7 +51,12 @@ class Book:
     ask: Decimal = Decimal("100.01")
     depth: Decimal = Decimal(100)
     frozen_at: datetime | None = None
+    funding: Decimal = Decimal(0)  # perps (F6): rate funding per jam
     venue = "binance"
+
+    def funding_rate(self, symbol: str) -> Decimal:
+        del symbol
+        return self.funding
 
     def order_book(self, symbol: str, depth: int = 20) -> OrderBook:
         del symbol, depth
@@ -141,22 +147,42 @@ class Stack:
         return self.oms.submit(intent)
 
 
+class PerpFlakyVenue(PaperPerpVenue):
+    """Paper perps untuk test stack (F6); kegagalan injeksi tidak dibutuhkan di sini."""
+
+    stop_failures = 0
+    crash_after_send = False
+    lookup_fails = False
+
+
 def make_stack(
-    tmp_path: Path, *, native_stop: bool = True, reuse: Stack | None = None, **risk: Any
+    tmp_path: Path,
+    *,
+    native_stop: bool = True,
+    reuse: Stack | None = None,
+    perp: bool = False,
+    **risk: Any,
 ) -> Stack:
     """Rakit stack baru. `reuse`: simulasi restart di atas DB yang sama (proses lama 'mati')."""
     if reuse is not None:
         reuse.conn.close()
     clock = reuse.clock if reuse is not None else Clock()
+    venues = {"paper": {"type": "paper", "market": "perp" if perp else "spot"}}
     config = TaosConfig.model_validate(
-        {"equity_allocation": "1000", "risk": {"allowlist": {"paper": [SYMBOL]}, **risk}}
-    )
+        {"equity_allocation": "1000", "venues": venues,
+         "risk": {"allowlist": {"paper": [SYMBOL]}, **risk}}
+    )  # fmt: skip
     # Guardian berjalan di thread lain; akses diserialkan oleh lock profil OMS.
     conn = db.open_database(tmp_path / "trades.db", "trades", check_same_thread=False)
     book = reuse.book if reuse is not None else Book(clock)
-    venue = FlakyVenue(
-        "paper", book, conn, capabilities=VenueCapabilities(native_stop=native_stop), clock=clock
-    )
+    venue: FlakyVenue = (
+        PerpFlakyVenue("paper", book, conn, native_stop=native_stop, clock=clock)  # type: ignore[assignment]
+        if perp
+        else FlakyVenue(
+            "paper", book, conn, capabilities=VenueCapabilities(native_stop=native_stop),
+            clock=clock,
+        )
+    )  # fmt: skip
     venue.seed_balance("USDT", D(1000))
     market = StaticMarket(atr={SYMBOL: D(2)})
     guardian_feed = StaticFeed({}, clock=clock)

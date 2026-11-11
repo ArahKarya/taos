@@ -13,7 +13,7 @@ from taos.oms.oms import Oms
 def oms_block(oms: Oms, now: datetime) -> str:
     with oms.lock:
         journal = oms.journal
-        positions = [p for p in journal.positions() if p.qty > 0]
+        positions = [p for p in journal.positions() if p.qty != 0]
         orders = journal.active_orders()
         row = journal.connection.execute(
             "SELECT equity, realized FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
@@ -24,7 +24,7 @@ def oms_block(oms: Oms, now: datetime) -> str:
         stop = _plain(p.stop_price) if p.stop_price is not None else "none"
         entry = _plain(p.avg_entry)
         lines.append(
-            f"- {p.venue} {p.symbol} qty {_plain(p.qty)} entry {entry} stop {stop}"
+            f"- {p.venue} {p.symbol} {p.side} qty {_plain(p.qty)} entry {entry} stop {stop}"
             f" ({p.stop_mode or '-'})"
         )
     lines.append("Active orders:" if orders else "Active orders: none")

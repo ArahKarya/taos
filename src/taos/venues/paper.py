@@ -358,12 +358,12 @@ class PaperVenue:
         self._conn.execute(
             "INSERT INTO paper_orders (venue, client_order_id, venue_order_id, symbol, side, type,"
             " qty, filled_qty, limit_price, trigger_price, reduce_only, triggered, locked_asset,"
-            " locked_amount, status, reason, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+            " locked_amount, status, reason, created_at, updated_at, leverage)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, '0', ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
             (self.name, order.client_order_id, venue_order_id, order.symbol, order.side,
              order.type, to_db(order.qty), to_db_optional(order.limit_price),
              to_db_optional(order.trigger_price), int(order.reduce_only), asset, to_db(locked),
-             status, reason, now, now),
+             status, reason, now, now, to_db_optional(order.leverage)),
         )  # fmt: skip
         return _Order(order, venue_order_id, _ZERO, status, False, asset, locked, reason)
 
@@ -426,7 +426,7 @@ class PaperVenue:
         sql = (
             "SELECT client_order_id, venue_order_id, symbol, side, type, qty, filled_qty,"
             " limit_price, trigger_price, reduce_only, triggered, locked_asset, locked_amount,"
-            " status, reason FROM paper_orders WHERE venue = ?"
+            " status, reason, leverage FROM paper_orders WHERE venue = ?"
         )
         params: list[object] = [self.name]
         if open_only:
@@ -511,6 +511,7 @@ def _row_to_order(row: tuple[object, ...]) -> _Order:
         limit_price=from_db_optional(cast("str | None", row[7])),
         trigger_price=from_db_optional(cast("str | None", row[8])),
         reduce_only=bool(row[9]),
+        leverage=from_db_optional(cast("str | None", row[15])),
     )
     return _Order(
         request=request,

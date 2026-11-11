@@ -25,7 +25,7 @@ from taos.oms.ids import profile_prefix
 from taos.oms.oms import Oms
 from taos.oms.periodic import Periodic, utcnow
 from taos.oms.state_machine import ACTIVE
-from taos.venues.base import VenueError
+from taos.venues.base import PerpVenue, VenueError
 
 _log = logging.getLogger("taos.oms")
 ReconcileStatus = Literal["ok", "dust_only", "mismatch", "error"]
@@ -94,6 +94,8 @@ def _ensure_baseline(oms: Oms) -> None:
 
 
 def _compare(oms: Oms) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    if isinstance(oms.venue, PerpVenue):
+        return _compare_perps(oms, oms.venue), []
     balances = oms.venue.balances()
     external = oms.journal.external_balances(oms.venue.name) or {}
     diffs: list[dict[str, str]] = []
@@ -205,3 +207,18 @@ class ReconcileLoop(Periodic):
 
     def tick(self) -> ReconcileStatus | None:
         return self._run_once(self._oms) if self._due() else None
+
+
+def _compare_perps(oms: Oms, venue: PerpVenue) -> list[dict[str, str]]:
+    """Perps (F6): posisi bertanda journal vs posisi venue (tidak ada saldo base perps)."""
+    held = venue.perp_positions()
+    diffs: list[dict[str, str]] = []
+    for symbol in oms.builder.symbols():
+        position = oms.journal.position(oms.venue.name, symbol)
+        recorded = position.qty if position else Decimal(0)
+        actual = held[symbol].qty if symbol in held else Decimal(0)
+        if actual != recorded:
+            diffs.append(
+                {"symbol": symbol, "venue_qty": str(actual), "recorded_qty": str(recorded)}
+            )
+    return diffs
