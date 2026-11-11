@@ -102,3 +102,45 @@ def test_never_landed_swap_books_nothing() -> None:
         assert _realized(runtime) == 0
     finally:
         runtime.close()
+
+
+def test_fee_is_booked_only_once_the_failed_transaction_is_finalized() -> None:
+    """Review M3: FAILED di confirmed -> tertunda; finalized -> sekali; fork -> tidak pernah."""
+    rig = LiveRig()
+    runtime = rig.runtime()
+    try:
+        rig.chain.next_effect = FAILED
+        rig.chain.on_send = rig.chain.unfinalized.add  # mendarat di confirmed, belum final
+        runtime.oms.submit(_intent(rig.clock))
+        runtime.oms.sync()
+        runtime.oms.sync()
+        assert _booked(runtime) == []
+        assert pending_tx_fees(runtime.connection, "jup") == 1
+        assert _realized(runtime) == 0
+
+        rig.chain.unfinalized.clear()
+        runtime.oms.sync()
+        runtime.oms.sync()
+
+        assert len(_booked(runtime)) == 1
+        assert pending_tx_fees(runtime.connection, "jup") == 0
+    finally:
+        runtime.close()
+
+
+def test_failed_transaction_dropped_by_a_fork_books_nothing() -> None:
+    rig = LiveRig()
+    runtime = rig.runtime()
+    try:
+        rig.chain.next_effect = FAILED
+        rig.chain.on_send = rig.chain.unfinalized.add  # tidak pernah final (fork dibuang)
+        runtime.oms.submit(_intent(rig.clock))
+        for _ in range(6):
+            rig.clock.advance(60)
+            runtime.oms.sync()
+
+        assert _booked(runtime) == []
+        assert _realized(runtime) == 0
+        assert pending_tx_fees(runtime.connection, "jup") == 1  # tertahan: operator diberi tahu
+    finally:
+        runtime.close()

@@ -67,6 +67,7 @@ def test_classification() -> None:
         ({"quotes": {"BTC/USDT": f.quote(age_s=11)}}, {}, {}, "R4"),
         ({"quotes": {}}, {}, {}, "R4"),
         ({"reconciliation_ok": {"paper": False}}, {}, {}, "R5"),
+        ({"pending_tx_fees": {"paper": 1}}, {}, {}, "R5"),  # B56: fee on-chain tertunda
         ({}, {"qty": D("0.000015")}, {}, "R6"),
         ({}, {"type": "limit", "limit_price": D("101.50")}, {}, "R7"),
         ({"books": {}}, {}, {}, "R7"),
@@ -477,3 +478,15 @@ def test_unreadable_llm_cost_ledger_blocks_openings_only() -> None:
 
     assert _decide(f.intent(), snap).failed_check == "R17"
     assert _decide(f.reduce("agent"), snap).approved
+
+
+def test_pending_tx_fee_blocks_opening_only_with_its_own_reason() -> None:
+    snap = f.snapshot(pending_tx_fees={"paper": 2, "other": 0})
+
+    opening = _decide(f.intent(), snap)
+    closing = _decide(f.intent(side="sell", qty=D("0.01"), reduce_only=True,
+                               attached_stop_loss=None), snap)  # fmt: skip
+
+    assert opening.failed_check == "R5"
+    assert "unbooked transaction fee pending (2)" in opening.reason
+    assert all(c.name != "R5" or c.passed for c in closing.checks)

@@ -118,14 +118,16 @@ Catatan implementasi F7-3 (#130):
   penolakan kirim `insufficient_funds` = order tetap SUBMITTED tanpa menunggu, peringatan
   operator, EXPIRED setelah blockhash kedaluwarsa.
 - [x] Fee transaksi yang mendarat GAGAL masuk PnL (B56, celah audit): venue melaporkan
-  `TxFeeEvent` (`venues/solana_tx_fees.py`: `meta.fee` lamport, dinilai ke token quote dengan
-  sumber harga fill sukses), OMS membukukannya sekali ke PnL terealisasi posisi simbolnya
-  (`oms/tx_fees.py`, tabel `tx_fees` migrasi trades `0011`) sehingga masuk ekuitas live, R15/R16,
-  `pnl_snapshots`, dan `taos report`. Tanpa harga/meta = tertunda (ekuitas tidak lengkap, order
-  pembuka ditolak), tidak pernah nol. Transaksi yang tidak mendarat tidak dibebani. Paper DEX tidak
-  mensimulasikan fee gagal (penolakannya terjadi sebelum swap). Test:
-  `tests/integration/oms/test_tx_fees.py`, `tests/integration/venues/test_solana_tx_fees.py`,
-  `tests/acceptance/test_s8_failed_tx_fee.py`.
+  `TxFeeEvent` (`venues/solana_tx_fees.py`: `meta.fee` lamport di finalized, batas 0..0,05 SOL,
+  dinilai ke token quote dari harga ter-cache sumber fill sukses), OMS membukukannya sekali ke PnL
+  terealisasi posisi simbolnya (`oms/tx_fees.py`, tabel `tx_fees` + `tx_fee_waivers` migrasi
+  trades `0011`) sehingga masuk ekuitas live, R15/R16, `pnl_snapshots`, dan `taos report`. Tanpa
+  harga/meta/final = tertunda: R5 menolak order pembuka, R15/R16 dan snapshot PnL tetap jalan,
+  peringatan operator setelah 10 menit, `taos dex waive-fee` (operator) untuk fee yang tak akan
+  terbaca. Transaksi yang tidak mendarat tidak dibebani. Paper DEX tidak mensimulasikan fee gagal
+  (penolakannya terjadi sebelum swap). Test: `tests/integration/oms/test_tx_fees.py`,
+  `tests/integration/venues/test_solana_tx_fees.py`, `tests/acceptance/test_s8_failed_tx_fee.py`,
+  `tests/integration/test_dex_ops.py`.
 - Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
   `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
 

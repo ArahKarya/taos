@@ -525,6 +525,29 @@ def dex_resolve_command(  # noqa: PLR0913, PLR0917 - satu argumen per opsi CLI
     typer.echo(f"{client_order_id} resolved as {as_}: {note}")
 
 
+@dex_app.command("waive-fee")
+def dex_waive_fee_command(
+    signature: Annotated[str, typer.Argument(help="signature swap FAILED yang fee-nya tertunda.")],
+    profile: ProfileOption,
+    reason: Annotated[str, typer.Option("--reason", help="alasan (dicatat di jejak audit).")],
+) -> None:
+    """Bukukan 0 untuk fee tertunda yang meta-nya tak terbaca (operator; taos run berhenti)."""
+    import getpass  # noqa: PLC0415
+
+    from taos.dex_ops import DexOpsError, waive_fee  # noqa: PLC0415
+
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = "unknown"
+    try:
+        outcome = waive_fee(profile, signature, reason=reason, actor=f"operator:cli:{user}")
+    except (DexOpsError, ConfigError, ProfileError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"{signature}: {outcome} (fee booked as 0; audit recorded)")
+
+
 def _decimal_option(value: str | None) -> Decimal | None:
     if value is None:
         return None

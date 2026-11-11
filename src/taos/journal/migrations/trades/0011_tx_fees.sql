@@ -4,8 +4,10 @@
 -- lintas retry, restart, dan `taos dex resolve`.
 --   native_units  fee dari meta transaksi (lamport, bilangan bulat); NULL = belum terbaca.
 --   amount        fee dalam token quote simbol; NULL = belum bisa dinilai (tanpa harga native).
---   booked_at     NULL = TERTUNDA: ekuitas dianggap tidak lengkap, order pembuka ditolak (R15/R16)
---                 sampai venue melaporkannya lagi dengan nilai. Tidak pernah dianggap nol.
+--   booked_at     NULL = TERTUNDA: order pembuka ditolak (R5, "unbooked transaction fee pending")
+--                 sampai venue melaporkannya bernilai atau operator membebaskannya
+--                 (`taos dex waive-fee`). Tidak pernah dianggap nol diam-diam; snapshot PnL dan
+--                 kill switch R15/R16 tetap berjalan.
 CREATE TABLE tx_fees (
     venue        TEXT NOT NULL,
     tx_id        TEXT NOT NULL,
@@ -24,12 +26,28 @@ CREATE TABLE tx_fees (
 
 CREATE INDEX idx_tx_fees_pending ON tx_fees (venue, booked_at);
 
--- Venue Solana: lamport fee transaksi FAILED dari meta (NULL = belum terbaca, dicoba lagi tiap
--- sinkron). Baris FAILED sebelum migrasi ini tidak pernah dilaporkan ke OMS (fee_tracked = 0):
+-- Jejak audit `taos dex waive-fee` (operator, CLI saja): fee tertunda yang meta-nya tidak akan
+-- pernah terbaca dibukukan 0 lewat UPDATE bersyarat yang sama. Satu baris per transaksi.
+CREATE TABLE tx_fee_waivers (
+    venue  TEXT NOT NULL,
+    tx_id  TEXT NOT NULL,
+    actor  TEXT NOT NULL,
+    reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+    at     TEXT NOT NULL,
+    PRIMARY KEY (venue, tx_id),
+    FOREIGN KEY (venue, tx_id) REFERENCES tx_fees (venue, tx_id)
+) STRICT;
+
+-- Venue Solana: lamport fee transaksi FAILED dari meta di commitment finalized (NULL = belum
+-- terbaca/belum final, dicoba lagi tiap sinkron). Baris FAILED sebelum migrasi ini tidak pernah dilaporkan ke OMS (fee_tracked = 0):
 -- lamport-nya tidak tersimpan, jadi tidak bisa dibukukan tanpa menebak; `taos status` tetap
 -- menampilkannya sebagai fee yang tidak dibukukan.
 ALTER TABLE solana_swaps ADD COLUMN fee_lamports INTEGER
     CHECK (fee_lamports IS NULL OR fee_lamports >= 0);
 ALTER TABLE solana_swaps ADD COLUMN fee_tracked INTEGER NOT NULL DEFAULT 1
     CHECK (fee_tracked IN (0, 1));
+-- Peringatan operator "fee tertunda terlalu lama" sudah terkirim (sekali per signature, tahan
+-- restart).
+ALTER TABLE solana_swaps ADD COLUMN fee_alerted INTEGER NOT NULL DEFAULT 0
+    CHECK (fee_alerted IN (0, 1));
 UPDATE solana_swaps SET fee_tracked = 0 WHERE status = 'failed';

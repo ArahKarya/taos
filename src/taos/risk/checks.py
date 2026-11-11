@@ -269,6 +269,9 @@ def _book_problem(ctx: CheckContext) -> str | None:
 def check_r5_reconciliation(ctx: CheckContext) -> CheckResult:
     if ctx.kind != "opening":
         return _skip("R5", "transient", "not applied to risk-reducing orders")
+    pending = ctx.snap.pending_tx_fees.get(ctx.intent.venue, 0)
+    if pending:  # B56: PnL venue belum memuat fee on-chain yang sudah terbayar
+        return _fail("R5", "transient", f"unbooked transaction fee pending ({pending})")
     if ctx.snap.reconciliation_ok.get(ctx.intent.venue, False):
         return _ok("R5", "transient")
     return _fail("R5", "transient", "venue reconciliation is not healthy")

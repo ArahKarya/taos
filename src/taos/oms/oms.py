@@ -718,7 +718,7 @@ class Oms:
         with self._lock:
             valuation = self.builder.valuation()
             if not valuation.complete:
-                _log.warning("pnl snapshot skipped: stale quote or pending on-chain tx fee")
+                _log.warning("pnl snapshot skipped: an open position has no fresh quote")
                 return False
             self.journal.record_pnl(self.profile, valuation.equity, valuation.realized)
             try:  # snapshot sudah tercatat; kegagalan di sini tidak boleh membuatnya "gagal"

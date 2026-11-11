@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from taos.eval import journal as ej
-from taos.oms.tx_fees import pending_tx_fees
+from taos.oms.tx_fees import TxFeeWaiverError, pending_tx_fees, waive_tx_fee
 from taos.risk.checks import daily_loss_pct
 from taos.risk.snapshot import VenueKind
 from taos.venues.base import TxFeeEvent, TxFeeVenue, VenueError
@@ -147,17 +147,21 @@ def test_unpriced_fee_is_pending_and_blocks_opening_orders(stack: Stack) -> None
 
     assert _realized(stack) == 0  # tidak pernah ditebak
     assert pending_tx_fees(stack.conn, "paper") == 1
-    assert not stack.oms.snapshot().equity_complete
+    snap = stack.oms.snapshot()
+    assert snap.equity_complete  # ekuitas tetap dinilai: R15/R16 tetap bekerja (review H1a)
+    assert snap.pending_tx_fees == {"paper": 1}
     result = stack.buy("0.1")
     assert not result.accepted
-    assert result.decision.failed_check in {"R15", "R16"}
+    assert result.decision.failed_check == "R5"
+    assert "unbooked transaction fee pending" in result.reason
 
     _emit(stack, _event(stack, "3"))  # harga tersedia lagi
     stack.oms.sync()
 
     assert _realized(stack) == D(-3)
     assert pending_tx_fees(stack.conn, "paper") == 0
-    assert stack.oms.snapshot().equity_complete
+    assert stack.oms.snapshot().pending_tx_fees == {"paper": 0}
+    stack.tick(61)  # R5 transient = cooldown biasa (PRD 8.3), sama seperti rekonsiliasi gagal
     assert stack.buy("0.1").accepted
 
 
@@ -224,7 +228,7 @@ def test_venue_without_tx_fees_books_nothing(tmp_path: Path) -> None:
     try:
         plain.oms.sync()
         assert plain.conn.execute("SELECT COUNT(*) FROM tx_fees").fetchone()[0] == 0
-        assert plain.oms.snapshot().equity_complete
+        assert plain.oms.snapshot().pending_tx_fees == {"paper": 0}
     finally:
         plain.conn.close()
 
@@ -243,3 +247,66 @@ def test_fee_venue_error_never_breaks_the_sync(tmp_path: Path) -> None:
         assert broken.conn.execute("SELECT COUNT(*) FROM tx_fees").fetchone()[0] == 0
     finally:
         broken.conn.close()
+
+
+def test_pending_fee_never_disables_the_loss_limit_kill_switch(stack: Stack) -> None:
+    """Review H1a: fee tertunda menahan order pembuka, BUKAN snapshot PnL dan R15/R16."""
+    assert stack.oms.record_pnl()  # ekuitas awal hari
+    assert stack.buy("0.15", stop="50.00").accepted
+    _emit(stack, _event(stack, None))
+    stack.set_price("60", "60.02")  # rugi ~0.6% > 0.5%
+    stack.tick()
+    assert pending_tx_fees(stack.conn, "paper") == 1
+
+    assert stack.oms.record_pnl()
+
+    assert stack.killswitch.state().global_mode == "kill"
+
+
+def test_zero_fee_closes_a_pending_row_without_touching_positions(stack: Stack) -> None:
+    """Review H2: fee payer bukan wallet -> 0; baris tertunda harus tetap ditutup."""
+    _emit(stack, _event(stack, None, units=None))
+    stack.oms.sync()
+    _emit(stack, _event(stack, "0", units=0))
+
+    stack.oms.sync()
+
+    assert pending_tx_fees(stack.conn, "paper") == 0
+    assert stack.journal.position("paper", SYMBOL) is None  # tidak ada penulisan posisi
+
+
+def test_operator_waiver_books_zero_once_with_an_audit_record(stack: Stack) -> None:
+    _emit(stack, _event(stack, None, units=None))
+    stack.oms.sync()
+
+    first = waive_tx_fee(stack.journal, "paper", "sig-1", actor="operator:cli:test",
+                         reason="RPC pruned the history", now=stack.clock())  # fmt: skip
+    again = waive_tx_fee(stack.journal, "paper", "sig-1", actor="operator:cli:test",
+                         reason="again", now=stack.clock())  # fmt: skip
+    _emit(stack, _event(stack, "9"))  # meta terbaca belakangan: tidak dibukukan lagi
+    stack.oms.sync()
+
+    assert (first, again) == ("waived", "already waived")
+    assert pending_tx_fees(stack.conn, "paper") == 0
+    assert _realized(stack) == 0
+    row = stack.conn.execute("SELECT amount, native_units FROM tx_fees").fetchone()
+    assert row == ("0", "0")
+    audit = stack.conn.execute("SELECT tx_id, actor, reason, at FROM tx_fee_waivers").fetchall()
+    assert len(audit) == 1
+    assert audit[0][:3] == ("sig-1", "operator:cli:test", "RPC pruned the history")
+
+
+def test_waiver_refuses_a_fee_that_is_not_pending(stack: Stack) -> None:
+    _emit(stack, _event(stack, "2"))
+    stack.oms.sync()
+
+    with pytest.raises(TxFeeWaiverError, match="not pending"):
+        waive_tx_fee(stack.journal, "paper", "sig-1", actor="operator:cli", reason="x",
+                     now=stack.clock())  # fmt: skip
+    with pytest.raises(TxFeeWaiverError, match="not pending"):
+        waive_tx_fee(stack.journal, "paper", "nope", actor="operator:cli", reason="x",
+                     now=stack.clock())  # fmt: skip
+    with pytest.raises(TxFeeWaiverError, match="reason"):
+        waive_tx_fee(stack.journal, "paper", "sig-1", actor="operator:cli", reason=" ",
+                     now=stack.clock())  # fmt: skip
+    assert _realized(stack) == D(-2)

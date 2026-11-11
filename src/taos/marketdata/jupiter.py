@@ -110,6 +110,10 @@ class JupiterQuoteSource(QuoteLadderSource):
         """Harga SOL dalam dolar dari pasar acuan (bid), untuk menilai fee jaringan."""
         return self.native_price()
 
+    def cached_sol_price(self) -> Decimal | None:
+        """`sol_price` dari cache saja (dihangatkan jalur feed); aman di bawah `oms.lock` (B56)."""
+        return self.cached_native_price()
+
     # --- swap live (F7-3): jalur order, tidak pernah menunggu --------------------------------
 
     def live_swap_quote(

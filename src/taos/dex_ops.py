@@ -24,12 +24,15 @@ from taos.config.schema import TaosConfig
 from taos.domain.onchain import NATIVE_SOL_MINT, from_units
 from taos.journal import db
 from taos.live_solana import is_solana, resolve_rpc_url
+from taos.oms.journal import OmsJournal
+from taos.oms.tx_fees import TxFeeWaiverError, waive_tx_fee
 from taos.runtime import ProfileBusyError, dex_tokens, profile_lock
 from taos.signer.client import SignerClient
 from taos.venues.base import VenueError
 from taos.venues.solana_codec import SOL_DECIMALS, strict_int
 from taos.venues.solana_rpc import Commitment, SignatureStatus, SolanaRpc
 from taos.venues.solana_swaps import SwapFee, SwapFill, SwapRow, SwapStore
+from taos.venues.solana_tx_fees import MAX_FEE_LAMPORTS
 from taos.venues.solana_wallet import OwnerTokensRpc, outside_ata_warnings
 
 Resolution = Literal["failed", "confirmed"]
@@ -151,17 +154,19 @@ def _resolve(  # noqa: PLR0913 - konteks profil + permintaan
 
 
 def _landed_lamports(rpc: StatusRpc, signature: str) -> int | None:
-    """Lamport fee transaksi FAILED dari meta. Fee payer swap TAOS selalu wallet signer
-    (kebijakan signer). Tak terbaca = None: `taos run` membacanya ulang dan OMS membukukannya
-    sekali (B56); CLI tidak menilai fee (tanpa harga SOL di sini)."""
+    """Lamport fee transaksi FAILED dari meta di commitment finalized (B56, review M3), dalam
+    0..MAX_FEE_LAMPORTS (M1). Fee payer swap TAOS selalu wallet signer (kebijakan signer). Belum
+    final / tak terbaca / tidak masuk akal = None: `taos run` membacanya ulang dan OMS
+    membukukannya sekali; CLI tidak menilai fee (tanpa harga SOL di sini)."""
     try:
-        tx = rpc.get_transaction(signature)
+        tx = rpc.get_transaction(signature, "finalized")
         meta = tx.get("meta") if tx is not None else None
         if not isinstance(meta, dict):
             return None
-        return strict_int(cast("dict[str, object]", meta).get("fee"), "fee")
+        lamports = strict_int(cast("dict[str, object]", meta).get("fee"), "fee")
     except VenueError:
         return None
+    return lamports if 0 <= lamports <= MAX_FEE_LAMPORTS else None
 
 
 def _sol_fee(lamports: int, config: TaosConfig, name: str) -> SwapFee:
@@ -188,8 +193,41 @@ def unbooked_fee_lines(profile: str) -> tuple[str, ...]:
                 lines.append(f"{name}: fees of failed swaps not booked in PnL: {total}")
             if unread:
                 lines.append(f"{name}: {unread} failed swap fee(s) not read yet (not booked;"
-                             " opening orders stay blocked until booked)")  # fmt: skip
+                             " opening orders stay blocked until booked or `taos dex"
+                             " waive-fee`)")  # fmt: skip
         return tuple(lines)
+    finally:
+        connection.close()
+
+
+def waive_fee(profile: str, signature: str, *, reason: str, actor: str) -> str:
+    """`taos dex waive-fee` (operator, CLI saja, B56 review H1c): fee swap FAILED yang TERTUNDA
+    dan terlacak, yang meta-nya tidak akan pernah terbaca, dibukukan 0 lewat UPDATE bersyarat
+    yang sama dengan pembukuan biasa + jejak audit. Idempoten. `taos run` harus berhenti."""
+    paths = profile_paths(profile)
+    name = _venue(load_config(paths.config))
+    try:
+        with profile_lock(paths):
+            return _waive(paths, name, signature, reason=reason, actor=actor)
+    except ProfileBusyError:
+        raise DexOpsError("stop `taos run` for this profile first") from None
+
+
+def _waive(paths: ProfilePaths, name: str, signature: str, *, reason: str, actor: str) -> str:
+    connection = db.open_database(paths.trades_db, "trades")
+    try:
+        tracked = connection.execute(
+            "SELECT 1 FROM solana_swaps WHERE venue = ? AND signature = ? AND status = 'failed'"
+            " AND fee_tracked = 1", (name, signature),
+        ).fetchone()  # fmt: skip
+        if tracked is None:
+            raise DexOpsError(f"{signature} is not a tracked failed swap of {name}")
+        journal = OmsJournal(connection, clock=_utcnow)
+        try:
+            return waive_tx_fee(journal, name, signature, actor=actor, reason=reason,
+                                now=_utcnow())  # fmt: skip
+        except TxFeeWaiverError as exc:
+            raise DexOpsError(str(exc)) from None
     finally:
         connection.close()
 

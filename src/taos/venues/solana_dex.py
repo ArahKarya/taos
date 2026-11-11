@@ -30,8 +30,9 @@ diselesaikan dengan `taos dex resolve` (review M2). lastValidBlockHeight dari Ju
 Fee (review M3): fee jaringan + sewa akun token yang dibiayai wallet. Base SOL: dicatat dalam SOL
 (OMS mengurangkannya dari posisi beli dan menilainya di harga fill). Base lain: dikonversi ke
 token quote dengan harga SOL acuan (`sol_price`), dibulatkan ke atas; tanpa harga, fill ditunda.
-Fee transaksi FAILED (terbakar walau swap tidak terjadi, B56): lamport dari `meta.fee` disimpan di
-baris swap (`fee_lamports`, nilai SOL di `failed_fee`) dan dilaporkan ke OMS lewat
+Fee transaksi FAILED (terbakar walau swap tidak terjadi, B56): lamport dari `meta.fee` di
+commitment finalized disimpan di baris swap (`fee_lamports`, nilai SOL di `failed_fee`) dan
+dilaporkan ke OMS lewat
 `fetch_tx_fees` (`solana_tx_fees`), yang membukukannya sekali ke PnL terealisasi posisi simbol itu
 (sehingga masuk ekuitas, R15/R16, dan laporan). Transaksi yang tidak pernah mendarat (EXPIRED)
 tidak dilaporkan. Fee tanpa harga/meta dilaporkan tanpa nilai: OMS menahannya tertunda dan
@@ -96,7 +97,7 @@ from taos.venues.solana_fills import TxBalanceChanges, fills_from_transaction
 from taos.venues.solana_finality import DEFAULT_MARGIN_SLOTS, FinalityChecker, FinalityRpc
 from taos.venues.solana_jupiter import PINNED_DEXES, BuiltSwap
 from taos.venues.solana_swaps import SwapFill, SwapOrder, SwapRow, SwapStore
-from taos.venues.solana_tx_fees import FailedFeeReporter, owner_fee_lamports, read_fee_lamports
+from taos.venues.solana_tx_fees import DEFAULT_PENDING_ALERT, FailedFeeReporter
 from taos.venues.solana_wallet import (
     OwnerTokensRpc,
     outside_ata_warnings,
@@ -133,6 +134,8 @@ class LiveQuoteSource(Protocol):
 
     def sol_price(self) -> Decimal: ...
 
+    def cached_sol_price(self) -> Decimal | None: ...
+
 
 class SwapBuilder(Protocol):
     def build(self, raw_quote: str, user_public_key: str) -> BuiltSwap: ...
@@ -164,6 +167,8 @@ class LiveDexSettings:
     max_valid_blocks: int = 300
     # Fill yang tidak terlihat di finalized sejauh ini di atas slot-nya = dicurigai (fork).
     finality_margin_slots: int = DEFAULT_MARGIN_SLOTS
+    # Fee swap FAILED yang masih tertunda selama ini = satu peringatan operator (B56).
+    fee_pending_alert_after: timedelta = DEFAULT_PENDING_ALERT
 
 
 @dataclass(frozen=True)
@@ -208,9 +213,11 @@ class SolanaDexVenue:
         self._failures: dict[str, tuple[int, datetime]] = {}
         self._finality = FinalityChecker(name, rpc=rpc, store=store, clock=clock, notify=notify,
                                          margin_slots=settings.finality_margin_slots)  # fmt: skip
-        self._fees = FailedFeeReporter(name, store=store, rpc=rpc, source=source,
-                                       wallet=lambda: self.wallet,
-                                       sol_symbol=self._sol_symbol)  # fmt: skip
+        self._fees = FailedFeeReporter(
+            name, store=store, rpc=rpc, source=source, wallet=lambda: self.wallet,
+            sol_symbol=self._sol_symbol, clock=clock, alert=self._alert,
+            pending_alert_after=settings.fee_pending_alert_after,
+        )  # fmt: skip
 
     # --- Venue: informasi ------------------------------------------------------------------
 
@@ -566,30 +573,16 @@ class SolanaDexVenue:
     def _finish_failed(
         self, row: SwapRow, err: str, changes: TxBalanceChanges | None = None
     ) -> SwapRow:
-        """FAILED: swap tidak terjadi, tetapi fee jaringan terbakar (B56). Lamport dari meta
-        dicatat di baris dan dibukukan OMS lewat `fetch_tx_fees`; gagal membacanya tidak menahan
-        status gagal (transaksi ini sudah mendarat dengan error, tidak akan mendarat lagi):
-        fee itu dibaca ulang tiap sinkron dan OMS menahannya tertunda, bukan nol."""
-        lamports = self._failed_lamports(row, changes)
-        fee = None if lamports is None else self._fees.stored_fee(lamports)
-        note = "" if fee is not None else "; fee unread (retried, booked once read)"
-        done = self._store.finish(row, "failed", reason=f"failed on-chain: {err}{note}", fee=fee,
-                                  fee_lamports=lamports)  # fmt: skip
-        if fee is not None:
-            _log.warning("swap %s (%s) failed on-chain; network fee %s %s burned (booked in the"
-                         " journal PnL by the OMS)", row.client_order_id, row.signature,
-                         fee.amount, fee.asset)  # fmt: skip
+        """FAILED: swap tidak terjadi, tetapi fee jaringan terbakar (B56). Fee TIDAK dibaca di
+        sini (status ini dari commitment `confirmed`, bisa di fork): `fetch_tx_fees` membacanya
+        di `finalized` dan OMS membukukannya sekali; sampai itu tertunda, bukan nol. Status
+        gagal tidak ditahan: transaksi ini sudah mendarat dengan error."""
+        del changes  # nilai confirmed sengaja tidak dipakai (review M3)
+        done = self._store.finish(row, "failed", reason=f"failed on-chain: {err}")
+        _log.warning("swap %s (%s) failed on-chain; its network fee is read at finalized and"
+                     " booked in the journal PnL by the OMS", row.client_order_id,
+                     row.signature)  # fmt: skip
         return done
-
-    def _failed_lamports(self, row: SwapRow, changes: TxBalanceChanges | None) -> int | None:
-        try:
-            if changes is not None:
-                return owner_fee_lamports(changes)
-            return read_fee_lamports(self._rpc, self.wallet, row)
-        except Exception as exc:
-            _log.warning("fee of failed swap %s (%s) unread for now: %s",
-                         row.client_order_id, row.signature, exc)  # fmt: skip
-            return None
 
     def _sol_symbol(self) -> str:
         for symbol, token in self._source.tokens.items():

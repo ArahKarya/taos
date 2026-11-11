@@ -9,10 +9,15 @@ Idempoten: satu baris `tx_fees` per (venue, tx_id); pembukuan hanya lewat UPDATE
 `booked_at IS NULL` di transaksi yang sama dengan perubahan posisi, jadi satu signature dibukukan
 tepat sekali lintas sinkron, restart, dan `taos dex resolve`.
 
-Fee tanpa nilai (lamport belum terbaca, atau harga native tidak ada) dicatat TERTUNDA, tidak
-pernah dianggap nol: selama ada yang tertunda, ekuitas venue "tidak lengkap" (`has_pending`),
-sehingga order pembuka ditolak R15/R16 dan snapshot PnL dilewati, sedangkan order pengurang risiko
-tetap jalan. Venue ditanya ulang mulai dari fee tertunda tertua sampai nilainya ada.
+Fee tanpa nilai (lamport belum terbaca/final, atau harga native tidak ada) dicatat TERTUNDA,
+tidak pernah dianggap nol diam-diam. Selama ada yang tertunda, `RiskSnapshot.pending_tx_fees`
+(diisi `SnapshotBuilder` dari `pending_tx_fees`) membuat R5 menolak order PEMBUKA venue itu dengan
+alasan "unbooked transaction fee pending". Valuasi, snapshot PnL, kill switch R15/R16, dan order
+pengurang risiko tidak terpengaruh (review H1a: fee kecil tidak boleh mematikan proteksi rugi).
+Venue ditanya ulang mulai dari fee tertunda tertua tiap sinkron (`Oms.sync`: rekonsiliasi 60 s,
+atau lebih cepat bila ada posisi/order aktif) sampai nilainya ada; venue memperingatkan operator
+bila terlalu lama. Satu-satunya jalan lain: `waive_tx_fee` (`taos dex waive-fee`, operator, CLI
+saja) yang membukukan 0 lewat UPDATE bersyarat yang sama dan mencatat jejak audit.
 """
 
 import logging
@@ -57,7 +62,8 @@ def apply_tx_fee(journal: OmsJournal, event: TxFeeEvent, *, now: datetime) -> bo
             return False
         if not _mark_booked(conn, event, stamp):
             return False
-        _charge(journal, conn, event, event.amount)
+        if event.amount > 0:  # fee 0 (fee payer lain) hanya menutup baris tertunda (review H2)
+            _charge(journal, conn, event, event.amount)
     _log.warning("%s: network fee %s of failed transaction %s booked to %s realized PnL",
                  event.venue, event.amount, event.tx_id, event.symbol)  # fmt: skip
     return True
@@ -70,8 +76,44 @@ def pending_tx_fees(conn: sqlite3.Connection, venue: str) -> int:
     return int(row[0])
 
 
-def has_pending(conn: sqlite3.Connection, venue: str) -> bool:
-    return pending_tx_fees(conn, venue) > 0
+class TxFeeWaiverError(ValueError):
+    """Pembebasan fee ditolak; tidak ada yang ditulis."""
+
+
+def waive_tx_fee(  # noqa: PLR0913 - keyword-only selain identitas fee
+    journal: OmsJournal, venue: str, tx_id: str, *, actor: str, reason: str, now: datetime
+) -> str:
+    """Operator membukukan fee TERTUNDA sebagai 0 (meta tidak akan pernah terbaca). Idempoten:
+    "waived", atau "already waived" bila sudah pernah; selain itu `TxFeeWaiverError`."""
+    if not reason.strip():
+        raise TxFeeWaiverError("a waiver needs a non-empty --reason")
+    stamp = now.astimezone(UTC).isoformat()
+    with journal.transaction() as conn:
+        if _waived(conn, venue, tx_id):
+            return "already waived"
+        row = conn.execute(
+            "SELECT symbol, native_asset, at FROM tx_fees WHERE venue = ? AND tx_id = ?"
+            " AND booked_at IS NULL", (venue, tx_id),
+        ).fetchone()  # fmt: skip
+        if row is None:
+            raise TxFeeWaiverError(f"fee of {tx_id} on {venue} is not pending")
+        zero = TxFeeEvent(venue, tx_id, "", str(row[0]), 0, str(row[1]), _ZERO,
+                          datetime.fromisoformat(str(row[2])))  # fmt: skip
+        if not _mark_booked(conn, zero, stamp):  # pragma: no cover - dijaga lock + SELECT di atas
+            raise TxFeeWaiverError(f"fee of {tx_id} on {venue} is not pending")
+        conn.execute(
+            "INSERT INTO tx_fee_waivers (venue, tx_id, actor, reason, at) VALUES (?, ?, ?, ?, ?)",
+            (venue, tx_id, actor, reason.strip(), stamp),
+        )
+    _log.warning("%s: network fee of %s waived (booked 0) by %s: %s", venue, tx_id, actor, reason)
+    return "waived"
+
+
+def _waived(conn: sqlite3.Connection, venue: str, tx_id: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM tx_fee_waivers WHERE venue = ? AND tx_id = ?", (venue, tx_id)
+    ).fetchone()
+    return row is not None
 
 
 def _since(conn: sqlite3.Connection, venue: str) -> datetime:
@@ -121,4 +163,5 @@ def _log_new(event: TxFeeEvent) -> None:
     if event.amount is None or event.native_units is None:
         what = "unread" if event.native_units is None else "not priced yet"
         _log.warning("%s: network fee of failed transaction %s is %s; opening orders are blocked"
-                     " until it is booked", event.venue, event.tx_id, what)  # fmt: skip
+                     " (R5) until it is booked or waived", event.venue, event.tx_id,
+                     what)  # fmt: skip

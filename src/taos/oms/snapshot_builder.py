@@ -13,7 +13,7 @@ from taos.config.schema import TaosConfig
 from taos.domain.types import Balance, MarketRules, OrderBook, Position, PriceQuote
 from taos.oms.journal import OmsJournal
 from taos.oms.market import MarketView
-from taos.oms.tx_fees import has_pending
+from taos.oms.tx_fees import pending_tx_fees
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import ActiveOrder, RiskSnapshot, VenueKind
 from taos.venues.base import Venue
@@ -90,8 +90,6 @@ class SnapshotBuilder:
             account += self._value(asset, balance, quote_asset, positions)
         realized = sum((p.realized_pnl for p in positions.values()), _ZERO)
         complete = all(self._fresh(p.symbol) for p in positions.values() if p.qty != 0)
-        # B56: fee transaksi gagal yang belum bernilai tidak boleh dianggap nol.
-        complete = complete and not has_pending(self._journal.connection, self._venue.name)
         if self._venue.capabilities().perp:
             # Perps (F6): saldo hanya collateral; PnL posisi belum terealisasi ditambahkan.
             unrealized = self._unrealized(positions.values())
@@ -156,6 +154,8 @@ class SnapshotBuilder:
             llm_unpriced_today=unpriced,
             llm_cost_unknown=unknown,
             equity_complete=valuation.complete,
+            # B56: fee tertunda hanya menahan order pembuka (R5), tidak menyentuh valuasi.
+            pending_tx_fees={name: pending_tx_fees(self._journal.connection, name)},
             fee_rate=self._fee_rate,
             kill=self._killswitch.state(),
             cooldown_until=cooldown_until,
