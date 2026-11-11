@@ -11,21 +11,22 @@ import logging
 import os
 import socket
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from taos.oms.periodic import Periodic, utcnow
-from taos.pipeline.board import Board
+from taos.pipeline.board import Board, CompleteHook
 from taos.pipeline.breaker import BreakerPolicy
 from taos.pipeline.handlers import Handler, Handlers, TaskDeferred, TaskFailed
 from taos.pipeline.model import Claim
 
 _log = logging.getLogger("taos.pipeline")
 STOP_TIMEOUT_S = 10
+DEFAULT_MAX_RUN_AGE = timedelta(hours=24)
+SPAWN_RETRY = timedelta(seconds=30)
 
 Budget = Callable[[], str | None]
-OnDone = Callable[[Board, Claim, Mapping[str, object]], None]
 Spawn = Callable[[Callable[[], None], str], object]
 
 
@@ -49,7 +50,8 @@ class BoardRunner(Periodic):
         workers: int = 2,
         interval_s: int = 5,
         budget: Budget | None = None,
-        on_done: OnDone | None = None,
+        hook: CompleteHook | None = None,
+        max_run_age: timedelta = DEFAULT_MAX_RUN_AGE,
         policy: BreakerPolicy | None = None,
         clock: Callable[[], datetime] = utcnow,
         spawn: Spawn | None = None,
@@ -60,7 +62,8 @@ class BoardRunner(Periodic):
         self._lease = lease
         self._workers = max(1, workers)
         self._budget = budget
-        self._on_done = on_done
+        self._hook = hook
+        self._max_run_age = max_run_age
         self._policy = policy
         self._spawn: Spawn = spawn or _thread
         self._board = Board.open(state_db, clock=clock, policy=policy)
@@ -74,6 +77,11 @@ class BoardRunner(Periodic):
     def kinds(self) -> frozenset[str]:
         return self._handlers.kinds
 
+    @property
+    def free_slots(self) -> int:
+        with self._lock:
+            return self._workers - self._active
+
     def close(self) -> None:
         self.stop(STOP_TIMEOUT_S)
         for thread in self._threads:
@@ -86,8 +94,11 @@ class BoardRunner(Periodic):
             self.step()
 
     def step(self) -> int:
-        """Satu putaran: sapu lease, lalu klaim sampai slot pekerja penuh. Jumlah yang dikirim."""
+        """Satu putaran: sapu lease dan run basi, lalu klaim sampai slot pekerja penuh.
+
+        Tanpa pekerjaan, putaran hanya membaca state.db (review F8 M2). Jumlah tugas dikirim."""
         self._board.expire_leases()
+        self._board.expire_runs(self._max_run_age)
         kinds = self._kinds()
         sent = 0
         while self._reserve():
@@ -95,10 +106,23 @@ class BoardRunner(Periodic):
             if claim is None:
                 self._release()
                 break
-            self._threads = [t for t in self._threads if _alive(t)]
-            self._threads.append(self._spawn(lambda c=claim: self._work(c), f"taos-board-{sent}"))
+            if not self._start(claim, f"taos-board-{sent}"):
+                break
             sent += 1
         return sent
+
+    def _start(self, claim: Claim, name: str) -> bool:
+        self._threads = [t for t in self._threads if _alive(t)]
+        try:
+            self._threads.append(self._spawn(lambda: self._work(claim), name))
+        except Exception:
+            # Thread tidak bisa dibuat: slot dikembalikan dan tugas kembali `ready` tanpa
+            # menghitung percobaan, alih-alih menggantung sampai lease kedaluwarsa.
+            _log.exception("board worker for %s could not start", claim.task_id)
+            self._release()
+            self._board.defer(claim, "worker thread could not start", SPAWN_RETRY)
+            return False
+        return True
 
     def _kinds(self) -> frozenset[str]:
         kinds = self._handlers.kinds
@@ -126,7 +150,7 @@ class BoardRunner(Periodic):
     def _work(self, claim: Claim) -> None:
         board = Board.open(self._state_db, clock=self._clock, policy=self._policy)
         try:
-            execute(board, self._handlers.by_kind[claim.kind], claim, self._on_done)
+            execute(board, self._handlers.by_kind[claim.kind], claim, hook=self._hook)
         except Exception:
             _log.exception("board task %s could not be recorded", claim.task_id)
         finally:
@@ -134,7 +158,9 @@ class BoardRunner(Periodic):
             self._release()
 
 
-def execute(board: Board, handler: Handler, claim: Claim, on_done: OnDone | None = None) -> str:
+def execute(
+    board: Board, handler: Handler, claim: Claim, *, hook: CompleteHook | None = None
+) -> str:
     """Jalankan satu tugas yang sudah diklaim dan catat hasilnya; status ringkas untuk log."""
     try:
         result = handler.run(claim)
@@ -148,14 +174,9 @@ def execute(board: Board, handler: Handler, claim: Claim, on_done: OnDone | None
         # Pesan bebas bisa memuat apa saja: ke papan hanya nama tipenya (detail di log ber-redaksi).
         _log.exception("board task %s raised", claim.task_id)
         return board.fail(claim, f"unexpected {type(exc).__name__} (see logs)") or "lost"
-    if not board.complete(claim, result):
+    if not board.complete(claim, result, hook=hook):
         _log.warning("board task %s finished after losing its lease; result dropped", claim.task_id)
         return "lost"
-    if on_done is not None:
-        try:
-            on_done(board, claim, result)
-        except Exception:
-            _log.exception("board follow-up for %s failed", claim.task_id)
     return "done"
 
 

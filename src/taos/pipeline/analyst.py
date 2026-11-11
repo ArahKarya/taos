@@ -7,10 +7,12 @@ saldo, posisi, atau order (pelajaran #52).
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Protocol, cast
 
 from taos.agents.delegate import DelegationBusy, DelegationError
 from taos.agents.roles import FORBIDDEN_TOOLSETS, ROLES
+from taos.memory.store import plain_text
 from taos.pipeline.codec import dumps
 from taos.pipeline.handlers import HandlerError, TaskDeferred, TaskFailed
 from taos.pipeline.model import Claim, DepResult
@@ -18,6 +20,7 @@ from taos.pipeline.payloads import ANALYST_BRIEF, MARKET_SCAN, BriefPayload, Pay
 from taos.pipeline.payloads import parse_payload as parse
 
 CONTEXT_MAX = 1500
+ERROR_TEXT = 160
 
 
 class Delegate(Protocol):
@@ -59,9 +62,10 @@ class AnalystBriefHandler:
                 payload.role, symbol, payload.topic, payload.question, _context(scan, symbol)
             )
         except DelegationBusy as exc:
-            raise TaskDeferred(str(exc)) from None
+            raise TaskDeferred(str(exc), timedelta(seconds=exc.wait_s)) from None
         except DelegationError as exc:
-            raise TaskFailed(str(exc)) from None
+            # Pesan bisa memuat potongan keluaran child: hanya teks polos pendek yang disimpan.
+            raise TaskFailed(plain_text(str(exc))[:ERROR_TEXT]) from None
 
 
 def _scan(deps: tuple[DepResult, ...]) -> Mapping[str, object] | None:

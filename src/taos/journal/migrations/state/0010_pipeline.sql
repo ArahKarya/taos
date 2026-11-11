@@ -54,6 +54,7 @@ CREATE TABLE pipeline_breakers (
     failures     INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0),
     window_start TEXT,
     opened_until TEXT,
-    probing      INTEGER NOT NULL DEFAULT 0 CHECK (probing IN (0, 1)),
+    -- ID tugas percobaan half-open yang sedang berjalan (hanya ia yang boleh menutup/melepas).
+    probe        TEXT,
     updated_at   TEXT NOT NULL
 ) STRICT;

@@ -533,7 +533,12 @@ class PipelineConfig(BaseModel):
 
     enabled: bool = Field(default=True, description="jalankan pekerja papan di taos run")
     workers: int = Field(default=2, ge=1, le=4, description="tugas papan bersamaan")
-    lease_s: int = Field(default=600, ge=60, le=3600, description="lease klaim tugas, detik")
+    # Lease tidak diperpanjang selama tugas berjalan: harus melebihi durasi terburuk satu tugas
+    # (child analis berhenti sendiri di 240 s; panggilan sintesis jauh lebih singkat).
+    lease_s: int = Field(default=600, ge=300, le=3600, description="lease klaim tugas, detik")
+    max_run_age_h: int = Field(
+        default=24, ge=1, le=168, description="run terbuka lebih lama dari ini ditutup failed"
+    )
     breaker_failures: int = Field(
         default=3, ge=1, le=20, description="kegagalan beruntun yang membuka pemutus per jenis"
     )

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
-from taos.journal import db
+from taos.dashboard.readonly import open_readonly
 from taos.pipeline.breaker import BreakerState
 from taos.pipeline.model import RunRow, TaskRow
 from taos.pipeline.queries import breakers, get_run, recent_runs, run_tasks
@@ -15,6 +15,7 @@ from taos.pipeline.synthesis import LABEL
 
 TELEGRAM_RUNS = 5
 SUMMARY_MAX = 120
+EMPTY = "No pipeline runs yet."
 _ORDER = ("done", "claimed", "ready", "pending", "failed", "blocked", "cancelled")
 
 
@@ -40,7 +41,7 @@ def breaker_line(state: BreakerState, now: datetime) -> str:
 
 
 def render_runs(conn: sqlite3.Connection, limit: int, now: datetime) -> list[str]:
-    lines = [run_line(r) for r in recent_runs(conn, limit)] or ["No pipeline runs yet."]
+    lines = [run_line(r) for r in recent_runs(conn, limit)] or [EMPTY]
     lines.extend(breaker_line(b, now) for b in breakers(conn) if b.state != "closed")
     return lines
 
@@ -90,13 +91,24 @@ def _brief_line(result: Mapping[str, object], brief: Mapping[str, object]) -> st
 
 
 def board_summary(state_db: Path, now: datetime | None = None) -> str:
-    """Telegram `/board`: run terbaru dan statusnya, plus usulan yang siap (hanya baca)."""
-    with closing(db.open_database(state_db, "state")) as conn:
-        lines = render_runs(conn, TELEGRAM_RUNS, now or datetime.now(UTC))
-        ready = conn.execute(
-            "SELECT run_id FROM pipeline_tasks WHERE kind = 'synthesis' AND status = 'done'"
-            " ORDER BY finished_at DESC LIMIT 1"
-        ).fetchone()
+    """Telegram `/board`: run terbaru dan statusnya, plus usulan yang siap.
+
+    Hanya baca sungguhan: koneksi `mode=ro` tanpa migrasi (review F8, LOW); DB yang belum ada
+    atau belum dimigrasi berarti belum ada run.
+    """
+    try:
+        conn = open_readonly(state_db)
+    except (FileNotFoundError, sqlite3.Error):
+        return EMPTY
+    with closing(conn):
+        try:
+            lines = render_runs(conn, TELEGRAM_RUNS, now or datetime.now(UTC))
+            ready = conn.execute(
+                "SELECT run_id FROM pipeline_tasks WHERE kind = 'synthesis' AND status = 'done'"
+                " ORDER BY finished_at DESC LIMIT 1"
+            ).fetchone()
+        except sqlite3.OperationalError:
+            return EMPTY  # tabel papan belum ada (daemon belum pernah memigrasi DB ini)
     if ready is not None:
         lines.append(f"Latest proposal ({LABEL}): taos board show {ready[0]}")
     return "\n".join(lines)

@@ -663,13 +663,20 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
   `taos board cancel <run-id> -p <profil>` (idempoten).
 - Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
   `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
-- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s); lease yang lewat dihitung
-  sebagai percobaan gagal dan tugas kembali `ready` (sampai `max_attempts`, default 3, dengan
-  backoff). Hasil hanya tercatat sekali (token lease). Pemutus sirkuit per jenis tugas:
-  `pipeline.breaker_failures` kegagalan beruntun dalam `breaker_window_s` → tidak ada klaim baru
-  selama `breaker_cooldown_s`, lalu satu tugas percobaan (half-open). Budget LLM harian habis →
-  tugas LLM menunggu (tidak dihitung gagal). Biaya LLM tercatat di `llm_costs` (sesi `pipeline`)
-  dan ikut budget R17 yang sama.
+- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Lease tidak
+  diperpanjang selama tugas berjalan, jadi nilainya harus di atas durasi terburuk satu tugas (child
+  analis berhenti sendiri di 240 s). Lease yang lewat dihitung sebagai percobaan gagal dan tugas
+  kembali `ready` (sampai `max_attempts`, default 3, dengan backoff). Hasil hanya tercatat sekali
+  (token lease); usulan sintesis diantrikan ke outbox dalam transaksi yang sama dengan penyelesaian
+  tugasnya. Run yang masih terbuka setelah `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Pemutus sirkuit per jenis tugas: `pipeline.breaker_failures` kegagalan beruntun (bukan kegagalan
+  permanen seperti payload salah) dalam `breaker_window_s` → tidak ada klaim baru selama
+  `breaker_cooldown_s`, lalu satu tugas percobaan (half-open) yang menentukan buka/tutup. Jenis yang
+  pemutusnya terbuka tidak menghalangi jenis lain. Budget LLM harian habis → tugas LLM menunggu
+  (tidak dihitung gagal); slot analis penuh → tunggu 60 s. Biaya LLM tercatat di `llm_costs` (sesi
+  `pipeline`) dan ikut budget R17 yang sama.
+- Putaran pekerja tanpa pekerjaan hanya membaca `state.db` (tidak mengambil kunci tulis); `/board`
+  membuka DB hanya-baca tanpa migrasi.
 
 ## 7. Upgrade
 

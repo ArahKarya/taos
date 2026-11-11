@@ -101,37 +101,37 @@ def finalize_run(conn: sqlite3.Connection, run_id: str, now: datetime) -> None:
 
 def load_breaker(conn: sqlite3.Connection, kind: str) -> BreakerState:
     row = conn.execute(
-        "SELECT state, failures, window_start, opened_until, probing FROM pipeline_breakers"
+        "SELECT state, failures, window_start, opened_until, probe FROM pipeline_breakers"
         " WHERE kind = ?",
         (kind,),
     ).fetchone()
     if row is None:
         return BreakerState(kind)
-    state, failures, window_start, opened_until, probing = row
+    state, failures, window_start, opened_until, probe = row
     return BreakerState(
         kind=kind,
         state=state,
         failures=int(failures),
         window_start=parse_stamp(window_start),
         opened_until=parse_stamp(opened_until),
-        probing=bool(probing),
+        probe=str(probe) if probe else None,
     )
 
 
 def save_breaker(conn: sqlite3.Connection, state: BreakerState, now: datetime) -> None:
     conn.execute(
         "INSERT INTO pipeline_breakers (kind, state, failures, window_start, opened_until,"
-        " probing, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind) DO UPDATE SET"
+        " probe, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (kind) DO UPDATE SET"
         " state = excluded.state, failures = excluded.failures,"
         " window_start = excluded.window_start, opened_until = excluded.opened_until,"
-        " probing = excluded.probing, updated_at = excluded.updated_at",
+        " probe = excluded.probe, updated_at = excluded.updated_at",
         (
             state.kind,
             state.state,
             state.failures,
             stamp(state.window_start) if state.window_start else None,
             stamp(state.opened_until) if state.opened_until else None,
-            int(state.probing),
+            state.probe,
             stamp(now),
         ),
     )

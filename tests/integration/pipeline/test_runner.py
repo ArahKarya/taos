@@ -16,7 +16,7 @@ from taos.pipeline.analyst import AnalystBriefHandler
 from taos.pipeline.board import Board
 from taos.pipeline.handlers import HandlerError, Handlers, TaskFailed
 from taos.pipeline.model import Claim, TaskSpec
-from taos.pipeline.notify import queue_once
+from taos.pipeline.notify import queue_in_transaction
 from taos.pipeline.queries import get_run, run_tasks
 from taos.pipeline.runner import BoardRunner, execute
 from taos.pipeline.template import BUILTIN, expand, parse_template
@@ -66,7 +66,7 @@ Budget = Callable[[], str | None]
 def _runner(rt: TradingRuntime, handlers: Handlers, budget: Budget) -> BoardRunner:
     return BoardRunner(
         rt.paths.state_db, handlers, lease=timedelta(minutes=10), budget=budget,
-        on_done=proposal_notifier(rt.config), spawn=_inline,
+        hook=proposal_notifier(rt.config), spawn=_inline,
     )  # fmt: skip
 
 
@@ -204,7 +204,7 @@ def test_synthesis_proposal_is_notified_once_and_labelled(runtime: TradingRuntim
         task_id = str(conn.execute(
             "SELECT id FROM pipeline_tasks WHERE kind = 'synthesis'"
         ).fetchone()[0])  # fmt: skip
-        assert not queue_once(conn, task_id, (OPERATOR,), "again")
+        assert not queue_in_transaction(conn, task_id, (OPERATOR,), "again")
     assert len(_outbox(runtime)) == 1
 
 
@@ -217,7 +217,7 @@ def test_no_notification_below_trades_level(runtime: TradingRuntime) -> None:
     handlers = Handlers.of(*board_handlers(runtime.paths, config, runtime, model))
     _enqueue(runtime)
     runner = BoardRunner(runtime.paths.state_db, handlers, lease=timedelta(minutes=5),
-                         on_done=proposal_notifier(config), spawn=_inline)  # fmt: skip
+                         hook=proposal_notifier(config), spawn=_inline)  # fmt: skip
 
     _drain(runner)
 

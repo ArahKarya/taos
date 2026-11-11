@@ -31,22 +31,29 @@ def test_cycles_are_rejected(edges: dict[str, list[str]]) -> None:
 def test_breaker_cycle() -> None:
     state = brk.BreakerState("x")
     for _ in range(2):
-        state = brk.on_failure(state, NOW, POLICY)
+        state = brk.on_failure(state, NOW, POLICY, "t")
     assert state.state == "closed"
-    state = brk.on_failure(state, NOW, POLICY)
+    state = brk.on_failure(state, NOW, POLICY, "t")
     assert state.state == "open"
-    assert brk.admit(state, NOW + timedelta(minutes=9))[0] is False
-    allowed, probe = brk.admit(state, NOW + timedelta(minutes=10))
+    assert brk.admit(state, NOW + timedelta(minutes=9), "p1")[0] is False
+    allowed, probe = brk.admit(state, NOW + timedelta(minutes=10), "p1")
     assert allowed
     assert probe.state == "half_open"
-    assert brk.admit(probe, NOW)[0] is False
-    assert brk.admit(brk.on_release(probe), NOW)[0] is True
-    assert brk.on_success(probe) == brk.BreakerState("x")
+    assert probe.probe == "p1"
+    assert brk.admit(probe, NOW, "p2")[0] is False
+    assert brk.on_release(probe, "other") == probe  # hanya pemilik percobaan yang melepas
+    assert brk.admit(brk.on_release(probe, "p1"), NOW, "p2")[0] is True
+    assert brk.on_success(probe, "stale") == probe  # tugas lama tidak menutup pemutus
+    assert brk.on_success(probe, "p1") == brk.BreakerState("x")
+    assert brk.on_failure(probe, NOW, POLICY, "stale") == probe
+    assert brk.on_failure(probe, NOW, POLICY, "p1").state == "open"
 
 
 def test_success_resets_consecutive_failures() -> None:
-    state = brk.on_failure(brk.on_failure(brk.BreakerState("x"), NOW, POLICY), NOW, POLICY)
-    state = brk.on_failure(brk.on_success(state), NOW, POLICY)
+    state = brk.on_failure(
+        brk.on_failure(brk.BreakerState("x"), NOW, POLICY, "a"), NOW, POLICY, "b"
+    )
+    state = brk.on_failure(brk.on_success(state, "c"), NOW, POLICY, "d")
     assert state.state == "closed"
     assert state.failures == 1
 

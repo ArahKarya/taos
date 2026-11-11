@@ -1,7 +1,8 @@
 """Papan tugas di state.db (B49, P15): DAG, lease klaim, retry, pemutus sirkuit.
 
 Jaminan:
-- Setiap transisi berada dalam satu transaksi `BEGIN IMMEDIATE`; penulis lain menunggu.
+- Setiap transisi berada dalam satu transaksi `BEGIN IMMEDIATE`; penulis lain menunggu. Putaran
+  tanpa pekerjaan hanya membaca (tidak mengunci state.db yang dipakai outbox/scheduler).
 - Penyelesaian paling banyak sekali: `complete`/`fail`/`defer` hanya berlaku untuk tugas yang
   masih `claimed` dengan token lease yang sama. Pekerja yang lease-nya kedaluwarsa (lalu tugasnya
   diklaim ulang) atau tugas yang dibatalkan tidak bisa lagi mengubah hasil.
@@ -13,8 +14,10 @@ Satu `Board` = satu koneksi; tiap thread memakai `Board` sendiri.
 import re
 import secrets
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -34,6 +37,12 @@ MAX_TASKS = 50
 ERROR_MAX = 300
 CANDIDATES = 50
 DEFAULT_BACKOFF = timedelta(seconds=30)
+WRITE_RETRIES = 4
+RETRY_BASE_S = 0.1
+
+_Pair = tuple[str, str]
+# Dipanggil di dalam transaksi `complete` (lihat `taos.pipeline.notify.proposal_hook`).
+CompleteHook = Callable[[sqlite3.Connection, Claim, Mapping[str, object]], None]
 
 
 class Board:
@@ -115,35 +124,41 @@ class Board:
     # --- klaim dan penyelesaian ---------------------------------------------------------
 
     def claim(self, worker: str, kinds: Collection[str], *, lease: timedelta) -> Claim | None:
-        """Klaim satu tugas `ready` dari jenis yang dilayani pekerja, menghormati pemutus."""
-        if not kinds:
-            return None
+        """Klaim satu tugas `ready` dari jenis yang dilayani pekerja, menghormati pemutus.
+
+        Jenis yang pemutusnya menolak dikeluarkan di SQL (review F8 M1: tidak ada kelaparan), dan
+        kunci tulis hanya diambil bila memang ada kandidat (M2: putaran idle hanya membaca).
+        """
         now = self._clock()
-        marks = ", ".join("?" for _ in kinds)
+        allowed = sorted(k for k in kinds if brk.allows(load_breaker(self._conn, k), now))
+        if not allowed or not self._candidates(allowed, now, limit=1):
+            return None
         with transaction(self._conn):
-            # `marks` hanya berisi "?": jenis tugas tetap lewat parameter.
-            rows = self._conn.execute(
-                "SELECT id, kind FROM pipeline_tasks WHERE status = 'ready'"  # noqa: S608
-                f" AND (not_before IS NULL OR not_before <= ?) AND kind IN ({marks})"
-                " ORDER BY created_at, rowid LIMIT ?",
-                (stamp(now), *sorted(kinds), CANDIDATES),
-            ).fetchall()
             refused: set[str] = set()
-            for task_id, kind in rows:
+            for task_id, kind in self._candidates(allowed, now, limit=CANDIDATES):
                 if kind in refused:
                     continue
-                token = self._take(str(task_id), str(kind), worker, now + lease, now)
+                token = self._take(task_id, kind, worker, now + lease, now)
                 if token is None:
-                    refused.add(str(kind))
+                    refused.add(kind)
                     continue
-                return self._claim_view(str(task_id), token)
+                return self._claim_view(task_id, token)
         return None
+
+    def _candidates(self, kinds: Sequence[str], now: datetime, *, limit: int) -> list[_Pair]:
+        marks = ", ".join("?" for _ in kinds)  # hanya "?": jenis tugas tetap lewat parameter
+        rows = self._conn.execute(
+            "SELECT id, kind FROM pipeline_tasks WHERE status = 'ready'"  # noqa: S608
+            f" AND (not_before IS NULL OR not_before <= ?) AND kind IN ({marks})"
+            " ORDER BY created_at, rowid LIMIT ?",
+            (stamp(now), *kinds, limit),
+        ).fetchall()
+        return [(str(task_id), str(kind)) for task_id, kind in rows]
 
     def _take(
         self, task_id: str, kind: str, worker: str, until: datetime, now: datetime
     ) -> str | None:
-        current = load_breaker(self._conn, kind)
-        allowed, after = brk.admit(current, now)
+        allowed, after = brk.admit(load_breaker(self._conn, kind), now, task_id)
         if not allowed:
             return None
         token = uuid.uuid4().hex
@@ -182,9 +197,20 @@ class Board:
             deps=tuple(DepResult(str(k), str(c), str(s), loads(r)) for k, c, s, r in deps),
         )
 
-    def complete(self, claim: Claim, result: Mapping[str, object]) -> bool:
-        """True bila hasil ini yang tercatat; False bila lease sudah hilang (tidak ada efek)."""
+    def complete(
+        self, claim: Claim, result: Mapping[str, object], *, hook: CompleteHook | None = None
+    ) -> bool:
+        """True bila hasil ini yang tercatat; False bila lease sudah hilang (tidak ada efek).
+
+        `hook` berjalan DI DALAM transaksi penyelesaian (mis. antrian notifikasi usulan): hasil
+        dan efek susulannya tercatat bersama atau tidak sama sekali (review F8 M3).
+        """
         text = dumps(result)
+        return _retrying(lambda: self._complete(claim, text, result, hook))
+
+    def _complete(
+        self, claim: Claim, text: str, result: Mapping[str, object], hook: CompleteHook | None
+    ) -> bool:
         now = self._clock()
         with transaction(self._conn):
             done = self._conn.execute(
@@ -195,12 +221,20 @@ class Board:
             )
             if done.rowcount != 1:
                 return False
-            update_breaker(self._conn, claim.kind, brk.on_success, now)
+            update_breaker(self._conn, claim.kind, partial(_success, task=claim.task_id), now)
+            if hook is not None:
+                hook(self._conn, claim, result)
             settle(self._conn, [claim.task_id], now)
         return True
 
     def fail(self, claim: Claim, error: str, *, permanent: bool = False) -> str | None:
-        """Status baru (`ready` untuk retry, `failed`), atau None bila lease sudah hilang."""
+        """Status baru (`ready` untuk retry, `failed`), atau None bila lease sudah hilang.
+
+        Kegagalan permanen (payload/input salah) tidak dihitung pemutus: itu bukan gejala
+        layanan yang sakit."""
+        return _retrying(lambda: self._fail(claim, error, permanent))
+
+    def _fail(self, claim: Claim, error: str, permanent: bool) -> str | None:
         now = self._clock()
         with transaction(self._conn):
             row = self._conn.execute(
@@ -210,33 +244,32 @@ class Board:
             ).fetchone()
             if row is None:
                 return None
-            give_up = permanent or int(row[0]) >= int(row[1])
-            return self._failed(claim.task_id, claim.kind, int(row[0]), error, give_up, now)
+            failure = _Failure(claim.task_id, claim.kind, int(row[0]), error, permanent)
+            return self._failed(failure, give_up=permanent or int(row[0]) >= int(row[1]), now=now)
 
-    def _failed(  # noqa: PLR0913, PLR0917 - satu transisi, dipakai fail dan expire
-        self, task_id: str, kind: str, attempts: int, error: str, give_up: bool, now: datetime
-    ) -> str:
+    def _failed(self, failure: "_Failure", *, give_up: bool, now: datetime) -> str:
         status = "failed" if give_up else "ready"
-        retry_at = None if give_up else stamp(now + self._backoff * attempts)
+        retry_at = None if give_up else stamp(now + self._backoff * failure.attempts)
         self._conn.execute(
             "UPDATE pipeline_tasks SET status = ?, error = ?, not_before = ?, lease_token = NULL,"
             " lease_until = NULL, finished_at = ?, updated_at = ? WHERE id = ?",
-            (
-                status,
-                error[:ERROR_MAX],
-                retry_at,
-                stamp(now) if give_up else None,
-                stamp(now),
-                task_id,
-            ),
-        )
-        update_breaker(self._conn, kind, partial(_failure, now=now, policy=self._policy), now)
+            (status, failure.error[:ERROR_MAX], retry_at, stamp(now) if give_up else None,
+             stamp(now), failure.task_id),
+        )  # fmt: skip
+        if failure.permanent:
+            update_breaker(self._conn, failure.kind, partial(_release, task=failure.task_id), now)
+        else:
+            change = partial(_failure, now=now, policy=self._policy, task=failure.task_id)
+            update_breaker(self._conn, failure.kind, change, now)
         if give_up:
-            settle(self._conn, [task_id], now)
+            settle(self._conn, [failure.task_id], now)
         return status
 
     def defer(self, claim: Claim, reason: str, delay: timedelta) -> bool:
         """Kembalikan tugas ke `ready` tanpa menghitung percobaan (mis. budget LLM habis)."""
+        return _retrying(lambda: self._defer(claim, reason, delay))
+
+    def _defer(self, claim: Claim, reason: str, delay: timedelta) -> bool:
         now = self._clock()
         with transaction(self._conn):
             moved = self._conn.execute(
@@ -248,58 +281,110 @@ class Board:
             )
             if moved.rowcount != 1:
                 return False
-            update_breaker(self._conn, claim.kind, brk.on_release, now)
+            update_breaker(self._conn, claim.kind, partial(_release, task=claim.task_id), now)
         return True
+
+    # --- penyapuan (dipanggil runner tiap putaran; hanya membaca bila tidak ada kerja) ----
 
     def expire_leases(self) -> int:
         """Lease yang lewat dihitung sebagai percobaan gagal (pekerja mati atau macet)."""
         now = self._clock()
+        query = (
+            "SELECT id, kind, attempts, max_attempts, claimed_by FROM pipeline_tasks"
+            " WHERE status = 'claimed' AND lease_until < ?"
+        )
+        if not self._conn.execute(query, (stamp(now),)).fetchall():
+            return 0
         with transaction(self._conn):
-            rows = self._conn.execute(
-                "SELECT id, kind, attempts, max_attempts, claimed_by FROM pipeline_tasks"
-                " WHERE status = 'claimed' AND lease_until < ?",
-                (stamp(now),),
-            ).fetchall()
+            rows = self._conn.execute(query, (stamp(now),)).fetchall()
             for task_id, kind, attempts, max_attempts, worker in rows:
                 error = f"lease expired (worker {worker} did not finish)"
-                give_up = int(attempts) >= int(max_attempts)
-                self._failed(str(task_id), str(kind), int(attempts), error, give_up, now)
+                failure = _Failure(str(task_id), str(kind), int(attempts), error, False)
+                self._failed(failure, give_up=int(attempts) >= int(max_attempts), now=now)
         return len(rows)
+
+    def expire_runs(self, max_age: timedelta) -> int:
+        """Run yang masih terbuka setelah `max_age` ditutup `failed` (tugasnya dibatalkan)."""
+        now = self._clock()
+        query = "SELECT id FROM pipeline_runs WHERE status = 'running' AND created_at < ?"
+        cutoff = stamp(now - max_age)
+        if not self._conn.execute(query, (cutoff,)).fetchall():
+            return 0
+        hours = int(max_age.total_seconds() // 3600)
+        with transaction(self._conn):
+            stale = [str(r[0]) for r in self._conn.execute(query, (cutoff,)).fetchall()]
+            for run_id in stale:
+                self._close_run(run_id, f"run older than {hours} h; closed", "failed", now)
+        return len(stale)
 
     # --- operator -----------------------------------------------------------------------
 
     def cancel(self, run_id: str) -> int | None:
         """Batalkan tugas terbuka di run ini; None bila run tidak dikenal. Idempoten."""
-        now = stamp(self._clock())
+        now = self._clock()
         with transaction(self._conn):
             if self._conn.execute(
                 "SELECT 1 FROM pipeline_runs WHERE id = ?", (run_id,)
             ).fetchone() is None:  # fmt: skip
                 return None
-            probes = self._conn.execute(
-                "SELECT DISTINCT kind FROM pipeline_tasks WHERE run_id = ? AND status = 'claimed'",
-                (run_id,),
-            ).fetchall()
-            cancelled = self._conn.execute(
-                "UPDATE pipeline_tasks SET status = 'cancelled', lease_token = NULL,"
-                " lease_until = NULL, error = 'cancelled by operator', finished_at = ?,"
-                " updated_at = ? WHERE run_id = ? AND status IN ('pending', 'ready', 'claimed')",
-                (now, now, run_id),
-            ).rowcount
-            self._conn.execute(
-                "UPDATE pipeline_runs SET status = 'cancelled', finished_at = ?"
-                " WHERE id = ? AND status = 'running'",
-                (now, run_id),
-            )
-            for (kind,) in probes:  # percobaan half-open yang dibatalkan tidak boleh menggantung
-                update_breaker(self._conn, str(kind), brk.on_release, self._clock())
+            return self._close_run(run_id, "cancelled by operator", "cancelled", now)
+
+    def _close_run(self, run_id: str, reason: str, status: str, now: datetime) -> int:
+        claimed = self._conn.execute(
+            "SELECT id, kind FROM pipeline_tasks WHERE run_id = ? AND status = 'claimed'",
+            (run_id,),
+        ).fetchall()
+        cancelled = self._conn.execute(
+            "UPDATE pipeline_tasks SET status = 'cancelled', lease_token = NULL,"
+            " lease_until = NULL, error = ?, finished_at = ?, updated_at = ?"
+            " WHERE run_id = ? AND status IN ('pending', 'ready', 'claimed')",
+            (reason, stamp(now), stamp(now), run_id),
+        ).rowcount
+        self._conn.execute(
+            "UPDATE pipeline_runs SET status = ?, finished_at = ?"
+            " WHERE id = ? AND status = 'running'",
+            (status, stamp(now), run_id),
+        )
+        for task_id, kind in claimed:  # hanya percobaan milik run ini yang dilepas
+            update_breaker(self._conn, str(kind), partial(_release, task=str(task_id)), now)
         return cancelled
 
 
+@dataclass(frozen=True)
+class _Failure:
+    task_id: str
+    kind: str
+    attempts: int
+    error: str
+    permanent: bool
+
+
+def _success(state: brk.BreakerState, *, task: str) -> brk.BreakerState:
+    return brk.on_success(state, task)
+
+
+def _release(state: brk.BreakerState, *, task: str) -> brk.BreakerState:
+    return brk.on_release(state, task)
+
+
 def _failure(
-    state: brk.BreakerState, *, now: datetime, policy: brk.BreakerPolicy
+    state: brk.BreakerState, *, now: datetime, policy: brk.BreakerPolicy, task: str
 ) -> brk.BreakerState:
-    return brk.on_failure(state, now, policy)
+    return brk.on_failure(state, now, policy, task)
+
+
+def _retrying[T](write: Callable[[], T]) -> T:
+    """Tulis dengan retry singkat bila state.db sibuk melewati busy_timeout (review F8 M2):
+    hasil yang sudah dihitung (mis. panggilan LLM) tidak boleh hilang karena kunci sesaat."""
+    for attempt in range(WRITE_RETRIES - 1):
+        try:
+            return write()
+        except sqlite3.OperationalError as exc:
+            text = str(exc).lower()
+            if "locked" not in text and "busy" not in text:
+                raise
+            time.sleep(RETRY_BASE_S * 2**attempt)
+    return write()
 
 
 def _validate(name: str, specs: Sequence[TaskSpec]) -> None:

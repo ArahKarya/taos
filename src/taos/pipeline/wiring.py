@@ -8,7 +8,7 @@ Delegator lain.
 """
 
 import logging
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from contextlib import ExitStack
 from datetime import timedelta
 
@@ -23,13 +23,11 @@ from taos.llm.types import ModelClient
 from taos.llm_budget import budget_exhausted
 from taos.oms.costs import LlmCostLedger
 from taos.pipeline.analyst import AnalystBriefHandler
-from taos.pipeline.board import Board
+from taos.pipeline.board import CompleteHook
 from taos.pipeline.breaker import BreakerPolicy
 from taos.pipeline.handlers import Handler, Handlers
-from taos.pipeline.model import Claim
-from taos.pipeline.notify import proposal_text, queue_once
-from taos.pipeline.payloads import SYNTHESIS
-from taos.pipeline.runner import BoardRunner, OnDone
+from taos.pipeline.notify import proposal_hook
+from taos.pipeline.runner import BoardRunner
 from taos.pipeline.scan import MarketScan
 from taos.pipeline.synthesis import SynthesisHandler
 from taos.runtime import TradingRuntime
@@ -73,7 +71,8 @@ def build_runner(
         lease=timedelta(seconds=settings.lease_s),
         workers=settings.workers,
         budget=lambda: budget_exhausted(runtime.oms, config),
-        on_done=proposal_notifier(config),
+        hook=proposal_notifier(config),
+        max_run_age=timedelta(hours=settings.max_run_age_h),
         policy=BreakerPolicy(
             failures=settings.breaker_failures,
             window=timedelta(seconds=settings.breaker_window_s),
@@ -115,13 +114,8 @@ def _secrets(paths: ProfilePaths) -> Secrets | None:
         return None
 
 
-def proposal_notifier(config: TaosConfig) -> OnDone:
+def proposal_notifier(config: TaosConfig) -> CompleteHook:
+    """Usulan sintesis ke operator level `trades`/`all`, diantrikan atomik dengan `complete`."""
     telegram = config.gateway.telegram
     level_ok = wanted(Notice("trades", ""), telegram.notify_level)
-    recipients = telegram.allowed_user_ids if level_ok else ()
-
-    def on_done(board: Board, claim: Claim, result: Mapping[str, object]) -> None:
-        if claim.kind == SYNTHESIS and recipients:
-            queue_once(board.connection, claim.task_id, recipients, proposal_text(claim, result))
-
-    return on_done
+    return proposal_hook(telegram.allowed_user_ids if level_ok else ())

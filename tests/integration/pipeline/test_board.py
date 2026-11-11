@@ -306,7 +306,7 @@ def test_defer_does_not_count_an_attempt(board: Board, clock: Clock) -> None:
 def _fail_one(board: Board, kind: str = "market_scan") -> None:
     claim = board.claim("w", (kind,), lease=LEASE)
     assert claim is not None
-    board.fail(claim, "venue down", permanent=True)
+    board.fail(claim, "venue down")  # kegagalan permanen tidak dihitung pemutus
 
 
 def test_breaker_opens_half_opens_and_closes(board: Board, clock: Clock) -> None:
