@@ -467,6 +467,48 @@ pyproject), dan pemberitahuan pembaruan.
 anggaran panggilan riset per siklus, deduplikasi URL, dan stempel waktu pengambilan pada setiap item
 agar keputusan trading dapat diaudit.
 
+### Kanal `rss` dan `calendar` (B53, FR-TOOL-06; tambahan TAOS, bukan dari sumber)
+
+Kanal feed terkurasi di samping web/github/youtube (B17 tetap berlaku). Keduanya **mati secara
+default** dan hanya membaca host yang ditambahkan operator secara eksplisit:
+
+```yaml
+research:
+  rss:
+    enabled: true
+    allowed_hosts: [www.federalreserve.gov, www.ecb.europa.eu]   # persis, tanpa wildcard
+    max_items: 20          # 1..100
+    max_bytes: 1048576     # 1 KiB..5 MiB; lewat batas = gagal, bukan dipotong
+    timeout_s: 20
+  calendar:
+    enabled: true
+    allowed_hosts: [nfs.faireconomy.media]
+```
+
+Contoh feed publik gratis (tanpa kunci): siaran pers Federal Reserve
+`https://www.federalreserve.gov/feeds/press_all.xml`, siaran pers ECB
+`https://www.ecb.europa.eu/rss/press.html`, kalender makro mingguan JSON
+`https://nfs.faireconomy.media/ff_calendar_thisweek.json`. Tidak ada API berbayar.
+
+Pertahanan (kode: `research/feeds.py`, `research/safe_xml.py`, `research/channels/rss.py`,
+`research/channels/calendar.py`):
+
+- HTTPS saja dan host harus **persis** ada di `allowed_hosts` kanal itu (subdomain atau host mirip
+  tidak lolos). Pemeriksaan yang sama dijalankan fetcher di **setiap hop redirect** sebelum koneksi
+  dibuka (`Fetcher.get(hop_check=...)`), di atas pertahanan SSRF/DNS-pinning R17 yang sudah ada.
+- XML diparse dengan expat stdlib tanpa dependensi baru: deklarasi DOCTYPE, deklarasi entitas, dan
+  referensi entitas eksternal ditolak saat parse (menutup XXE dan billion laughs, juga bila
+  dokumen dikodekan UTF-16); entitas parameter tidak diproses; jumlah elemen (20.000), kedalaman
+  (64), dan total teks dibatasi.
+- Ukuran body dan jumlah item dibatasi config; tenggat per feed ≤ anggaran aksi.
+- HTML di judul/ringkasan dibuang, karakter kontrol dan bidi dihapus, teks dipotong (judul 300,
+  isi 2000 karakter); tautan item hanya URL http(s) publik (`javascript:` dll. dibuang).
+- Kalender: ICS (baris dilipat disambung, escape dibuka, `DTSTART` UTC atau tanggal; waktu lokal
+  ber-TZID tidak ditebak) atau JSON (daftar objek title/date/country/impact/forecast/previous).
+  Hanya event yang belum lewat lebih dari sehari, terurut waktu.
+- Semua item tetap `untrusted: true` dan masuk sebagai hasil tool berpagar; sumber sinyal `event`
+  (B52) memagarinya lagi sebagai `<untrusted-feed-data>` sebelum klasifikasi.
+
 ---
 
 ## Provenance

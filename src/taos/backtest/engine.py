@@ -10,6 +10,8 @@ Urutan setiap candle `t` (semua sinyal dari candle yang SUDAH tutup, FR-SKL-06):
 4. close: harga = close; ekuitas dicatat (juga sumber R15/R16).
 
 Hanya bagian `script` yang dijalankan: strategi mode LLM diuji sebagai strategi script-nya.
+Filter `regime` (B52) deterministik dan ikut diputar; sinyal `event` (model aux) dilewati dengan
+catatan, karena bagian LLM tidak dinilai lewat backtest (FR-SKL-06).
 """
 
 import sqlite3
@@ -45,6 +47,7 @@ from taos.risk.snapshot import RiskLimits
 from taos.runtime import RuntimeConfigError, paper_native_stop, paper_venue_name
 from taos.skills.loader import Strategy
 from taos.skills.runner import CLOSE_MARGIN, StrategyRunner
+from taos.skills.schema import EventSignal, is_filter
 from taos.venues.base import VenueCapabilities
 from taos.venues.paper import PaperVenue
 from taos.venues.paper_perp import PaperPerpVenue
@@ -132,10 +135,28 @@ def atr_gap_notes(data: BacktestData, symbols: Sequence[str], start: datetime) -
 
 def _script_only(strategy: Strategy) -> tuple[Strategy, list[str]]:
     spec = strategy.spec
-    if spec.decision_mode == "script":
+    notes: list[str] = []
+    update: dict[str, object] = {}
+    if spec.decision_mode != "script":
+        notes.append(
+            f"decision_mode {spec.decision_mode}: only the script part is backtested (FR-SKL-06)"
+        )
+        update["decision_mode"] = "script"
+    kept = tuple(s for s in spec.signals if not isinstance(s, EventSignal))
+    if len(kept) != len(spec.signals):
+        if all(is_filter(s) for s in kept):
+            raise BacktestError(
+                "no script trigger left once the event signal is removed; event signals are"
+                " judged by paper/shadow forward tests, not backtests (FR-SKL-06)"
+            )
+        notes.append(
+            "event signal not backtested (LLM part, FR-SKL-06): results show the strategy"
+            " without its event filter/trigger; judge the event part in paper/shadow A/B"
+        )
+        update["signals"] = kept
+    if not update:
         return strategy, []
-    note = f"decision_mode {spec.decision_mode}: only the script part is backtested (FR-SKL-06)"
-    return replace(strategy, spec=spec.model_copy(update={"decision_mode": "script"})), [note]
+    return replace(strategy, spec=spec.model_copy(update=update)), notes
 
 
 class _Simulation:

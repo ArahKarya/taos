@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Atom Example</title>
+  <entry>
+    <title type="html">Exchange lists &lt;em&gt;NEW&lt;/em&gt; token</title>
+    <link rel="alternate" href="https://feeds.example.org/listing"/>
+    <id>tag:example.org,2026:1</id>
+    <updated>2026-11-11T09:30:00Z</updated>
+    <author><name>Newsroom</name></author>
+    <summary>Listing goes live tomorrow.</summary>
+  </entry>
+</feed>

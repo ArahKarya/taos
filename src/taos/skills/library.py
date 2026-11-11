@@ -6,6 +6,9 @@ short, `flat` saat tidak memegang posisi = buka short (F6, B36). Arah `short` ha
 runner sebagai aksi buka short.
 Keputusan hanya memakai candle yang sudah tertutup, sehingga backtest dan paper melihat data
 yang sama (FR-SKL-06).
+
+Filter (`regime`, `event` berperan filter; B52) tidak punya arah: mereka hanya mempersempit
+`allowed`, himpunan sisi yang boleh DIBUKA. Keluar tidak pernah diblokir filter.
 """
 
 from collections.abc import Sequence
@@ -15,18 +18,24 @@ from typing import Literal
 
 from taos.domain.types import Candle
 from taos.marketdata import indicators as ind
+from taos.skills.regime import BOTH, NONE, evaluate_regime
 from taos.skills.schema import (
+    AnySignal,
     AtrStop,
     Breakout,
     EmaCross,
+    EventSignal,
     FixedPct,
     PctStop,
+    Regime,
     RiskPerTrade,
     RsiReversion,
+    Side,
 )
 
+__all__ = ["BOTH", "Direction", "Side", "SignalOutcome"]
+
 Direction = Literal["long", "flat", "short"]
-Side = Literal["long", "short"]
 _HUNDRED = Decimal(100)
 
 
@@ -34,34 +43,54 @@ _HUNDRED = Decimal(100)
 class SignalOutcome:
     direction: Direction | None
     rationale: str
+    allowed: frozenset[Side] = BOTH  # sisi yang boleh dibuka (filter mempersempitnya)
+    filter: bool = False  # filter tidak ikut "semua pemicu setuju"
 
 
-def evaluate_signal(
-    spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]
-) -> SignalOutcome:
+def evaluate_signal(spec: AnySignal, candles: Sequence[Candle]) -> SignalOutcome:
     if isinstance(spec, EmaCross):
         return _ema_cross(spec, candles)
     if isinstance(spec, RsiReversion):
         return _rsi_reversion(spec, candles)
-    return _breakout(spec, candles)
+    if isinstance(spec, Breakout):
+        return _breakout(spec, candles)
+    if isinstance(spec, Regime):
+        reading = evaluate_regime(spec, candles)
+        return SignalOutcome(None, reading.rationale, reading.allowed, filter=True)
+    # Event butuh penyedia di runner; tanpanya sumber nonaktif dan tidak ada sisi (fail-closed).
+    return inactive_event(spec, "event source not available")
+
+
+def inactive_event(spec: EventSignal, reason: str) -> SignalOutcome:
+    del spec  # semua event hanya konfirmasi (B52, diperbarui), apa pun perannya
+    return SignalOutcome(None, f"event inactive: {reason}", NONE, filter=True)
 
 
 def combine(outcomes: Sequence[SignalOutcome]) -> SignalOutcome:
-    """Masuk hanya jika SEMUA sinyal setuju long; satu sinyal flat cukup untuk keluar."""
+    """Masuk hanya jika SEMUA pemicu setuju long; satu pemicu flat cukup untuk keluar.
+
+    Filter tidak memilih arah; sisi yang boleh dibuka = irisan `allowed` semua hasil.
+    """
     reasons = "; ".join(o.rationale for o in outcomes if o.rationale)
-    if any(o.direction == "flat" for o in outcomes):
-        return SignalOutcome("flat", reasons)
-    if outcomes and all(o.direction == "long" for o in outcomes):
-        return SignalOutcome("long", reasons)
-    return SignalOutcome(None, reasons)
+    allowed = BOTH
+    for outcome in outcomes:
+        allowed &= outcome.allowed
+    triggers = [o for o in outcomes if not o.filter]
+    if any(o.direction == "flat" for o in triggers):
+        return SignalOutcome("flat", reasons, allowed)
+    if triggers and all(o.direction == "long" for o in triggers):
+        return SignalOutcome("long", reasons, allowed)
+    return SignalOutcome(None, reasons, allowed)
 
 
-def exit_holds(spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]) -> str | None:
+def exit_holds(spec: AnySignal, candles: Sequence[Candle]) -> str | None:
     """Kondisi keluar yang MASIH berlaku (bukan hanya di candle persilangan).
 
     Masuk memakai event agar tidak membeli di tengah tren; keluar memakai keadaan agar exit yang
     gagal sementara dicoba lagi di jadwal berikutnya (review silang #48).
     """
+    if isinstance(spec, (Regime, EventSignal)):
+        return None  # filter dan event tidak pernah menahan atau memaksa keluar
     closes = [c.close for c in candles]
     if isinstance(spec, EmaCross):
         fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
@@ -81,10 +110,10 @@ def exit_holds(spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candl
     return f"close below {spec.lookback}-bar low" if candles[-1].close < low else None
 
 
-def bullish_holds(
-    spec: EmaCross | RsiReversion | Breakout, candles: Sequence[Candle]
-) -> str | None:
+def bullish_holds(spec: AnySignal, candles: Sequence[Candle]) -> str | None:
     """Cermin `exit_holds` untuk menutup short: kondisi bullish yang MASIH berlaku (F6)."""
+    if isinstance(spec, (Regime, EventSignal)):
+        return None
     closes = [c.close for c in candles]
     if isinstance(spec, EmaCross):
         fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)

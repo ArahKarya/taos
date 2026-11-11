@@ -12,6 +12,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
@@ -20,7 +21,12 @@ from taos.journal.db import transaction
 from taos.risk.snapshot import RiskLimits
 from taos.skills.drafts import DraftError, file_sha256, skill_path
 from taos.skills.loader import SKILL_FILE, Strategy, StrategyError, parse_strategy
+from taos.skills.runner import FETCH_FACTOR
 from taos.skills.schedule import Cron, CronError
+from taos.skills.schema import EventSignal, Regime
+
+# Batas umum candle per permintaan REST (mis. Binance klines 1000); lebih dari ini = no_data.
+MAX_CANDLES_PER_FETCH = 1000
 
 
 @dataclass(frozen=True)
@@ -29,6 +35,7 @@ class Preview:
     content: str
     sha256: str
     problems: tuple[str, ...]
+    notes: tuple[str, ...] = ()  # penjelasan yang tidak memblokir (mis. bagian tanpa backtest)
 
 
 def preview(paths: ProfilePaths, config: TaosConfig, name: str) -> Preview:
@@ -42,7 +49,9 @@ def preview(paths: ProfilePaths, config: TaosConfig, name: str) -> Preview:
     except StrategyError as exc:
         raise DraftError(f"invalid SKILL.md: {exc}") from None
     digest = hashlib.sha256(raw).hexdigest()
-    return Preview(name, content, digest, tuple(dry_run(strategy, config)))
+    return Preview(
+        name, content, digest, tuple(dry_run(strategy, config)), tuple(explain(strategy))
+    )
 
 
 def dry_run(strategy: Strategy, config: TaosConfig) -> list[str]:
@@ -65,7 +74,57 @@ def dry_run(strategy: Strategy, config: TaosConfig) -> list[str]:
     if spec.venues and not venues & set(spec.venues):
         # Runner menolak startup bila venue profil tidak ada di `venues` (re-review #97, M1).
         problems.append(f"venues {', '.join(spec.venues)} do not include this profile's venue")
+    problems.extend(_event_problems(strategy, config))
     return problems
+
+
+def _event_problems(strategy: Strategy, config: TaosConfig) -> list[str]:
+    """Sumber event yang kanalnya mati atau host-nya tidak di allowlist tidak akan pernah aktif."""
+    problems: list[str] = []
+    for signal in strategy.spec.signals:
+        if not isinstance(signal, EventSignal):
+            continue
+        for source in signal.sources:
+            channel = getattr(config.research, source.channel)
+            host = (urlsplit(source.url).hostname or "").lower()
+            if not channel.enabled:
+                problems.append(f"event source needs research.{source.channel}.enabled: true")
+            elif host not in channel.allowed_hosts:
+                problems.append(
+                    f"event source {host} is not in research.{source.channel}.allowed_hosts"
+                )
+    return list(dict.fromkeys(problems))
+
+
+def explain(strategy: Strategy) -> list[str]:
+    """Catatan untuk operator tentang sumber sinyal B52; tidak memblokir aktivasi."""
+    notes: list[str] = []
+    signals = strategy.spec.signals
+    wanted = strategy.spec.lookback * FETCH_FACTOR
+    if wanted > MAX_CANDLES_PER_FETCH:
+        notes.append(
+            f"lookback: the runner asks for {wanted} candles per decision, more than the"
+            f" {MAX_CANDLES_PER_FETCH} most venues return per fetch; without enough closed"
+            " candles runs may end as no_data. Shorten trend_ema/vol_lookback/er_period"
+        )
+    if any(isinstance(s, Regime) for s in signals):
+        notes.append(
+            "regime: deterministic filter on closed candles; it is backtested and only limits"
+            " which side may open, never exits"
+        )
+    for signal in signals:
+        if isinstance(signal, EventSignal):
+            notes.append(
+                f"event ({signal.role}): classified by the aux LLM from research feeds; it only"
+                " CONFIRMS script entries (never opens or exits alone) and is asked only when an"
+                " entry is possible. It is not backtested (FR-SKL-06); judge it in paper/shadow."
+                " Without an LLM key, with today's LLM budget used up, or with no fresh"
+                " directional news the strategy does not enter. Events expire after at most"
+                f" {signal.ttl_minutes} min and are re-classified every"
+                f" {signal.refresh_minutes} min. Size and stop are still computed by code and"
+                " every order goes through the Risk Engine"
+            )
+    return notes
 
 
 def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256: str) -> str:

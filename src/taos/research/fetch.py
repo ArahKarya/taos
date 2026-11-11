@@ -9,6 +9,8 @@
   bisa membengkak di memori. Lewat plafon = gagal, bukan dipotong diam-diam.
 - Header rahasia (token, kunci) dibuang saat redirect pindah host.
 - Proxy dan variabel lingkungan httpx diabaikan (`trust_env=False`): resolusi tetap di sini.
+- `hop_check` opsional dijalankan untuk SETIAP hop sebelum koneksi dibuka (allowlist host kanal
+  feed, B53): redirect ke host lain tidak pernah disentuh.
 """
 
 import time
@@ -24,6 +26,7 @@ from taos.research.errors import ResearchError
 from taos.research.urls import Resolver, normalize_public_url, public_addresses
 
 USER_AGENT = f"taos-research/{taos.__version__} (+read-only)"
+HopCheck = Callable[[str], None]
 MAX_REDIRECTS = 5
 DEFAULT_MAX_BYTES = 8 * 1024 * 1024
 _REDIRECTS = frozenset({301, 302, 303, 307, 308})
@@ -87,27 +90,35 @@ class Fetcher:
         timeout_s: float,
         max_bytes: int = DEFAULT_MAX_BYTES,
         headers: Mapping[str, str] | None = None,
+        hop_check: HopCheck | None = None,
     ) -> Response:
         if timeout_s <= 0:
             raise ResearchError("timeout", "no time left in the research budget")
         end = self._clock() + timeout_s
         try:
-            return self._get(url, end, max_bytes, headers)
+            return self._get(url, end, max_bytes, headers, hop_check)
         except _TruncatedError:
             # Satu kali ulang untuk transport terpotong, dalam tenggat yang SAMA (R7).
             try:
-                return self._get(url, end, max_bytes, headers)
+                return self._get(url, end, max_bytes, headers, hop_check)
             except _TruncatedError:
                 raise ResearchError("upstream_error", "response was cut off twice") from None
 
     def _get(
-        self, url: str, end: float, max_bytes: int, headers: Mapping[str, str] | None
+        self,
+        url: str,
+        end: float,
+        max_bytes: int,
+        headers: Mapping[str, str] | None,
+        hop_check: HopCheck | None,
     ) -> Response:
         current = normalize_public_url(url)
         origin = urlsplit(current).hostname
         sent = dict(headers or {})
         for _hop in range(MAX_REDIRECTS + 1):
             current = normalize_public_url(current)
+            if hop_check is not None:
+                hop_check(current)
             if urlsplit(current).hostname != origin:
                 sent = {k: v for k, v in sent.items() if k.lower() not in _SECRET_HEADERS}
             response = self._once(current, end, max_bytes, sent)

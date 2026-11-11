@@ -137,6 +137,69 @@ src/taos/skills/   # + skill_view, skill_draft, kurator
 - Test membuktikan child `delegate` tidak bisa memanggil `trade`.
 - Test membuktikan blok OMS hasil kompresi identik dengan state OMS.
 
+## F5-8 Sumber sinyal `regime` dan `event` (B52, FR-SKL-05/06)
+
+Ditambahkan sesudah F5 (12 Nov 2026). `signals:` sekarang menerima tiga jenis sumber; aturan
+gabungannya: **masuk hanya bila semua pemicu setuju**, dan filter hanya mempersempit sisi yang
+boleh DIBUKA. Keluar (sinyal keluar, stop, guardian) tidak pernah diblokir filter. Strategi wajib
+punya minimal satu pemicu **script**; paling banyak satu sinyal `event`. Sesuai B52a, event LLM
+hanya mengonfirmasi dan tidak pernah memutuskan sendiri.
+
+| Sumber | Peran | Backtest | Kode |
+|---|---|---|---|
+| `ema_cross` / `rsi_reversion` / `breakout` | pemicu | ya | `skills/library.py` |
+| `regime` | filter deterministik | ya | `skills/regime.py` |
+| `event` | konfirmasi saja (`role` filter/trigger sama) | **tidak** (dilewati + catatan) | `skills/events.py`, `skills/event_feed.py` |
+
+**`regime`** (candle tertutup saja, `Decimal`, tanpa dependensi baru). Komponen yang diisi digabung
+dengan irisan; data kurang = tidak ada sisi (fail-closed):
+
+- `trend_ema` (+ `trend_slope_bars`, default 5): close > EMA dan EMA sekarang ≥ EMA n candle lalu =
+  hanya long; close < EMA dan EMA ≤ EMA n candle lalu = hanya short; campuran = tidak ada sisi.
+- `vol_lookback` (+ `atr_period`, `vol_min_pct`, `vol_max_pct`): peringkat persentil ATR terakhir di
+  antara `vol_lookback` ATR terakhir (mid-rank: seri datar = 50). Di luar pita = tidak ada sisi.
+- `er_period` (+ `er_min`, default 0.3): efficiency ratio Kaufman = |close_t − close_{t−n}| / Σ
+  |Δclose|. Di bawah `er_min` = pasar range = tidak ada sisi.
+
+Contoh lengkap: `skills/examples/regime-ema-trend-4h/SKILL.md`.
+
+**`event`**: `sources` (1–5 feed `rss`/`calendar` ber-https), `role` (`filter`/`trigger`), `topic`
+(pola sempit, masuk prompt), `min_confidence` (default 0.6), `ttl_minutes` (default 240, maks 1440),
+`refresh_minutes` (default 60).
+
+- Kapan model ditanya: hanya bila masuk benar-benar mungkin (pemicu script memberi arah, simbol
+  tidak sedang dipegang, sisi diizinkan `sides`/regime/status). Tanpa sinyal script atau saat
+  memegang posisi, event tidak dipanggil dan tidak ada sisi yang boleh dibuka.
+- Alur: event tersimpan yang masih berlaku dan lebih muda dari `refresh_minutes` dipakai ulang;
+  yang lebih tua diklasifikasi ulang (event lama tetap dipakai sampai klasifikasi baru berhasil atau
+  kedaluwarsa). Event dari spesifikasi lain (sidik jari sources/topic/role/ttl) tidak dipakai.
+  Setiap percobaan (juga gagal/ditolak/feed kosong) dicatat di `signal_event_attempts` SEBELUM model
+  dipanggil, sehingga paling sering sekali per `refresh_minutes` juga setelah restart. Item feed
+  diambil lewat layanan riset (B53), dipagari `<untrusted-feed-data>` (tanda `<`/`>` dibuang, nama
+  pagar dinetralkan tanpa peduli huruf besar/kecil), lalu diklasifikasi model aux
+  (`llm.aux.event`, cadangan `llm.aux.summarize`).
+- Skema balasan: tepat satu objek JSON `{bias: bullish|bearish|neutral, confidence: 0..1,
+  expires_in_minutes: 1..1440, source_ids: ["s1", ...]}`, ≤ 2000 karakter. Teks tambahan, kunci lain
+  (ukuran, stop, order), kunci ganda, tipe salah (confidence teks/boolean), NaN, dan id sumber yang
+  tidak pernah diberikan ditolak. `confidence` diparse sebagai `Decimal`. Umur event =
+  min(model, `ttl_minutes`) dan dihitung kode.
+- Event disimpan di `signal_events` (state.db, migrasi 0011, beserta `signal_event_attempts`): bias, confidence, id dan asal sumber
+  (URL/judul terpotong), model, biaya, waktu klasifikasi dan kedaluwarsa. Biaya panggilan juga
+  dicatat ke `llm_costs` dengan `strategy_id` dan task `event_classify` (FR-EVAL-03), termasuk saat
+  balasan ditolak.
+- Fail-closed: tanpa kunci LLM, kanal riset mati, budget LLM harian habis (NFR-11), tanpa item feed,
+  balasan ditolak, event kedaluwarsa/netral/di bawah `min_confidence`, atau penyedia error = sumber
+  nonaktif = tidak ada sisi yang boleh dibuka. Strategi lain dan keluar posisi tetap berjalan.
+- Event tidak bisa mengubah ukuran atau stop, tidak bisa membuka posisi sendiri, dan tidak bisa
+  memicu keluar: hasilnya hanya `allowed` (bullish → long, bearish → short). Long butuh semua pemicu
+  script long DAN event bullish; short (perps) butuh pemicu script bearish DAN event bearish. Ukuran
+  dan stop dihitung kode; intent tetap lewat RiskEngine → OMS.
+- Backtest: sinyal `event` dihapus dari salinan strategi dengan catatan "event signal not
+  backtested (FR-SKL-06)". Strategi tanpa pemicu script ditolak skema (dan backtest).
+- `taos skill activate` menampilkan catatan ini (tidak memblokir), memperingatkan bila lookback ×
+  3 melebihi 1000 candle per fetch, dan menolak aktivasi bila kanal sumber mati atau host-nya tidak
+  ada di allowlist.
+
 ## Kriteria penerimaan F5
 
 - [x] CI (lokal) hijau. Coverage `memory/` 94%, `agents/` 93%, `context/` 93%; `risk/` dan `oms/` ≥ 95%.
