@@ -10,13 +10,19 @@ proteksi). Karena itu OMS memasang ulang stop dari journal begitu status batal t
 rekonsiliasi saat startup), dan order pembuka ditahan sampai setiap posisi punya stop hidup.
 
 Kegagalan heartbeat hanya peringatan: loop ini tidak memegang lock OMS dan tidak pernah
-menghentikan loop trading. Tenggat yang terlewat tanpa diperbarui dicatat ERROR sekali.
+menghentikan loop trading. Tenggat yang terlewat tanpa diperbarui dicatat ERROR sekali. Tidak ada
+lock tambahan di adapter: `incrementing_nonce()` CCXT sudah memakai `lock_last_nonce`, dan
+Hyperliquid menerima nonce unik yang tiba tidak berurutan dalam jendelanya, jadi order tidak perlu
+menunggu heartbeat yang lambat (review #124).
 
 Shutdown bersih MENGHAPUS jadwal (`schedule_cancel(None)`): operator yang sengaja menghentikan
 TAOS mengharapkan stop proteksi tetap hidup di venue ("Open positions keep their protective
 stops"). Bila jadwal dibiarkan, venue membatalkan semua order termasuk stop beberapa menit
 setelah shutdown dan posisi telanjang sampai TAOS jalan lagi. Crash/mati listrik tidak sempat
-menghapus jadwal; itulah kasus yang memang dijaga dead-man switch.
+menghapus jadwal; itulah kasus yang memang dijaga dead-man switch. Sebelum menghapus jadwal, order
+pembuka yang masih terbuka dibatalkan lewat OMS (`guard`): `runtime.close` juga berjalan saat
+exception, dan entry yang tertinggal tanpa pengawas justru yang dicegah dead-man. Bila pembatalan
+gagal atau tidak pasti, jadwal DIBIARKAN terpasang (venue yang membatalkannya) dan dicatat.
 """
 
 import logging
@@ -26,8 +32,10 @@ from datetime import datetime, timedelta
 from typing import Protocol, runtime_checkable
 
 from taos.config.schema import VenueConfig
+from taos.oms.oms import Oms
 from taos.oms.periodic import Periodic, utcnow
-from taos.venues.base import VenueCapabilities
+from taos.oms.state_machine import TERMINAL
+from taos.venues.base import VenueCapabilities, VenueError
 
 _log = logging.getLogger("taos.deadman")
 MIN_DEADLINE_S = 5  # batas Hyperliquid: tenggat minimal 5 detik ke depan
@@ -85,8 +93,14 @@ class DeadManLoop(Periodic):
         self._now = clock
         self._lock = threading.Lock()
         self.armed_until: datetime | None = None
+        self._attempted = False  # heartbeat pernah dikirim (diterima atau tidak pasti)
+        self._before_clear: Callable[[], bool] | None = None
         self._failures = 0
         self._lapse_reported = False
+
+    def guard(self, cancel_entries: Callable[[], bool]) -> None:
+        """Dipanggil sebelum jadwal dihapus; False/exception = jadwal dibiarkan terpasang."""
+        self._before_clear = cancel_entries
 
     def tick(self) -> bool | None:
         return self.beat() if self._due() else None
@@ -94,7 +108,10 @@ class DeadManLoop(Periodic):
     def beat(self) -> bool:
         """Satu heartbeat; True bila tenggat baru diterima venue. Tidak pernah melempar."""
         with self._lock:
+            if self._stop.is_set():
+                return False  # sudah dihentikan: jangan pasang ulang jadwal sesudah disarm
             now = self._now()
+            self._attempted = True
             try:
                 self._venue.schedule_cancel(now + self._deadline)
             except Exception as exc:
@@ -129,7 +146,14 @@ class DeadManLoop(Periodic):
     def disarm(self) -> None:
         """Hapus jadwal pembatalan (shutdown bersih); gagal = dicatat, tidak dilempar."""
         with self._lock:
-            if self.armed_until is None:
+            if not self._attempted:
+                return
+            if not self._entries_cancelled():
+                _log.warning(
+                    "resting entry orders on %s could not be cancelled; the dead-man schedule is"
+                    " left armed so the venue cancels them (protective stops included) at %s",
+                    self._venue.name, self.armed_until,
+                )  # fmt: skip
                 return
             try:
                 self._venue.schedule_cancel(None)
@@ -142,3 +166,38 @@ class DeadManLoop(Periodic):
                 return
             _log.info("dead-man schedule on %s cleared on shutdown", self._venue.name)
             self.armed_until = None
+            self._attempted = False
+
+    def _entries_cancelled(self) -> bool:
+        if self._before_clear is None:
+            return True
+        try:
+            return self._before_clear()
+        except Exception:
+            _log.exception("cancelling entry orders on %s failed", self._venue.name)
+            return False
+
+
+def cancel_open_entries(oms: Oms) -> bool:
+    """Batalkan order pembuka (non reduce-only) yang masih aktif; stop proteksi dibiarkan.
+
+    True hanya bila setiap order itu pasti tidak terbuka lagi. Order SUBMITTING (status tidak
+    pasti) atau pembatalan yang gagal = False, sehingga jadwal dead-man tidak dihapus.
+    """
+    certain = True
+    with oms.lock:
+        for record in oms.journal.active_orders(oms.venue.name):
+            if record.reduce_only:
+                continue
+            if record.status == "SUBMITTING":
+                certain = False
+                continue
+            try:
+                ack = oms.cancel(record.client_order_id)
+            except VenueError as exc:
+                _log.warning("cancelling entry %s failed: %s", record.client_order_id, exc)
+                certain = False
+                continue
+            if not ack.accepted and ack.status not in TERMINAL:
+                certain = False
+    return certain

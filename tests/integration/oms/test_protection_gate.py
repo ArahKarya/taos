@@ -116,3 +116,53 @@ def test_guardian_protected_positions_pass_the_gate(tmp_path: Path) -> None:
         assert built.buy(qty="0.06").accepted
     finally:
         built.conn.close()
+
+
+# --- review B15 #124 -----------------------------------------------------------------------
+
+
+def test_a_gap_rejection_does_not_cool_down_closing_the_unprotected_position(
+    stack: Stack,
+) -> None:
+    assert stack.buy().accepted
+    stack.venue.lookup_fails = True
+    refused = stack.buy(qty="0.05")
+    assert "protective stop" in refused.reason
+
+    closed = stack.oms.close_position("paper", SYMBOL, origin="agent", reason="lost stop")
+
+    assert closed is not None
+    assert closed.decision.approved, closed.reason
+    assert closed.decision.failed_check is None
+
+
+def test_cheap_rejections_come_before_the_venue_sync(stack: Stack) -> None:
+    assert stack.buy().accepted
+    stack.killswitch.activate(mode="kill", trigger="operator", actor="operator:cli")
+    synced: list[int] = []
+    original = stack.oms.sync
+
+    def counting_sync() -> None:
+        synced.append(1)
+        original()
+
+    stack.oms.sync = counting_sync  # type: ignore[method-assign]
+
+    refused = stack.buy(qty="0.05")
+
+    assert refused.decision.failed_check == "R1"
+    assert synced == []
+
+
+def test_unexpected_sync_errors_refuse_the_opening_instead_of_raising(stack: Stack) -> None:
+    assert stack.buy().accepted
+
+    def broken(since: object) -> tuple[()]:
+        raise RuntimeError("journal unreadable")
+
+    stack.venue.fetch_fills = broken  # type: ignore[method-assign, assignment]
+
+    refused = stack.buy(qty="0.05")
+
+    assert not refused.decision.approved
+    assert "protection check failed" in refused.reason

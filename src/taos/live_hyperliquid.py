@@ -42,6 +42,13 @@ def refuse_unsupported(config: TaosConfig, name: str, venue_config: VenueConfig)
         info_url(venue_config)
     except VenueError as exc:
         raise RuntimeConfigError(f"{name}: {exc}") from None
+    emergency = config.risk.emergency_slippage_pct
+    if venue_config.market_slippage_pct > emergency:
+        # Juga ditegakkan di sini: config yang dirakit tanpa loader melewati validate (#124).
+        raise RuntimeConfigError(
+            f"{name}: market_slippage_pct {venue_config.market_slippage_pct} must be <="
+            f" risk.emergency_slippage_pct {emergency}"
+        )
     if config.mode == "shadow":
         raise RuntimeConfigError(
             f"{name}: shadow mode is not supported for Hyperliquid (perp positions and funding"

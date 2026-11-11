@@ -32,6 +32,7 @@ from taos.oms.loss_limits import enforce_loss_limits
 from taos.oms.perp_events import apply_perp_event, fetch_perp_events
 from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
+from taos.oms.protection import unprotected_symbol
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
 from taos.risk.breakers import PolicyRejectionBreaker, VenueErrorBreaker
@@ -133,10 +134,10 @@ class Oms:
     def submit(self, intent: OrderIntent, *, role: OrderRole | None = None) -> SubmitResult:
         role = role or _default_role(intent)
         with self._lock:
-            gap = self._protection_gap() if role == "entry" else None
-            decision, snapshot = (_rejected(intent, gap), None) if gap else self._evaluate(intent)
+            decision, snapshot, gapped = self._decide(intent, role)
             order_id, cid = self._record(intent, decision, snapshot, role)
-            self._after_decision(decision, self._clock())
+            if not gapped:  # penolakan gerbang proteksi tidak memulai cooldown (review #124)
+                self._after_decision(decision, self._clock())
             if order_id is None or cid is None:
                 return SubmitResult(decision, reason=decision.reason)
             status = self._send(order_id, cid, intent)
@@ -144,6 +145,20 @@ class Oms:
             current = self.journal.order(order_id)
             final = current.status if current else status
             return SubmitResult(decision, order_id, cid, final, decision.reason)
+
+    def _decide(
+        self, intent: OrderIntent, role: OrderRole
+    ) -> tuple[RiskDecision, RiskSnapshot | None, bool]:
+        """Risk Engine dulu (murah); entry di venue dead-man lalu melewati gerbang proteksi."""
+        decision, snapshot = self._evaluate(intent)
+        gate = role == "entry" and self.venue.capabilities().cancel_on_disconnect
+        if not decision.approved or not gate:
+            return decision, snapshot, False
+        gap = self._protection_gap()
+        if gap is not None:
+            return _rejected(intent, gap), None, True
+        decision, snapshot = self._evaluate(intent)  # dinilai ulang pada state sesudah sync
+        return decision, snapshot, False
 
     def register_strategy(self, strategy_id: str, overrides: Mapping[str, Decimal]) -> None:
         """Intent strategi ini dievaluasi dengan batas yang diperketat `risk_overrides`.
@@ -418,32 +433,17 @@ class Oms:
                 self.protect(position.venue, position.symbol)
 
     def _protection_gap(self) -> str | None:
-        """B40 (F6L-3): venue dengan dead-man switch bisa membatalkan stop proteksi diam-diam.
-
-        Sebelum order pembuka, sync penuh memasang ulang stop yang hilang (harga stop journal);
-        lalu setiap posisi native wajib punya stop yang terkonfirmasi hidup di venue SEJAK
-        pemeriksaan ini. Tak terbukti = order pembuka ditolak (fail-closed). Venue tanpa
-        `cancel_on_disconnect` tidak terpengaruh.
-        """
-        if not self.venue.capabilities().cancel_on_disconnect:
-            return None
+        """B40: sync penuh lalu stop setiap posisi native harus terbukti hidup (protection.py)."""
         self._live_seen = set()
         try:
             self.sync()
-            seen = self._live_seen
+            return unprotected_symbol(self.journal, self.venue.name, self._live_seen,
+                                      self._stop_matches)  # fmt: skip
+        except Exception as exc:
+            _log.exception("protection check before an opening order failed")
+            return f"protection check failed: {type(exc).__name__}"  # fail-closed
         finally:
             self._live_seen = None
-        for position in self.journal.positions():
-            if position.venue != self.venue.name or position.qty == 0:
-                continue
-            if position.stop_mode == "guardian":
-                continue  # dijaga stop guardian dari feed harga, bukan order venue
-            stop_id = self.journal.stop_order_id(position.venue, position.symbol)
-            record = self.journal.order(stop_id) if stop_id else None
-            live = record is not None and record.client_order_id in seen
-            if not live or not self._stop_matches(position):
-                return f"{position.symbol} has no verified live protective stop at the venue"
-        return None
 
     def _mark_live(self, client_order_id: str) -> None:
         self._verified_at[client_order_id] = self._clock()

@@ -326,8 +326,17 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
   (harga stop yang sama, tidak pernah dilonggarkan), dan order pembuka baru ditolak sampai setiap
   posisi punya stop yang terkonfirmasi hidup. Heartbeat gagal hanya peringatan di log
   (`taos.deadman`), tidak menghentikan trading; tenggat yang terlewat dicatat ERROR sekali.
-- `systemctl stop` (shutdown bersih) **menghapus** jadwal pembatalan, sehingga stop proteksi tetap
-  hidup di venue selama TAOS mati. Yang dijaga dead-man hanya kematian mendadak.
+- Satu posisi tanpa stop terverifikasi menahan order pembuka di **semua** simbol venue itu, dan
+  setiap order pembuka di Hyperliquid didahului satu sync penuh dengan venue (lebih lambat, tetapi
+  stop yang hilang terpasang ulang lebih dulu). Penolakan ini tidak memicu cooldown: menutup atau
+  mengurangi posisi tetap bisa.
+- Saat start, heartbeat pertama dikirim **sebelum** rekonsiliasi, supaya tenggat basi dari run
+  yang crash tidak membatalkan stop yang baru dipasang ulang.
+- `systemctl stop` (shutdown bersih, juga saat start gagal di tengah jalan) membatalkan dulu order
+  pembuka yang masih terbuka (stop proteksi dibiarkan), lalu **menghapus** jadwal pembatalan,
+  sehingga stop tetap hidup di venue selama TAOS mati. Bila pembatalan entry gagal atau tidak
+  pasti, jadwal dibiarkan terpasang (venue yang membatalkan semuanya) dan dicatat di log. Yang
+  dijaga dead-man hanya kematian mendadak.
 - Hyperliquid membatasi berapa kali jadwal benar-benar terpicu per hari; memperbarui tenggat
   sebelum lewat tidak dihitung.
 - Fee estimasi R-check: taker 4,5 bps. Data pasar dari endpoint `info` testnet (harga testnet

@@ -30,6 +30,7 @@ from taos.oms.panic import enforce
 from taos.oms.reconcile import reconcile
 from taos.runtime import RuntimeConfigError, TradingRuntime
 from taos.venues.hyperliquid import HyperliquidVenue
+from taos.venues.hyperliquid_codec import cloid_of
 from taos.venues.hyperliquid_setup import PostInfo
 from tests.acceptance.test_s6_perps import HyperliquidStub
 from tests.integration.venues.fake_hyperliquid import ACCOUNT, SECRET, FakeHyperliquid
@@ -358,10 +359,13 @@ def test_restart_replaces_the_cancelled_stop_at_the_journal_price(world: World) 
     try:
         [stop] = world.fake.open_triggers()
         assert (stop["triggerPx"], stop["sz"], stop["reduceOnly"]) == ("103", "0.12", True)
-        assert _kinds(world.fake.actions) == ["stop"]  # dipasang ulang saat startup
+        # Heartbeat dulu (tenggat basi run yang crash tak bisa membatalkan stop baru), lalu stop
+        # dipasang ulang saat startup.
+        assert _kinds(world.fake.actions) == ["scheduleCancel", "stop"]
+        assert "time" in world.fake.actions[0]
         assert _last_reconciliation(runtime) == "ok"
         assert _short(runtime).accepted
-        assert _kinds(world.fake.actions)[:2] == ["stop", "open"]
+        assert _kinds(world.fake.actions)[:3] == ["scheduleCancel", "stop", "open"]
     finally:
         runtime.close()
 
@@ -426,3 +430,60 @@ def test_money_paths_carry_no_float(world: World, runtime: TradingRuntime) -> No
         "SELECT typeof(qty), typeof(avg_entry), typeof(realized_pnl) FROM positions"
     ).fetchall()
     assert {t for row in typed for t in row} == {"text"}
+
+
+# --- review B15 #124 -----------------------------------------------------------------------
+
+
+def _resting_entry(runtime: TradingRuntime) -> Any:
+    intent = OrderIntent(venue="hl", symbol=SYMBOL, side="sell", type="limit", qty=D("0.12"),
+                         limit_price=D("100.5"), attached_stop_loss=D(103), leverage=D(2),
+                         created_at=datetime.now(UTC))  # fmt: skip
+    return runtime.oms.submit(intent)
+
+
+def _status(world: World, cid: str) -> str:
+    return str(world.fake.orders[cloid_of(cid)]["status"])
+
+
+def test_shutdown_cancels_resting_entries_keeps_stops_then_clears(world: World) -> None:
+    runtime = world.build()
+    assert _short(runtime).accepted
+    entry = _resting_entry(runtime)
+    assert entry.accepted, entry.reason
+    assert runtime.deadman is not None
+    assert runtime.deadman.tick() is True
+
+    runtime.close()
+
+    assert _status(world, entry.client_order_id) == "canceled"
+    assert len(world.fake.open_triggers()) == 1  # stop proteksi tetap hidup
+    assert world.fake.actions[-1] == {"type": "scheduleCancel"}
+
+
+def test_shutdown_leaves_the_schedule_armed_when_an_entry_cannot_be_cancelled(
+    world: World,
+) -> None:
+    runtime = world.build()
+    entry = _resting_entry(runtime)
+    assert entry.accepted, entry.reason
+    world.fake.fail["cancelByCloid"] = ccxt.RequestTimeout("hyperliquid POST timed out")
+
+    runtime.close()
+
+    assert _status(world, entry.client_order_id) == "open"
+    schedules = [a for a in world.fake.actions if a["type"] == "scheduleCancel"]
+    assert schedules
+    assert all("time" in a for a in schedules)  # jadwal tidak pernah dihapus
+
+
+def test_market_slippage_above_emergency_is_refused_on_every_build_path(world: World) -> None:
+    raw = TaosConfig.model_validate({
+        "mode": "live_micro", "base_currency": "USDC", "equity_allocation": "1000",
+        "venues": {"hl": {"type": "ccxt", "exchange": "hyperliquid", "market": "perp",
+                          "testnet": True, "market_slippage_pct": "5"}},
+        "risk": {"allowlist": {"hl": [SYMBOL]}},
+    })  # fmt: skip
+    with pytest.raises(RuntimeConfigError, match="emergency_slippage_pct"):
+        world.build(config=raw)
+    assert world.factory_calls == 0

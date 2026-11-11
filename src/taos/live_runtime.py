@@ -21,7 +21,7 @@ from taos.config.loader import load_config
 from taos.config.profile import profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
-from taos.deadman import dead_man_for
+from taos.deadman import cancel_open_entries, dead_man_for
 from taos.journal import db
 from taos.live_hyperliquid import (
     HL_FEE_RATE,
@@ -105,6 +105,12 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     live = _live_venue(
         name, config, paths.env, client_factory, info_factory, source=source, clock=clock
     )
+    deadman = dead_man_for(live.venue, venue_config, clock=clock)
+    if deadman is not None and reconcile_on_start:
+        # Tenggat basi dari run yang crash tidak boleh membatalkan stop yang baru dipasang ulang
+        # oleh rekonsiliasi startup (review #124): perbarui dulu. Gagal = hanya log; gerbang
+        # proteksi OMS dan pemasangan ulang stop tetap jaring pengamannya.
+        deadman.beat()
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     try:
         _refuse_reused_journal(connection, name)
@@ -119,7 +125,9 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     except BaseException:
         connection.close()  # start gagal tidak boleh meninggalkan koneksi terbuka
         raise
-    deadman = dead_man_for(live.venue, venue_config, clock=clock)
+    if deadman is not None:
+        oms = runtime.oms
+        deadman.guard(lambda: cancel_open_entries(oms))
     return replace(runtime, deadman=deadman), live.note
 
 
