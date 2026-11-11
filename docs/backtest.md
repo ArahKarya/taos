@@ -18,12 +18,22 @@ taos backtest sweep trend-btc --profile paper --from 2026-01-01 --to 2026-06-01 
 
 # Walk-forward: pilih set di train, jalankan di test berikutnya, jahit hasil out-of-sample.
 taos backtest walkforward trend-btc --profile paper --from 2025-06-01 --to 2026-06-01 \
-  --train 90d --test 30d [--step 30d] [--grid ...] [--objective ...] [--max-dd 20] \
-  [--min-trades 10] [--json]
+  --train 90d --test 30d [--step 30d] [--holdout 30d] [--grid ...] [--objective ...] \
+  [--max-dd 20] [--min-trades 10] [--csv wf.csv] [--json]
 ```
 
-Opsi bersama: `--fee-bps` (bawaan 10), `--slippage-bps` (bawaan 5). Strategi yang kebetulan bernama
-`sweep`, `walkforward`, atau `run` dijalankan dengan `taos backtest run <nama>`.
+Opsi bersama: `--fee-bps`, `--slippage-bps` (bawaan 5). Strategi yang kebetulan bernama `sweep`,
+`walkforward`, atau `run` dijalankan dengan `taos backtest run <nama>`.
+
+### Fee bawaan per venue
+
+- Run tunggal: `--fee-bps` bawaan tetap 10 (perilaku lama tidak berubah).
+- Sweep dan walk-forward tanpa `--fee-bps`: fee taker venue paper profil, sumber yang sama dengan
+  `taos run` (`runtime.paper_fee_bps`): fee bursa dari tabel CEX spot (Binance/Bybit/OKX 10,
+  Indodax/Tokocrypto 20), perps Hyperliquid 4.5, DEX 30 (estimasi fee pool + jaringan).
+  `--fee-bps` yang diberikan selalu menang.
+- Kepala laporan selalu mencetak `Costs: fee X bps (asal) · slippage Y bps`; JSON memuat `fee_bps`,
+  `fee_source`, dan `slippage_bps`.
 
 ### Grid
 
@@ -68,6 +78,23 @@ Opsi bersama: `--fee-bps` (bawaan 10), `--slippage-bps` (bawaan 5). Strategi yan
    tanpa titik (jendela flat, celah karena `--step` > `--test`) dihitung sebagai return nol, bukan
    dibuang.
 
+7. **Holdout akhir** (`--holdout 30d`): periode terakhir dipotong SEBELUM jendela direncanakan, dan
+   data untuk semua jendela dipotong di awal holdout. Tidak ada run seleksi maupun test yang
+   menerima candle holdout. Setelah semua jendela selesai, holdout dijalankan sekali dengan set
+   yang dipilih **jendela train terakhir**, lalu dilaporkan di blok `HOLDOUT` terpisah (tidak ikut
+   kurva OUT-OF-SAMPLE). Kenapa jendela terakhir, bukan set yang paling sering terpilih: itulah set
+   yang akan dipasang operator saat itu, dipilih dengan aturan yang sama seperti setiap jendela,
+   jadi holdout menilai prosedurnya apa adanya; set terbanyak adalah agregat yang tidak pernah
+   diuji sebagai satu keputusan dan butuh aturan seri tambahan. Bila jendela terakhir flat atau
+   dilewati, holdout juga flat (tidak ada keputusan untuk diuji). `--holdout` harus kelipatan
+   timeframe dan menyisakan ruang untuk minimal satu jendela.
+8. **Cakupan riwayat.** Sebagian venue hanya menyimpan riwayat pendek (Hyperliquid ~5000 candle per
+   interval, Indodax 1m sekitar 9 hari). Jendela (train atau test) dan holdout yang riwayat
+   timeframe strateginya kurang dari 99% candle periode, atau yang riwayat ATR 1h-nya mulai setelah
+   awal periode, **dilewati** dengan alasan dari catatan cakupan mesin backtest, dihitung flat, dan
+   diringkas dalam satu peringatan. Lubang kecil (<= 1%) tidak melewatkan jendela, tetapi catatannya
+   tetap muncul. Sweep tidak melewatkan apa pun, tetapi memperingatkan hal yang sama.
+
 Candle dimuat sekali ke cache DuckDB (warmup terpanjang dari semua kombinasi) lalu dibagi ke semua
 run. Setiap run memakai journal SQLite di memori yang baru, jadi run saling lepas. `--jobs N`
 memakai satu pool proses (`spawn`) untuk semua jendela; data dikirim sekali per proses lewat
@@ -79,13 +106,28 @@ initializer. Urutan dan hasil identik dengan `--jobs 1`.
   yang sama, dimajemukkan, bobot sama per simbol, dengan fee dan slippage yang sama.
 - **DIAGNOSTIC** menampilkan return in-sample set terpilih vs out-of-sample, juga per hari karena
   panjang train dan test berbeda. Penurunan besar dari in-sample ke out-of-sample = tanda overfit.
+- **HOLDOUT** (bila `--holdout`): kinerja set jendela terakhir di periode yang tidak pernah dilihat
+  seleksi, dengan buy & hold periode yang sama. Laporkan sekali; mengubah grid, objektif, atau
+  periode setelah melihatnya menjadikannya in-sample.
+- **DIAGNOSTIC** juga memuat, per jendela: rasio return per hari OUT/IN (`OOS/IS per day`; 1 = tidak
+  menurun, dekat 0 atau negatif = keunggulan train tidak terbawa; kosong bila train tidak untung),
+  peringkat dan skor train set terpilih, serta peringkat dan skor **tetangga grid**-nya (set yang
+  berbeda tepat satu langkah di satu sumbu `--grid`). **Puncak tunggal** (`LONE SPIKE`): kurang dari
+  separuh tetangga mencapai 50% skor train set terpilih (hanya dinilai bila skor > 0; tetangga
+  yang tidak layak dihitung jelek). Ini peringatan overfit. Di bawahnya: berapa kali set terpilih
+  berganti antar-jendela; lebih dari separuh transisi berganti memicu peringatan seleksi tidak
+  stabil. Semua angka ini in-sample atau tentang proses seleksi, bukan kinerja.
 - **Sweep** seluruhnya in-sample dan selalu diberi label begitu. Pakai untuk melihat kepekaan
   parameter (apakah tetangga set terbaik juga bagus), bukan untuk memperkirakan kinerja.
 - Strategi multi-simbol dinilai sebagai satu portofolio (satu ekuitas, satu journal).
 - Strategi `llm_*`: yang dievaluasi adalah versi `script`-nya; itulah baseline FR-EVAL-01. Versi LLM
   harus mengalahkannya setelah biaya LLM lewat A/B di paper/shadow (FR-EVAL-04).
 - `--json`: semua uang dan rasio berupa string Decimal. `--csv` (sweep): satu baris per kombinasi,
-  urut peringkat.
+  urut peringkat. `--csv` (walk-forward): satu baris per jendela (`kind=window`: periode, status
+  ok/flat/skipped, set terpilih, metrik `train_*` in-sample, metrik `test_*` out-of-sample,
+  `window_end_closes`, buy & hold, rasio per hari, `flags` = `skipped`, `flat`, `few_trades`,
+  `lone_spike`, `set_changed`), lalu satu baris `kind=holdout` bila ada. Decimal sebagai string
+  biasa.
 
 ## Peringatan overfit
 
@@ -96,7 +138,7 @@ initializer. Urutan dan hasil identik dengan `--jobs 1`.
 - **Sampel kecil.** Kurang dari 10 trade per jendela (atau total) diberi peringatan: metriknya
   hampir seluruhnya noise.
 - **Jangan mengulang walk-forward sampai hasilnya bagus.** Setiap pengulangan dengan grid atau
-  periode berbeda sama dengan melihat data test. Sisihkan periode terakhir yang tidak pernah dipakai
-  sama sekali sebagai pemeriksaan akhir, lalu lanjut ke paper.
+  periode berbeda sama dengan melihat data test. Pakai `--holdout` untuk menyisihkan periode
+  terakhir sebagai pemeriksaan akhir, lihat sekali, lalu lanjut ke paper.
 - Backtest tidak mensimulasikan likuiditas tipis, data basi, funding historis perps, atau dampak
   harga DEX historis; lihat catatan di setiap laporan. Hasil backtest bukan jaminan hasil live.

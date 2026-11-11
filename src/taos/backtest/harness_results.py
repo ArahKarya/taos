@@ -10,6 +10,7 @@ from decimal import Decimal
 from typing import Literal
 
 from taos.backtest.grid import ParamSet, format_params
+from taos.backtest.harness_diag import SPIKE_RATIO, Robustness, changes
 from taos.backtest.results import (
     WINDOW_END,
     BacktestOptions,
@@ -20,6 +21,7 @@ from taos.backtest.results import (
 from taos.eval.metrics import EquityPoint, Metrics
 
 ObjectiveName = Literal["return", "sharpe", "expectancy"]
+EXPLICIT_FEE = "--fee-bps"  # asal fee: diberikan operator (lawan: bawaan venue, `fees.py`)
 _DAY_SECONDS = Decimal(86_400)
 
 
@@ -43,6 +45,7 @@ class SweepResult:
     best: int | None
     skipped: tuple[str, ...]
     warnings: tuple[str, ...]
+    fee_source: str = EXPLICIT_FEE
 
     def ranked(self) -> tuple[SweepRow, ...]:
         """Baris layak urut skor menurun (seri: urutan grid), lalu baris yang tidak layak."""
@@ -63,6 +66,7 @@ class SweepResult:
             "decision_mode": self.decision_mode,
             "from": self.options.start.isoformat(),
             "to": self.options.end.isoformat(),
+            **_costs(self.options, self.fee_source),
             "objective": self.objective,
             "max_drawdown_pct": decimal_str(self.max_drawdown_pct),
             "min_trades": self.min_trades,
@@ -72,6 +76,14 @@ class SweepResult:
             "rows": [_row_dict(r) for r in self.ranked()],
             "warnings": list(self.warnings),
         }
+
+
+def _costs(options: BacktestOptions, fee_source: str) -> dict[str, object]:
+    return {
+        "fee_bps": decimal_str(options.fee_bps),
+        "fee_source": fee_source,
+        "slippage_bps": decimal_str(options.slippage_bps),
+    }
 
 
 def _with_rank(row: SweepRow, rank: int) -> SweepRow:
@@ -108,11 +120,12 @@ def csv_rows(result: SweepResult) -> list[list[str]]:
             m.net_return_pct, m.max_drawdown_pct, m.sharpe, m.expectancy, m.trades,
             m.win_rate_pct, m.fees, m.end_equity, row.result.buy_and_hold_pct,
         )  # fmt: skip
-        rows.append([_cell(v) for v in values])
+        rows.append([csv_cell(v) for v in values])
     return rows
 
 
-def _cell(value: object) -> str:
+def csv_cell(value: object) -> str:
+    """Sel CSV: kosong untuk None, Decimal tanpa notasi ilmiah, bool huruf kecil."""
     if value is None:
         return ""
     if isinstance(value, Decimal):
@@ -138,6 +151,7 @@ class WindowResult:
     out_of_sample: BacktestResult | None
     buy_and_hold_pct: Decimal | None  # baseline di periode test yang sama
     skipped_reason: str | None = None  # jendela tanpa candle: dilewati, dihitung flat
+    robustness: Robustness | None = None  # DIAGNOSTIK: peringkat set terpilih dan tetangganya
 
     @property
     def window_end_closes(self) -> int:
@@ -153,13 +167,31 @@ class WindowResult:
         oos = self.out_of_sample.metrics if self.out_of_sample else None
         return _per_day(oos, self.window.train_end, self.window.test_end)
 
+    def degradation(self) -> Decimal | None:
+        """Return per hari out-of-sample / in-sample. 1 = tanpa penurunan; mendekati 0 atau
+        negatif = keunggulan train tidak terbawa. None bila train tidak untung (rasio tak
+        bermakna) atau jendela tidak berdagang."""
+        in_sample, oos = self.in_sample_per_day(), self.out_of_sample_per_day()
+        if in_sample is None or oos is None or in_sample <= 0:
+            return None
+        return oos / in_sample
+
     def diagnostic(self) -> dict[str, object]:
+        robust = self.robustness
         return {
             "label": "in-sample vs out-of-sample (diagnostic, not performance)",
             "in_sample_return_pct": decimal_str(self.in_sample and self.in_sample.net_return_pct),
             "in_sample_return_per_day_pct": decimal_str(self.in_sample_per_day()),
             "out_of_sample_return_per_day_pct": decimal_str(self.out_of_sample_per_day()),
+            "return_per_day_ratio": decimal_str(self.degradation()),
             "in_sample_trades": self.in_sample.trades if self.in_sample else None,
+            "chosen_rank": robust.rank if robust else None,
+            "chosen_score": decimal_str(robust.score) if robust else None,
+            "neighbours": [
+                {"params": _params(n.params), "rank": n.rank, "score": decimal_str(n.score)}
+                for n in (robust.neighbours if robust else ())
+            ],
+            "lone_spike": robust.lone_spike() if robust else False,
         }
 
     def to_dict(self) -> dict[str, object]:
@@ -206,6 +238,24 @@ class WalkForwardResult:
     skipped: tuple[str, ...]
     warnings: tuple[str, ...]
     notes: tuple[str, ...]
+    holdout: "HoldoutResult | None" = None  # periode akhir yang tidak pernah dipakai seleksi
+    fee_source: str = EXPLICIT_FEE
+
+    def stability(self) -> tuple[int, int]:
+        """(pergantian set terpilih, transisi antar-jendela yang dibandingkan)."""
+        return changes([w.chosen for w in self.windows if w.skipped_reason is None])
+
+    def diagnostics(self) -> dict[str, object]:
+        changed, transitions = self.stability()
+        return {
+            "label": "diagnostic, not performance",
+            "chosen_set_changes": changed,
+            "window_transitions": transitions,
+            "lone_spike_windows": [
+                w.index for w in self.windows if w.robustness and w.robustness.lone_spike()
+            ],
+            "spike_ratio": decimal_str(SPIKE_RATIO),
+        }
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -215,8 +265,7 @@ class WalkForwardResult:
             "symbols": list(self.symbols),
             "from": self.options.start.isoformat(),
             "to": self.options.end.isoformat(),
-            "fee_bps": decimal_str(self.options.fee_bps),
-            "slippage_bps": decimal_str(self.options.slippage_bps),
+            **_costs(self.options, self.fee_source),
             "objective": self.objective,
             "max_drawdown_pct": decimal_str(self.max_drawdown_pct),
             "min_trades": self.min_trades,
@@ -231,7 +280,38 @@ class WalkForwardResult:
                 {"at": p.at.isoformat(), "equity": decimal_str(p.equity)} for p in self.equity
             ],
             "windows": [w.to_dict() for w in self.windows],
+            "holdout": None if self.holdout is None else self.holdout.to_dict(),
+            "diagnostics": self.diagnostics(),
             "skipped": list(self.skipped),
             "warnings": list(self.warnings),
             "notes": list(self.notes),
+        }
+
+
+@dataclass(frozen=True)
+class HoldoutResult:
+    """Periode akhir yang disisihkan: tidak dipakai seleksi maupun jendela, dinilai sekali dengan
+    set yang dipilih jendela train terakhir (`source_window`)."""
+
+    start: datetime
+    end: datetime
+    source_window: int | None
+    chosen: ParamSet | None
+    result: BacktestResult | None
+    buy_and_hold_pct: Decimal | None
+    skipped_reason: str | None = None  # tidak dijalankan: tanpa set terpilih atau riwayat kurang
+
+    def to_dict(self) -> dict[str, object]:
+        result = self.result
+        return {
+            "label": "final holdout: reserved, never used for selection; report it once",
+            "period": [self.start.isoformat(), self.end.isoformat()],
+            "source_window": self.source_window,
+            "chosen": None if self.chosen is None else _params(self.chosen),
+            "skipped_reason": self.skipped_reason,
+            "metrics": None if result is None else metrics_dict(result.metrics),
+            "window_end_closes": sum(
+                1 for t in (result.trades if result else ()) if t.exit_reason == WINDOW_END
+            ),
+            "buy_and_hold_pct": decimal_str(self.buy_and_hold_pct),
         }
