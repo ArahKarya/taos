@@ -30,6 +30,7 @@ from taos.promote import promote
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
+from taos.venues.base import VenueError
 
 _MAX_BPS = Decimal(1000)  # 10%: di atas itu hampir pasti salah ketik
 
@@ -289,6 +290,7 @@ def panic_command(
                 "kept. Panic stays on and is retried by 'taos run'.",
                 err=True,
             )
+            _echo_dex_notice(profile)
             raise typer.Exit(1)
 
 
@@ -402,6 +404,19 @@ def jobs_command(
         typer.echo(line)
 
 
+def _echo_dex_notice(profile: str) -> None:
+    """Venue Solana live dengan swap mati: panic tidak bisa menjual posisi DEX (F7-3)."""
+    from taos.config.loader import load_config  # noqa: PLC0415
+    from taos.live_solana import swaps_disabled_notice  # noqa: PLC0415
+
+    try:
+        notice = swaps_disabled_notice(load_config(profile_paths(profile).config))
+    except (ConfigError, ProfileError):
+        return
+    if notice is not None:
+        typer.echo(f"WARNING: {notice}", err=True)
+
+
 def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -> None:
     state = outcome["status"]
     typer.echo(f"reconciliation {venue}: {state} at {outcome['at']}")
@@ -427,6 +442,27 @@ def signer_command(
     from taos.signer.app import run_signer  # noqa: PLC0415
 
     raise typer.Exit(run_signer(profile, write=typer.echo))
+
+
+@app.command("signer-selftest")
+def signer_selftest_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+    lamports: Annotated[
+        int, typer.Option("--lamports", help="Jumlah transfer ke diri sendiri (lamport).")
+    ] = 1000,
+) -> None:
+    """Uji signer -> kirim -> konfirmasi di devnet: transfer SOL ke wallet sendiri (B45)."""
+    from taos.live_solana import selftest_profile  # noqa: PLC0415 - httpx/solders hanya di sini
+    from taos.venues.solana_selftest import SelftestRefusedError  # noqa: PLC0415
+
+    try:
+        report = selftest_profile(profile, lamports=lamports)
+    except (SelftestRefusedError, ConfigError, ProfileError, VenueError) as exc:
+        typer.echo(f"selftest not run: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"cluster {report.cluster}, wallet {report.wallet}, {report.lamports} lamports")
+    typer.echo(f"outcome: {report.outcome} {report.signature or ''} {report.detail}".rstrip())
+    raise typer.Exit(0 if report.ok else 1)
 
 
 skill_app = typer.Typer(help="Kelola strategi (skill).")

@@ -23,8 +23,9 @@ from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
-VenueType = Literal["paper", "ccxt"]
+VenueType = Literal["paper", "ccxt", "solana"]  # solana: venue DEX live (F7-3)
 Market = Literal["spot", "perp"]
+SolanaCluster = Literal["devnet", "mainnet"]
 Chain = Literal["solana"]  # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44)
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
@@ -123,10 +124,16 @@ class TokenConfig(BaseModel):
     )
 
 
+SOLANA_RPC_URLS: dict[str, str] = {
+    "devnet": "https://api.devnet.solana.com",
+    "mainnet": "https://api.mainnet-beta.solana.com",
+}
+
+
 class VenueConfig(BaseModel):
     model_config = _FROZEN
 
-    type: VenueType = Field(description="paper atau ccxt")
+    type: VenueType = Field(description="paper, ccxt, atau solana (DEX live, F7-3)")
     exchange: str | None = Field(
         default=None, min_length=1, description="nama exchange (wajib untuk ccxt)"
     )
@@ -202,6 +209,34 @@ class VenueConfig(BaseModel):
         ge=0,
         description="DEX: fee prioritas per swap (lamport), di atas fee dasar 5000",
     )
+
+    cluster: SolanaCluster = Field(
+        default="devnet",
+        description="Solana live: devnet (default) atau mainnet (harus ditulis eksplisit)",
+    )
+    rpc_url: str | None = Field(
+        default=None,
+        pattern=r"^https://\S+$",
+        description="Solana live: SATU endpoint RPC konsisten (default: RPC publik cluster)",
+    )
+    live_swaps_acknowledged: bool = Field(
+        default=False,
+        description=(
+            "Solana live: operator mengizinkan swap sungguhan (juga butuh signer.allow_swap);"
+            " mati = order ditolak, posisi DEX ditutup manual"
+        ),
+    )
+    confirm_timeout_s: int = Field(
+        default=45,
+        strict=True,
+        ge=5,
+        le=120,
+        description="Solana live: tunggu konfirmasi swap selama ini sebelum status 'belum pasti'",
+    )
+
+    @property
+    def solana_rpc_url(self) -> str:
+        return self.rpc_url or SOLANA_RPC_URLS[self.cluster]
 
     @model_validator(mode="after")
     def _dead_man_renews_before_deadline(self) -> Self:

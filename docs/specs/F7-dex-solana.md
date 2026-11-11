@@ -97,6 +97,22 @@ dana), short/leverage di DEX (spot long saja, B44).
 - Runbook: profil `jup-paper`, `taos signer`, batas signer, catatan bahwa stop DEX hanya bekerja
   selama Pi hidup.
 
+Catatan implementasi F7-3 (#130):
+- Config: `type: solana` + `chain: solana` (hanya `live_micro`), `cluster` devnet default (mainnet
+  harus ditulis eksplisit; genesis hash RPC dicek saat start), `rpc_url` opsional, URL Jupiter =
+  `base_url` (sama dengan paper DEX), `priority_fee_lamports` = batas atas fee prioritas,
+  `confirm_timeout_s`, `live_swaps_acknowledged`.
+- Swap live hanya bila `signer.allow_swap` DAN `live_swaps_acknowledged` (B45); selama mati, venue
+  menolak setiap order tanpa jaringan dan panic melaporkan bahwa posisi DEX ditutup manual.
+- Idempotensi: tabel `solana_swaps` (migrasi 0008) per `client_order_id`, signature/blockhash/
+  lastValidBlockHeight ditulis SEBELUM kirim. Selama ada swap yang belum pasti, order lain ditolak
+  `VenueBackoffError`; swap baru hanya setelah EXPIRED/FAILED (atau penolakan kirim yang
+  `safe_to_rebuild`).
+- Beli = ExactIn token quote sebesar `qty x ask ter-cache` (signer hanya menerima exact-in); qty
+  yang diterima bisa sedikit berbeda dari qty order dan dicatat apa adanya dari saldo transaksi.
+- Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
+  `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
+
 ## Kriteria penerimaan F7
 
 - [ ] Paper DEX dengan quote Jupiter nyata berjalan end-to-end; guardian menutup posisi DEX saat

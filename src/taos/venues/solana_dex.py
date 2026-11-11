@@ -1,0 +1,474 @@
+"""Venue Solana live (F7-3, #130): swap spot lewat Jupiter, ditandatangani `taos signer`.
+
+Alur `place` (order market saja, spot long, B44):
+1. quote ExactIn Jupiter lewat jalur order (AMM dipin `PINNED_DEXES`), batas impact seperti
+   paper DEX (`slippage_bps` untuk pembuka, `emergency_slippage_pct` untuk pengurang);
+2. `POST /swap/v1/swap` -> transaksi tanpa tanda tangan + `lastValidBlockHeight`;
+3. `SignContext` dari quote yang SAMA (unit bulat; mint wSOL untuk SOL) -> signer. Penolakan
+   signer = order ditolak; signer tidak tersedia = `VenueBackoffError` (pasti tidak terkirim);
+4. signature, blockhash, dan lastValidBlockHeight dicatat di `solana_swaps` SEBELUM dikirim;
+5. kirim sekali (`SolanaRpc.send_transaction`), lalu `await_confirmation`;
+6. fill dibaca dari perubahan saldo transaksi (`fills_from_transaction`), BUKAN dari quote.
+
+Idempotensi (docs/specs/F7-dex-solana.md §F7-3): signature = id order venue. Hasil tidak pasti
+(UNKNOWN, kirim tidak pasti, atau penolakan kirim yang tidak membuktikan apa pun) membuat order
+tetap SUBMITTED; OMS menanyakan lagi lewat `get_order`. SATU-SATUNYA jalan membangun swap baru
+adalah konfirmasi EXPIRED atau FAILED (atau penolakan kirim `safe_to_rebuild`). Selama ada swap
+yang belum pasti, `place` untuk order lain ditolak dengan `VenueBackoffError`, sehingga exit
+guardian/panic pun tidak pernah menggandakan swap.
+
+Swap live mati kecuali `signer.allow_swap` DAN `venues.<v>.live_swaps_acknowledged` (B45: swap
+mainnet di luar cakupan F7). Selama mati, setiap order ditolak tanpa jaringan dan posisi DEX
+harus ditutup manual.
+
+Fee: fee jaringan + sewa akun token yang dibiayai wallet, dalam SOL (`fee_asset` = simbol token
+SOL di registry). Batas yang diketahui: fee transaksi FAILED tidak dibukukan sebagai fill
+(selisih kecil SOL terlihat sebagai dust di rekonsiliasi); saldo wSOL di ATA tidak dihitung
+sebagai SOL (swap memakai wrap/unwrap sementara).
+"""
+
+import logging
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from decimal import ROUND_FLOOR, Decimal
+from typing import Protocol
+
+from taos.domain.onchain import NATIVE_SOL_MINT, Token, from_units
+from taos.domain.types import (
+    Balance,
+    Fill,
+    MarketRules,
+    OrderStatus,
+    PriceQuote,
+    VenueAck,
+    VenueOrder,
+)
+from taos.marketdata.jupiter import LiveSwapQuote
+from taos.marketdata.source import MarketDataError
+from taos.signer.client import SignerRejectedError, SignerUnavailableError
+from taos.signer.protocol import SignContext
+from taos.venues.base import OrderRequest, VenueBackoffError, VenueCapabilities, VenueError
+from taos.venues.solana_codec import (
+    SOL_DECIMALS,
+    SendRejectedError,
+    SendUncertainError,
+    TokenAccount,
+    blockhash_of,
+    signature_of,
+)
+from taos.venues.solana_confirm import (
+    Confirmation,
+    ConfirmationKind,
+    ConfirmationRpc,
+    ExpiryPolicy,
+    await_confirmation,
+)
+from taos.venues.solana_fills import fills_from_transaction
+from taos.venues.solana_jupiter import PINNED_DEXES, BuiltSwap
+from taos.venues.solana_swaps import SwapFill, SwapOrder, SwapRow, SwapStore
+
+_log = logging.getLogger("taos.venues.solana")
+_ZERO = Decimal(0)
+_HUNDRED = Decimal(100)
+PRICE_STEP = Decimal("1e-12")
+DISABLED_REASON = (
+    "live swaps are disabled (B45: needs signer.allow_swap and venues.{venue}"
+    ".live_swaps_acknowledged); DEX positions must be closed manually"
+)
+
+
+class LiveQuoteSource(Protocol):
+    """Yang dibutuhkan venue live dari `JupiterQuoteSource`."""
+
+    @property
+    def tokens(self) -> Mapping[str, Token]: ...
+
+    def pair(self, symbol: str) -> tuple[Token, Token]: ...
+
+    def market_rules(self, symbol: str) -> MarketRules: ...
+
+    def cached_quote(self, symbol: str) -> PriceQuote | None: ...
+
+    def live_swap_quote(
+        self, input_symbol: str, output_symbol: str, amount: Decimal, *, dexes: str
+    ) -> LiveSwapQuote: ...
+
+
+class SwapBuilder(Protocol):
+    def build(self, raw_quote: str, user_public_key: str) -> BuiltSwap: ...
+
+
+class TxSigner(Protocol):
+    """`taos.signer.client.SignerClient`; venue tidak pernah melihat kunci."""
+
+    def pubkey(self) -> str: ...
+
+    def sign(self, unsigned_tx_b64: str, context: SignContext) -> str: ...
+
+
+class DexRpc(ConfirmationRpc, Protocol):
+    def send_transaction(self, signed_tx_b64: str) -> str: ...
+
+    def balance(self, pubkey: str) -> int: ...
+
+    def token_balances(self, owner: str, mint: str) -> tuple[TokenAccount, ...]: ...
+
+
+@dataclass(frozen=True)
+class LiveDexSettings:
+    swaps_enabled: bool
+    slippage_bps: int
+    emergency_slippage_pct: Decimal
+    confirm_timeout: timedelta = timedelta(seconds=45)
+    poll_interval: timedelta = timedelta(seconds=2)
+    expiry: ExpiryPolicy = field(default_factory=ExpiryPolicy)
+
+
+@dataclass(frozen=True)
+class _Plan:
+    order: SwapOrder
+    quote: LiveSwapQuote
+
+
+class _RejectedError(Exception):
+    """Order ditolak sebelum transaksi dikirim (dicatat, dijawab sebagai ack ditolak)."""
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+class SolanaDexVenue:
+    def __init__(  # noqa: PLR0913 - keyword-only, injeksi bagian-bagian venue
+        self,
+        name: str,
+        *,
+        source: LiveQuoteSource,
+        builder: SwapBuilder,
+        signer: TxSigner,
+        rpc: DexRpc,
+        store: SwapStore,
+        settings: LiveDexSettings,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self.name = name
+        self._source = source
+        self._builder = builder
+        self._signer = signer
+        self._rpc = rpc
+        self._store = store
+        self._settings = settings
+        self._clock = clock
+        self._wallet: str | None = None
+
+    # --- Venue: informasi ------------------------------------------------------------------
+
+    def capabilities(self) -> VenueCapabilities:
+        return VenueCapabilities(native_stop=False)  # DEX tanpa stop native: stop guardian
+
+    def market_rules(self, symbol: str) -> MarketRules:
+        return self._source.market_rules(symbol)
+
+    def is_tradable(self, symbol: str) -> bool:
+        try:
+            return self._source.cached_quote(symbol) is not None
+        except Exception:
+            return False
+
+    @property
+    def wallet(self) -> str:
+        if self._wallet is None:
+            try:
+                self._wallet = self._signer.pubkey()
+            except SignerUnavailableError as exc:
+                # Tanpa pubkey tidak ada yang bisa dibangun: pasti tidak terkirim.
+                raise VenueBackoffError(f"signer unavailable: {exc}") from None
+        return self._wallet
+
+    def balances(self) -> Mapping[str, Balance]:
+        """Saldo wallet untuk mint terdaftar: SOL native (lamport) + akun token SPL."""
+        wallet = self.wallet
+        result: dict[str, Balance] = {}
+        for symbol, token in self._source.tokens.items():
+            if token.mint == NATIVE_SOL_MINT:
+                amount = from_units(self._rpc.balance(wallet), SOL_DECIMALS)
+            else:
+                amount = _token_total(self._rpc.token_balances(wallet, token.mint), token)
+            result[symbol] = Balance(symbol, amount)
+        return result
+
+    def open_orders(self) -> tuple[VenueOrder, ...]:
+        return tuple(_venue_order(r) for r in self._store.with_status("pending"))
+
+    def get_order(self, client_order_id: str) -> VenueOrder | None:
+        row = self._store.get(client_order_id)
+        return None if row is None else _venue_order(self._settle_quick(row))
+
+    def fetch_fills(self, since: datetime) -> tuple[Fill, ...]:
+        for row in self._store.with_status("pending"):
+            self._settle_quick(row)
+        return tuple(self._fill(row) for row in self._store.confirmed_since(since))
+
+    def cancel(self, client_order_id: str) -> VenueAck:
+        row = self._store.get(client_order_id)
+        status: OrderStatus = "EXPIRED" if row is None else _status(row)
+        return VenueAck(client_order_id, False, status, None if row is None else row.signature,
+                        "a submitted swap cannot be cancelled")  # fmt: skip
+
+    # --- Venue: penempatan -----------------------------------------------------------------
+
+    def place(self, order: OrderRequest) -> VenueAck:
+        existing = self._store.get(order.client_order_id)
+        if existing is not None:  # idempoten (FR-OMS-02): tidak pernah swap kedua
+            return _ack(self._settle_quick(existing))
+        try:
+            self._precheck(order)
+            self._block_while_pending()
+            plan = self._plan(order)
+            built, signed = self._signed(plan)
+        except _RejectedError as exc:
+            return _ack(self._store.insert_rejected(_unplanned(order), str(exc)))
+        row = self._store.insert_pending(
+            plan.order, signature=signature_of(signed), blockhash=blockhash_of(signed),
+            last_valid_block_height=built.last_valid_block_height,
+        )  # fmt: skip
+        return _ack(self._send_and_confirm(row, signed))
+
+    def _precheck(self, order: OrderRequest) -> None:
+        if not self._settings.swaps_enabled:
+            raise _RejectedError(DISABLED_REASON.format(venue=self.name))
+        if order.type != "market":
+            raise _RejectedError("DEX venue accepts market (swap) orders only; stops are guarded")
+        try:
+            self._source.pair(order.symbol)
+        except LookupError:
+            raise _RejectedError(f"unknown symbol {order.symbol}") from None
+
+    def _block_while_pending(self) -> None:
+        for row in self._store.with_status("pending"):
+            if self._settle_quick(row).status == "pending":
+                raise VenueBackoffError(
+                    f"swap {row.signature} ({row.client_order_id}) is still unconfirmed; no new"
+                    " swap until it confirms, fails, or its blockhash expires"
+                )
+
+    # --- rencana: quote dan batas ----------------------------------------------------------
+
+    def _plan(self, order: OrderRequest) -> _Plan:
+        base, quote_token = self._source.pair(order.symbol)
+        cached = self._source.cached_quote(order.symbol)
+        if cached is None:
+            raise VenueBackoffError(f"no fresh Jupiter quote for {order.symbol}; feed lagging")
+        if order.side == "buy":
+            source, target = quote_token, base
+            amount = (order.qty * cached.ask).quantize(quote_token.step, rounding=ROUND_FLOOR)
+        else:
+            source, target, amount = base, quote_token, order.qty
+            self._check_holdings(base, order.qty)
+        live = self._quote(source, target, amount)
+        self._check_impact(order, live, cached)
+        swap = SwapOrder(order.client_order_id, order.symbol, order.side, order.qty,
+                         source.mint, target.mint, live.in_units,
+                         live.min_out_units)  # fmt: skip
+        return _Plan(swap, live)
+
+    def _check_holdings(self, base: Token, qty: Decimal) -> None:
+        held = self.balances().get(base.symbol)
+        if held is None or held.free < qty:
+            raise _RejectedError(
+                f"cannot sell more {base.symbol} than the wallet holds (no shorts)"
+            )
+
+    def _quote(self, source: Token, target: Token, amount: Decimal) -> LiveSwapQuote:
+        try:
+            return self._source.live_swap_quote(source.symbol, target.symbol, amount,
+                                                dexes=PINNED_DEXES)  # fmt: skip
+        except MarketDataError as exc:
+            if exc.transient:  # tidak ada quote = tidak ada swap: pasti tidak terkirim
+                raise VenueBackoffError(f"Jupiter quote unavailable: {exc}") from None
+            raise _RejectedError(f"Jupiter quote failed: {exc}") from None
+
+    def _check_impact(self, order: OrderRequest, live: LiveSwapQuote, cached: PriceQuote) -> None:
+        quote = live.quote
+        if order.reduce_only:
+            adverse, limit = quote.price_impact_pct, self._settings.emergency_slippage_pct
+        else:
+            buy = order.side == "buy"
+            price = (
+                quote.in_amount / quote.out_amount if buy else quote.out_amount / quote.in_amount
+            )
+            sign = 1 if buy else -1
+            deviation = max(_ZERO, (price - cached.mid) * sign / cached.mid * _HUNDRED)
+            adverse = max(quote.price_impact_pct, deviation)
+            limit = Decimal(self._settings.slippage_bps) / _HUNDRED
+        if adverse > limit:
+            raise _RejectedError(f"price impact {adverse:.4f}% exceeds the {limit}% limit")
+
+    # --- tanda tangan, kirim, konfirmasi ---------------------------------------------------
+
+    def _signed(self, plan: _Plan) -> tuple[BuiltSwap, str]:
+        try:
+            built = self._builder.build(plan.quote.raw, self.wallet)
+        except MarketDataError as exc:  # slot jalur order habis: tidak ada swap
+            raise VenueBackoffError(f"Jupiter swap not built: {exc}") from None
+        except VenueBackoffError:
+            raise
+        except VenueError as exc:
+            raise _RejectedError(f"Jupiter swap not built: {exc}") from None
+        order = plan.order
+        context = SignContext("swap", order.input_mint, order.output_mint, order.in_units,
+                              order.min_out_units)  # fmt: skip
+        try:
+            signed = self._signer.sign(built.transaction, context)
+        except SignerRejectedError as exc:
+            raise _RejectedError(f"signer rejected the swap: {exc.reason}") from None
+        except SignerUnavailableError as exc:
+            raise VenueBackoffError(f"signer unavailable; nothing was sent: {exc}") from None
+        try:
+            signature_of(signed)
+            blockhash_of(signed)
+        except ValueError as exc:
+            raise _RejectedError(f"signer returned an unusable transaction: {exc}") from None
+        return built, signed
+
+    def _send_and_confirm(self, row: SwapRow, signed: str) -> SwapRow:
+        try:
+            self._rpc.send_transaction(signed)
+        except SendRejectedError as exc:
+            if exc.safe_to_rebuild:
+                return self._store.finish(row, "rejected", reason=str(exc))
+            _log.warning("send of %s rejected without proof it never lands: %s", row.signature,
+                         exc.reason)  # fmt: skip
+        except SendUncertainError as exc:
+            _log.warning("send of %s uncertain: %s", row.signature, exc)
+        return self._confirm(row, self._settings.confirm_timeout)
+
+    def _confirm(self, row: SwapRow, timeout: timedelta) -> SwapRow:
+        signature, blockhash, last_valid = _identity(row)
+        outcome = await_confirmation(
+            self._rpc, signature, last_valid, timeout=timeout,
+            poll_interval=self._settings.poll_interval, blockhash=blockhash,
+            expiry=self._settings.expiry,
+        )  # fmt: skip
+        return self._apply(row, outcome)
+
+    def _apply(self, row: SwapRow, outcome: Confirmation) -> SwapRow:
+        if outcome.kind is ConfirmationKind.EXPIRED:
+            return self._store.finish(row, "expired", reason="blockhash expired; never landed")
+        if outcome.kind is ConfirmationKind.FAILED:
+            return self._store.finish(row, "failed", reason=f"failed on-chain: {outcome.reason}")
+        if outcome.kind is ConfirmationKind.CONFIRMED:
+            return self._record_fill(row)
+        return row  # UNKNOWN: tetap pending, ditanyakan lagi lewat get_order
+
+    def _settle_quick(self, row: SwapRow) -> SwapRow:
+        """Satu pengamatan tanpa menunggu; tunggu singkat hanya bila sudah lewat batas expiry."""
+        if row.status != "pending":
+            return row
+        try:
+            settled = self._confirm(row, timedelta(0))
+            if settled.status == "pending" and self._past_expiry(row):
+                polls = self._settings.expiry.polls
+                settled = self._confirm(row, self._settings.poll_interval * polls)
+        except VenueError as exc:
+            _log.warning("status of swap %s unavailable: %s", row.signature, exc)
+            return row
+        return settled
+
+    def _past_expiry(self, row: SwapRow) -> bool:
+        _signature, _blockhash, last_valid = _identity(row)
+        height = self._rpc.block_height("finalized")
+        return height - last_valid >= self._settings.expiry.margin_blocks
+
+    # --- fill dari saldo transaksi ---------------------------------------------------------
+
+    def _record_fill(self, row: SwapRow) -> SwapRow:
+        signature, _blockhash, _last_valid = _identity(row)
+        tx = self._rpc.get_transaction(signature)
+        if tx is None:
+            return row  # status sudah ada, transaksi belum terbaca: coba lagi nanti
+        order = row.order
+        try:
+            mints = (order.input_mint, order.output_mint)
+            changes = fills_from_transaction(tx, self.wallet, mints, signature=signature)
+            if changes.failed:
+                return self._store.finish(row, "failed", reason=f"failed on-chain: {changes.err}")
+            amounts = changes.swap(order.input_mint, order.output_mint)
+        except (VenueError, ValueError) as exc:
+            # Transaksi sudah mendarat tetapi saldonya tidak terbaca sebagai swap: jangan pernah
+            # menebak dari quote. Tetap pending (memblokir swap baru) sampai operator memeriksa.
+            _log.error("swap %s landed but its fill is unreadable: %s", row.signature, exc)
+            return row
+        if order.side == "buy":
+            qty, value = amounts.output_received, amounts.input_spent
+        else:
+            qty, value = amounts.input_spent, amounts.output_received
+        lamports = changes.fee_lamports if changes.fee_payer_is_owner else 0
+        lamports = max(lamports + changes.rent_lamports, 0)
+        fill = SwapFill(qty, (value / qty).quantize(PRICE_STEP), from_units(lamports, SOL_DECIMALS),
+                        self._sol_symbol(), changes.slot)  # fmt: skip
+        return self._store.finish(row, "confirmed", fill=fill)
+
+    def _sol_symbol(self) -> str:
+        for symbol, token in self._source.tokens.items():
+            if token.mint == NATIVE_SOL_MINT:
+                return symbol
+        raise VenueError("native SOL is not registered on this venue", transient=False)
+
+    def _fill(self, row: SwapRow) -> Fill:
+        signature, _blockhash, _last_valid = _identity(row)
+        fill, at = row.fill, row.settled_at
+        if fill is None or at is None:
+            raise VenueError(f"swap {signature} has no recorded fill", transient=False)
+        return Fill(self.name, signature, row.client_order_id, row.order.symbol,
+                    row.order.side, fill.qty, fill.price, fill.fee, fill.fee_asset,
+                    at)  # fmt: skip
+
+
+# --- fungsi bantu --------------------------------------------------------------------------
+
+
+def _token_total(accounts: tuple[TokenAccount, ...], token: Token) -> Decimal:
+    total = _ZERO
+    for account in accounts:
+        if account.mint != token.mint or account.decimals != token.decimals:
+            raise VenueError(f"token account for {token.symbol} does not match the registry",
+                             transient=False)  # fmt: skip
+        total += account.value
+    return total
+
+
+def _identity(row: SwapRow) -> tuple[str, str, int]:
+    """Signature, blockhash, lastValidBlockHeight baris yang sudah dikirim (bukan penolakan)."""
+    if row.signature is None or row.blockhash is None or row.last_valid_block_height is None:
+        raise VenueError(f"swap {row.client_order_id} was never sent", transient=False)
+    return row.signature, row.blockhash, row.last_valid_block_height
+
+
+def _unplanned(order: OrderRequest) -> SwapOrder:
+    return SwapOrder(order.client_order_id, order.symbol, order.side, order.qty, "", "", 0, 0)
+
+
+_STATUS: dict[str, OrderStatus] = {
+    "pending": "SUBMITTED",
+    "confirmed": "FILLED",
+    "failed": "EXPIRED",
+    "expired": "EXPIRED",
+    "rejected": "VENUE_REJECTED",
+}
+
+
+def _status(row: SwapRow) -> OrderStatus:
+    return _STATUS[row.status]
+
+
+def _venue_order(row: SwapRow) -> VenueOrder:
+    filled = row.fill.qty if row.fill is not None else _ZERO
+    return VenueOrder(row.client_order_id, row.signature or "", row.order.symbol, row.order.side,
+                      "market", row.order.qty, filled, _status(row))  # fmt: skip
+
+
+def _ack(row: SwapRow) -> VenueAck:
+    accepted = row.status in {"pending", "confirmed"}
+    return VenueAck(row.client_order_id, accepted, _status(row), row.signature, row.reason)

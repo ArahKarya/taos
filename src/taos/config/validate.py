@@ -171,6 +171,7 @@ def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
     """F7-1 (B41-B44): venue DEX = spot bagi Risk Engine, paper saja sampai F7-3."""
     issues: list[ConfigIssue] = []
     for name, venue in config.venues.items():
+        issues.extend(_solana_live(config, name, venue))
         if venue.chain is None:
             if venue.tokens:
                 issues.append(
@@ -187,13 +188,30 @@ def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
     return issues
 
 
+def _solana_live(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    """F7-3: venue Solana live hanya di live_micro dan hanya dengan registry DEX (chain)."""
+    issues: list[ConfigIssue] = []
+    if venue.type != "solana":
+        if venue.live_swaps_acknowledged:
+            field = f"venues.{name}.live_swaps_acknowledged"
+            issues.append(ConfigIssue(field, "only for the live Solana venue (type: solana)"))
+        return issues
+    if config.mode != "live_micro":
+        issues.append(ConfigIssue(f"venues.{name}.type", "the live Solana venue runs only in"
+                                  f" mode live_micro (got {config.mode})"))  # fmt: skip
+    if venue.chain != "solana":
+        issues.append(ConfigIssue(f"venues.{name}.chain", "type: solana needs chain: solana"
+                                  " and a token registry"))  # fmt: skip
+    return issues
+
+
 def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
     issues: list[ConfigIssue] = []
-    if venue.type != "paper":
+    if venue.type not in {"paper", "solana"}:
         issues.append(
             ConfigIssue(
                 f"venues.{name}.type",
-                "DEX venues are paper-only until the Solana live venue (F7-3)",
+                "a DEX venue is either paper or the Solana live venue (type: solana)",
             )
         )
     if venue.market != "spot":

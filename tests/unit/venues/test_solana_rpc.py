@@ -91,6 +91,13 @@ def test_block_height_with_commitment() -> None:
     assert seen[0]["params"] == [{"commitment": "finalized"}]
 
 
+def test_genesis_hash_identifies_the_cluster() -> None:
+    rpc, seen = _rpc(_const(rpc_ok("EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG")))
+
+    assert rpc.genesis_hash() == "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG"
+    assert seen[0]["method"] == "getGenesisHash"
+
+
 def test_balance_is_integer_lamports() -> None:
     rpc, seen = _rpc(_const(rpc_ok(ctx(1510287951430))))
 

@@ -112,6 +112,10 @@ class SolanaRpc:
                                                "lastValidBlockHeight"),
         )  # fmt: skip
 
+    def genesis_hash(self) -> str:
+        """Identitas cluster (devnet/mainnet): dicek saat start agar URL tidak salah cluster."""
+        return _str(self._call("getGenesisHash", []), "genesis hash")
+
     def block_height(self, commitment: Commitment | None = None) -> int:
         result = self._call("getBlockHeight", [{"commitment": commitment or self._commitment}])
         return strict_int(result, "block height")

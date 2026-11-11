@@ -121,6 +121,19 @@ class SwapQuote:
 
 
 @dataclass(frozen=True)
+class LiveSwapQuote:
+    """Quote ExactIn untuk swap live (F7-3): body mentah diteruskan apa adanya ke `/swap`.
+
+    `raw` adalah teks JSON respons, bukan dict: angka seperti `timeTaken` tidak boleh melewati
+    float atau berubah bentuk saat diserialisasi ulang (aturan #3)."""
+
+    quote: SwapQuote
+    raw: str
+    in_units: int
+    min_out_units: int  # `otherAmountThreshold`: batas yang dipakai route dan konteks signer
+
+
+@dataclass(frozen=True)
 class _Leg:
     """Satu level ladder: beli `cost` QUOTE -> `qty` BASE, jual `qty` BASE -> `proceeds`."""
 
@@ -227,6 +240,51 @@ class JupiterQuoteSource:
         """Quote segar untuk satu swap lewat jalur order: tidak menunggu, tidak di-retry."""
         return self._swap_quote(input_symbol, output_symbol, amount, exact_out=exact_out,
                                 lane=self._order_lane, blocking=False)  # fmt: skip
+
+    def live_swap_quote(
+        self, input_symbol: str, output_symbol: str, amount: Decimal, *, dexes: str
+    ) -> LiveSwapQuote:
+        """Quote ExactIn untuk swap live lewat jalur order (tidak menunggu), AMM dipin `dexes`.
+
+        Tanpa platform fee: signer menolak route dengan fee platform (docs/signer-solana.md)."""
+        source, target = self.tokens[input_symbol], self.tokens[output_symbol]
+        units = source.to_units(amount)
+        if units <= 0:
+            raise MarketDataError("swap amount is below one on-chain unit", transient=False)
+        params = {"inputMint": source.mint, "outputMint": target.mint, "amount": str(units),
+                  "swapMode": "ExactIn", "slippageBps": str(self.settings.slippage_bps),
+                  "dexes": dexes}  # fmt: skip
+        self._acquire_order_slot()
+        body, received, raw = self._get_raw(params)
+        return self._parse(lambda: _live(source, target, body, received, raw, units=units))
+
+    def order_slot(self) -> None:
+        """Satu slot jalur order untuk permintaan Jupiter lain (POST `/swap`); gagal cepat."""
+        self._acquire_order_slot()
+
+    def _acquire_order_slot(self) -> None:
+        try:
+            self._order_lane.acquire(blocking=False)
+        except LaneExhaustedError as exc:
+            raise RateBudgetError(str(exc)) from None
+
+    def _get_raw(self, params: dict[str, str]) -> tuple[Json, datetime, str]:
+        try:
+            response = self._client.get(f"{self._base_url}{QUOTE_PATH}", params=params)
+        except httpx.TransportError as exc:
+            raise MarketDataError(f"network error: {type(exc).__name__}", transient=True) from None
+        status = response.status_code
+        if status == HTTPStatus.TOO_MANY_REQUESTS:
+            raise RateBudgetError("Jupiter returned 429 (rate limited)")
+        if status != HTTPStatus.OK:
+            raise MarketDataError(f"Jupiter returned {status}: {_detail(response)}"[:300],
+                                  transient=status >= 500)  # fmt: skip
+        try:
+            body = json.loads(response.content, parse_float=Decimal)
+        except ValueError:
+            raise MarketDataError("malformed response from Jupiter: not JSON",
+                                  transient=False) from None  # fmt: skip
+        return cast("Json", body), self._clock(), response.text
 
     def sol_price(self) -> Decimal:
         """Harga SOL dalam dolar dari pasar acuan (bid), untuk menilai fee jaringan."""
@@ -373,6 +431,18 @@ def _swap(source: Token, target: Token, body: Json, received: datetime) -> SwapQ
     return SwapQuote(source, target, source.from_units(_units(body["inAmount"], "inAmount")),
                      target.from_units(_units(body["outAmount"], "outAmount")),
                      abs(impact) * _HUNDRED, received)  # fmt: skip
+
+
+def _live(  # noqa: PLR0913 - satu respons quote dan permintaannya
+    source: Token, target: Token, body: Json, received: datetime, raw: str, *, units: int
+) -> LiveSwapQuote:
+    quote = _swap(source, target, body, received)
+    if body.get("swapMode") != "ExactIn" or _units(body["inAmount"], "inAmount") != units:
+        raise ValueError("live quote is not ExactIn for the requested amount")
+    if body.get("platformFee") is not None:
+        raise ValueError("live quote carries a platform fee")
+    return LiveSwapQuote(quote, raw, units, _units(body["otherAmountThreshold"],
+                                                   "otherAmountThreshold"))  # fmt: skip
 
 
 def _levels(legs: list[_Leg]) -> tuple[tuple[Level, ...], tuple[Level, ...]]:

@@ -124,6 +124,9 @@ Klien: `taos.signer.client.SignerClient` (`for_profile(paths)` untuk mode user y
 `SignerClient(path)` untuk mode user khusus; `pubkey()`, `sign(tx_b64, SignContext) -> str`;
 melempar `SignerRejectedError` / `SignerUnavailableError`).
 
+Pemakai: venue Solana live (`venues/solana_dex.py`) dan `taos signer-selftest --profile <p>`
+(transfer_self devnet, B45). Langkah operator: `docs/runbook-solana-live.md`.
+
 ## Kebijakan
 
 Semua dicek pada instruksi tingkat atas; yang tidak dikenali ditolak.
