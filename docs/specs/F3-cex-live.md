@@ -80,6 +80,12 @@ docs/runbook-pi.md              # pasang di Pi, kunci API, jaringan, upgrade, pe
 - `taos run` menerima `shadow` dan `live_micro`; `live` tetap ditolak sampai T3 diputuskan.
 - `taos profile promote <profil>` (PRD 9): menampilkan metrik syarat naik mode dan meminta
   konfirmasi; tidak pernah otomatis naik.
+- FR-EVAL-04 (`src/taos/promote_eval.py`): promote juga menampilkan metrik FR-EVAL-02 per strategi
+  (dihitung `taos report`), buy & hold, dan versi `script` berdampingan dari `--script-profile`
+  bila tercatat; strategi `llm_filter`/`llm_full` yang tidak mengalahkannya setelah biaya (atau
+  tanpa baseline tercatat) diberi `WARNING`. Peringatan tidak mengubah syarat di atas.
+- FR-JRN-04 (`src/taos/browse/`): `taos journal search|export` hanya baca (`mode=ro`), CSV/Parquet,
+  Decimal sebagai teks, waktu ISO UTC, kolom stabil, rahasia disensor. Lihat `docs/runbook-pi.md`.
 - **Saldo operator (B22) dan ekuitas (B23):** saldo akun sebelum TAOS dicatat sebagai baseline
   milik operator (modal `equity_allocation` dikecualikan); penutupan dan stop hanya memakai koin
   milik TAOS; ekuitas = alokasi + PnL TAOS, dibatasi nilai koin milik TAOS. Setelah deposit atau

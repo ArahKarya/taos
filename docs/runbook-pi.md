@@ -770,6 +770,47 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
 - Putaran pekerja tanpa pekerjaan hanya membaca `state.db` (tidak mengambil kunci tulis); `/board`
   membuka DB hanya-baca tanpa migrasi.
 
+### Journal: cari dan ekspor (FR-JRN-04)
+
+`taos journal` hanya membaca (`mode=ro` + `query_only`, busy timeout 5 detik), jadi aman
+dijalankan saat layanan `taos run` hidup; tidak ada migrasi dan berkas DB tidak berubah.
+
+```bash
+# jenis: orders | fills | signals | decisions | trades | kill | notes
+taos journal search -p binance-live --kind signals --symbol BTC/USDT --from 2026-11-01 --text breakout
+taos journal search -p binance-live --kind trades --strategy ema-trend-4h --limit 20 --json
+taos journal export -p binance-live --kind fills --from 2026-01-01 --to 2026-12-31 --out fills-2026.csv
+taos journal export -p binance-live --kind fills --from 2026-01-01 --out fills.parquet   # Parquet (DuckDB)
+```
+
+- `--to` berupa tanggal ikut menyertakan hari itu; waktu ISO lengkap bersifat eksklusif. Semua
+  waktu keluaran ISO-8601 UTC; harga/qty/fee teks desimal apa adanya (tanpa float/eksponen), juga
+  di Parquet (semua kolom VARCHAR). Urutan kolom tetap per jenis (kontrak untuk spreadsheet/pajak).
+- Teks lewat redaksi log: nilai di `.env` profil dan pola token tidak pernah keluar. `.env` dengan
+  izin selain 600 membuat perintah menolak jalan (`chmod 600`). Id uuid tampil bertanda hubung.
+- Berkas ekspor ditulis atomik dengan izin 600; berkas yang sudah ada tidak ditimpa tanpa `--force`.
+- `--symbol`/`--strategy` ditolak untuk jenis yang tidak memilikinya (`kill`, `notes`).
+
+### Evaluasi saat promosi (FR-EVAL-04)
+
+`taos profile promote` kini juga mencetak tabel FR-EVAL-02 per strategi yang aktif di periode
+evaluasi (paper: sejak aktivitas pertama; shadow: 7 hari terakhir), angka dari `taos report`:
+return bersih setelah fee dan biaya LLM, max drawdown, Sharpe, expectancy, win rate, jumlah trade,
+biaya LLM total dan per trade, plus buy & hold simbol dan periode yang sama (butuh data pasar;
+`--no-baselines` untuk melewatinya).
+
+```bash
+taos profile promote -p binance-llm --script-profile binance-script
+```
+
+- Journal tidak mencatat `decision_mode`, jadi versi `script` "berdampingan" hanya dikenali dari
+  profil lain (`--script-profile`) yang menjalankan strategi bernama sama dengan
+  `decision_mode: script` dan punya jejaknya di journal periode itu. Tanpa itu tertulis
+  **no script baseline recorded**; backtest versi script tampil sebagai perkiraan saja.
+- `WARNING:` muncul bila strategi `llm_filter`/`llm_full` tidak mengalahkan versi script-nya
+  setelah biaya, atau bila tidak ada baseline script tercatat. Peringatan tidak mengubah syarat
+  naik mode (tidak memblokir, tidak meloloskan).
+
 ## 7. Upgrade
 
 ```bash

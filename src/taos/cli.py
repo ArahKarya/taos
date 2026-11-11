@@ -15,6 +15,7 @@ import taos
 from taos import operator
 from taos.backtest.cli import backtest_app
 from taos.backtest.command import parse_day
+from taos.browse.command import journal_app
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
@@ -28,7 +29,8 @@ from taos.eval.compare import (
     signal_decisions,
 )
 from taos.pipeline import command as pipeline_command
-from taos.promote import promote
+from taos.promote import EvalOptions, promote
+from taos.promote_eval import render_evaluation
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
@@ -115,6 +117,7 @@ def run_command(
 
 
 app.add_typer(backtest_app, name="backtest")
+app.add_typer(journal_app, name="journal")
 
 
 @app.command("report")
@@ -617,10 +620,19 @@ def promote_command(
         str | None, typer.Option("--paper", help="Profil paper pembanding (untuk shadow).")
     ] = None,
     yes: YesOption = False,
+    script_profile: Annotated[
+        str | None,
+        typer.Option("--script-profile", help="Profil yang menjalankan versi script berdampingan."),
+    ] = None,
+    baselines: Annotated[
+        bool,
+        typer.Option("--baselines/--no-baselines", help="Baseline buy & hold dan backtest."),
+    ] = True,
 ) -> None:
-    """Tampilkan syarat naik mode (PRD 9); dengan --yes terapkan bila semua terpenuhi."""
+    """Syarat naik mode (PRD 9) dan evaluasi per strategi (FR-EVAL-04); --yes menerapkan."""
+    options = EvalOptions(script_profile=script_profile, baselines=baselines)
     try:
-        result = promote(profile, paper_profile=paper, yes=yes)
+        result = promote(profile, paper_profile=paper, yes=yes, options=options)
     except (ProfileError, ConfigError, sqlite3.Error, ValueError) as exc:
         typer.echo(f"Error: {exc}")
         raise typer.Exit(1) from None
@@ -629,6 +641,9 @@ def promote_command(
         typer.echo(f"  {'✓' if criterion.ok else '✗'} {criterion.name}: {criterion.detail}")
     if result.comparison is not None:
         for line in render_comparison(result.comparison, profile, paper or "paper")[2:]:
+            typer.echo(line)
+    if result.evaluation is not None:
+        for line in render_evaluation(result.evaluation):
             typer.echo(line)
     typer.echo(result.guidance)
     if result.applied:

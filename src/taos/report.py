@@ -266,21 +266,22 @@ def render_report(report: Report) -> list[str]:
     scope = f"strategy {report.strategy}" if report.strategy else "all trading"
     lines = [
         f"Report {report.profile} · {scope} · {_when(report.since)} → {_when(report.until)}",
-        f"Return {_pct(m.net_return_pct)} after fees and LLM cost · "
-        f"max drawdown {_pct(m.max_drawdown_pct)} · Sharpe {_num(m.sharpe)}",
-        f"Baselines: buy & hold {_pct(report.buy_and_hold_pct)} · "
-        f"script version {_pct(report.script_return_pct)}",
-        f"Trades: {m.trades} closed, {report.open_trades} open · win rate {_pct(m.win_rate_pct)}"
-        f" · expectancy {_num(m.expectancy)}",
-        f"Fees {_num(m.fees)} · LLM cost {_num(m.llm_cost)} USD"
-        f" ({_num(m.llm_cost_per_trade)} per trade)",
+        f"Return {fmt_pct(m.net_return_pct)} after fees and LLM cost · "
+        f"max drawdown {fmt_pct(m.max_drawdown_pct)} · Sharpe {fmt_num(m.sharpe)}",
+        f"Baselines: buy & hold {fmt_pct(report.buy_and_hold_pct)} · "
+        f"script version {fmt_pct(report.script_return_pct)}",
+        f"Trades: {m.trades} closed, {report.open_trades} open · win rate {fmt_pct(m.win_rate_pct)}"
+        f" · expectancy {fmt_num(m.expectancy)}",
+        f"Fees {fmt_num(m.fees)} · LLM cost {fmt_num(m.llm_cost)} USD"
+        f" ({fmt_num(m.llm_cost_per_trade)} per trade)",
     ]
     if report.unpriced_llm_calls:
         lines.append(f"LLM calls without pricing: {report.unpriced_llm_calls} (not in the total)")
     for line in report.by_strategy:
         label = line.strategy or "(no strategy: chat/operator)"
         lines.append(
-            f"  {label}: {line.trades} trades · pnl {_num(line.pnl)} · LLM {_num(line.llm_cost)}"
+            f"  {label}: {line.trades} trades · pnl {fmt_num(line.pnl)}"
+            f" · LLM {fmt_num(line.llm_cost)}"
         )
     lines.extend(f"Note: {note}" for note in report.notes)
     return lines
@@ -330,11 +331,11 @@ def _when(value: datetime) -> str:
     return value.strftime("%Y-%m-%d %H:%M")
 
 
-def _num(value: Decimal | None) -> str:
+def fmt_num(value: Decimal | None) -> str:
     return "n/a" if value is None else format(value.quantize(Decimal("0.01")), "f")
 
 
-def _pct(value: Decimal | None) -> str:
+def fmt_pct(value: Decimal | None) -> str:
     return "n/a" if value is None else f"{value.quantize(Decimal('0.01'))}%"
 
 

@@ -17,11 +17,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
+from taos.backtest.command import BacktestSource
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.validate import HYPERLIQUID
+from taos.eval import journal as ej
 from taos.eval.compare import Comparison, compare, signal_decisions
+from taos.promote_eval import EvalRequest, Evaluation, empty_evaluation, evaluate
 
 PAPER_DAYS = 14
 PAPER_TRADES = 30
@@ -46,6 +49,8 @@ class Promotion:
     guidance: str
     comparison: Comparison | None = None
     applied: bool = False
+    # FR-EVAL-04: hanya informasi dan peringatan; tidak ikut menentukan `ready`.
+    evaluation: Evaluation | None = None
 
     @property
     def ready(self) -> bool:
@@ -62,13 +67,52 @@ def shadow_required(config: TaosConfig) -> bool:
     return not live or not all(v.exchange == HYPERLIQUID and v.testnet for v in live)
 
 
+@dataclass(frozen=True)
+class EvalOptions:
+    """FR-EVAL-04. Baseline butuh data pasar, jadi mati secara default; CLI menyalakannya."""
+
+    script_profile: str | None = None
+    baselines: bool = False
+    source: BacktestSource | None = None
+
+
 def promote(
     profile: str,
     *,
     paper_profile: str | None = None,
     yes: bool = False,
     now: Callable[[], datetime] = _utcnow,
+    options: EvalOptions | None = None,
 ) -> Promotion:
+    at = now()
+    result = _assess(profile, paper_profile, at)
+    if result.target is not None:
+        result = replace(result, evaluation=_evaluation(result, options or EvalOptions(), at))
+    if yes and result.ready and result.current == "shadow":
+        _rewrite_mode(profile_paths(profile), "live_micro")
+        return replace(result, applied=True)
+    return result
+
+
+def _evaluation(result: Promotion, options: EvalOptions, until: datetime) -> Evaluation:
+    """Periode evaluasi sama dengan syarat modenya: seluruh paper, atau 7 hari terakhir shadow."""
+    if result.current == "shadow":
+        since = until - timedelta(days=SHADOW_DAYS)
+    else:
+        path = profile_paths(result.profile).trades_db
+        conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+        try:
+            first = ej.first_activity(conn)
+        finally:
+            conn.close()
+        if first is None:
+            return empty_evaluation(result.profile, until, "no trading activity recorded yet")
+        since = first
+    request = EvalRequest(result.profile, since, until, options.script_profile, options.baselines)
+    return evaluate(request, source=options.source)
+
+
+def _assess(profile: str, paper_profile: str | None, at: datetime) -> Promotion:
     paths = profile_paths(profile)
     if not paths.config.exists() or not paths.trades_db.exists():
         raise ValueError(f"profile {profile!r} not found or has no trading journal")
@@ -78,10 +122,10 @@ def promote(
     try:
         direct = not shadow_required(config)
         if mode == "paper":
-            return _paper(profile, conn, now(), direct=direct)
-        if mode == "shadow":
+            result = _paper(profile, conn, at, direct=direct)
+        elif mode == "shadow":
             result = (
-                _testnet_direct(profile) if direct else _shadow(profile, conn, now(), paper_profile)
+                _testnet_direct(profile) if direct else _shadow(profile, conn, at, paper_profile)
             )
         else:
             reason = (
@@ -89,12 +133,9 @@ def promote(
                 if mode == "live_micro"
                 else "already at the highest mode"
             )
-            return Promotion(profile, mode, None, (), reason)
+            result = Promotion(profile, mode, None, (), reason)
     finally:
         conn.close()
-    if yes and result.ready:
-        _rewrite_mode(paths, "live_micro")
-        return replace(result, applied=True)
     return result
 
 
