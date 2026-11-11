@@ -171,6 +171,34 @@ def venue_order(row: Json, status: str, client_order_id: str) -> VenueOrder:
     )
 
 
+# --- likuidasi ---------------------------------------------------------------------------
+
+
+def liquidation_runs(rows: list[Json]) -> tuple[list[list[Json]], list[list[Json]]]:
+    """Kelompokkan fill likuidasi satu coin menjadi rangkaian berurutan yang dimulai dari satu
+    posisi. Rangkaian yang membuat posisi = 0 lengkap; sisanya (posisi belum rata, atau rangkaian
+    terputus karena startPosition tidak menyambung) parsial."""
+    ordered = sorted(rows, key=lambda r: (dec(r.get("time")), dec(r.get("tid"))))
+    complete: list[list[Json]] = []
+    partial: list[list[Json]] = []
+    run: list[Json] = []
+    position = _ZERO
+    for row in ordered:
+        start = dec(row.get("startPosition"))
+        if run and start != position:
+            partial.append(run)
+            run = []
+        run.append(row)
+        size = dec(row.get("sz"))
+        position = start + (size if row.get("side") == "B" else -size)
+        if position == 0:
+            complete.append(run)
+            run = []
+    if run:
+        partial.append(run)
+    return complete, partial
+
+
 # --- error -------------------------------------------------------------------------------
 
 

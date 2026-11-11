@@ -15,6 +15,16 @@ Aturan yang ditegakkan (docs/specs/F6L-hyperliquid-live.md):
 - Idempotensi: cloid deterministik dari `client_order_id`; `place` selalu menanyakan
   `orderStatus` cloid itu lebih dulu, jadi retry setelah error tidak pasti tidak pernah mengirim
   dua kali.
+- Kirim order gagal sementara (timeout/jaringan/5xx): action bertanda tangan mungkin masih di
+  perjalanan, jadi `orderStatus` cloid ditanyakan beberapa kali (`LANDING_CHECKS` x
+  `LANDING_DELAY_S`) sebelum error dilempar. Sisa risiko: action yang tiba SETELAH jendela itu
+  menjadi order hidup yang dianggap OMS EXPIRED; rekonsiliasi (open_orders, cid dari cloid) dan
+  scheduleCancel yang menutup jendela tersebut.
+- Parsing apa pun SETELAH venue menerima action = tidak pasti (transient), bukan penolakan.
+- Likuidasi: event `liquidation` hanya bila fill likuidasi meratakan posisi (startPosition +
+  fill bertanda = 0, boleh lintas transaksi). Likuidasi parsial tidak dijurnal (fill tanpa cloid
+  TAOS tidak bisa diterapkan OMS): dicatat ERROR; posisi dan stop journal dibiarkan, rekonsiliasi
+  menandai selisihnya. Fill lain tanpa cloid TAOS (mis. ADL) juga dicatat ERROR.
 - Hanya penolakan pasti (margin kurang, ukuran/harga tidak valid, aset salah) yang final; error
   jaringan/timeout/5xx dan error tak dikenal = tidak pasti (`VenueError(transient=True)`).
 - Pesan error hanya teks Hyperliquid yang sudah disensor; error dibangkitkan di luar blok
@@ -24,6 +34,7 @@ Aturan yang ditegakkan (docs/specs/F6L-hyperliquid-live.md):
 import logging
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -50,6 +61,7 @@ from taos.venues.hyperliquid_codec import (
     is_certain_rejection,
     is_decimal,
     items,
+    liquidation_runs,
     ms_to_dt,
     obj,
     round_price,
@@ -69,6 +81,9 @@ MAX_LOOKBACK = timedelta(days=30)
 FILL_PAGE = 2000  # baris maksimum per respons userFillsByTime
 FUNDING_PAGE = 500  # baris maksimum per respons userFunding
 MAX_PAGES = 100
+LANDING_CHECKS = 3  # lookup cloid setelah kirim order gagal sementara
+LANDING_DELAY_S = 1
+_LOGGED_CAP = 10_000
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 # Penolakan pasti dari pemetaan error CCXT: order tidak pernah masuk buku.
 _REJECTED = (ccxt.InsufficientFunds, ccxt.InvalidOrder, ccxt.BadRequest, ccxt.OperationRejected)
@@ -107,12 +122,23 @@ class _Refused(str):
     __slots__ = ()
 
 
+class UnknownAssetError(VenueError, KeyError):
+    """Aset tidak ada di meta Hyperliquid. Juga `KeyError`: pemanggil yang melewati simbol tanpa
+    aturan pasar (snapshot builder, fail-closed per simbol) tetap bekerja."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=False)
+
+    def __str__(self) -> str:
+        return str(self.args[0]) if self.args else ""
+
+
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
 class HyperliquidVenue:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - semua keyword-only selain identitas dan klien
         self,
         name: str,
         client: HyperliquidClient,
@@ -120,6 +146,7 @@ class HyperliquidVenue:
         account_address: str,
         slippage_pct: Decimal,
         clock: Callable[[], datetime] = _utcnow,
+        sleep: Callable[[int], None] = time.sleep,
     ) -> None:
         if not _ADDRESS.fullmatch(account_address):
             raise ValueError("account_address must be a 0x-prefixed 20-byte hex address")
@@ -130,9 +157,12 @@ class HyperliquidVenue:
         self._account = account_address.lower()
         self._slippage = slippage_pct / _HUNDRED
         self._clock = clock
+        self._sleep = sleep
         self._meta: tuple[datetime, dict[str, _Asset]] | None = None
         self._coins: dict[str, str] = {}  # client_order_id -> coin
-        self._foreign: dict[str, str] = {}  # cloid -> client_order_id yang tak bisa dibalik
+        # cloid -> client_order_id yang tak bisa dibalik; hanya id yang benar-benar dikirim.
+        self._foreign: dict[str, str] = {}
+        self._logged: set[str] = set()  # fill luar/likuidasi parsial yang sudah dilaporkan
         self._lock = threading.Lock()
 
     def __repr__(self) -> str:
@@ -146,7 +176,10 @@ class HyperliquidVenue:
         )
 
     def market_rules(self, symbol: str) -> MarketRules:
-        asset = self._assets()[coin_of(symbol)]
+        coin = coin_of(symbol)
+        asset = self._assets().get(coin)
+        if asset is None:
+            raise UnknownAssetError(f"unknown Hyperliquid asset {coin}")
         try:
             return _rules(symbol, asset.info)
         except (KeyError, TypeError, ValueError) as exc:
@@ -206,25 +239,74 @@ class HyperliquidVenue:
         problem = problem or _static_problem(order, asset)
         if problem is not None or asset is None:
             return _rejected(order, problem or "unknown asset")
-        with self._lock:
-            self._coins[order.client_order_id] = asset.coin
-        existing = self.get_order(order.client_order_id)
+        self._remember(order.client_order_id, asset.coin)
+        existing = self._lookup(order.client_order_id)
         if existing is not None:
             # Sudah pernah dikirim (restart, retry setelah error tidak pasti): jangan kirim lagi.
             _log.warning("order %s already exists at Hyperliquid; not resent",
                          order.client_order_id)  # fmt: skip
-            return VenueAck(order.client_order_id, existing.status != "VENUE_REJECTED",
-                            existing.status, existing.venue_order_id)  # fmt: skip
+            return _existing_ack(existing)
         problem = self._ensure_leverage(order, asset)
         if problem is not None:
             return _rejected(order, problem)
         wire = self._wire(order, asset)
         if isinstance(wire, str):
             return _rejected(order, wire)
-        outcome = self._send({"type": "order", "orders": [wire], "grouping": "na"})
+        return self._submit(order, wire)
+
+    def _submit(self, order: OrderRequest, wire: Json) -> VenueAck:
+        lost: VenueError | None = None
+        outcome: Json | _Refused = {}
+        try:
+            outcome = self._send({"type": "order", "orders": [wire], "grouping": "na"})
+        except VenueError as exc:
+            if not exc.transient:
+                raise
+            lost = exc
+        if lost is not None:
+            landed = self._await_landing(order.client_order_id)
+            if landed is None:
+                raise lost
+            return _existing_ack(landed)
         if isinstance(outcome, _Refused):
             return _rejected(order, outcome)
-        return _order_ack(order, outcome, dec(wire["s"]))
+        try:
+            return _order_ack(order, outcome, dec(wire["s"]))
+        except VenueError as exc:
+            # Venue sudah menerima action: balasan yang tak terbaca = tidak pasti, bukan tolak.
+            unclear = VenueError(f"hyperliquid order reply unclear: {exc}", transient=True)
+        raise unclear
+
+    def _await_landing(self, client_order_id: str) -> VenueOrder | None:
+        """Action yang balasannya hilang mungkin masih di perjalanan: tanyakan cloid-nya lagi."""
+        for _ in range(LANDING_CHECKS):
+            self._sleep(LANDING_DELAY_S)
+            try:
+                found = self.get_order(client_order_id)
+            except VenueError as exc:
+                _log.warning("order %s lookup after send error failed: %s", client_order_id, exc)
+                continue
+            if found is not None:
+                _log.warning("order %s landed after a send error; adopted", client_order_id)
+                return found
+        return None
+
+    def _lookup(self, client_order_id: str) -> VenueOrder | None:
+        """`get_order` untuk order yang mungkin sudah dikirim: error parsing = tidak pasti."""
+        try:
+            return self.get_order(client_order_id)
+        except VenueError as exc:
+            if exc.transient:
+                raise
+            unclear = VenueError(f"hyperliquid order status unclear: {exc}", transient=True)
+        raise unclear
+
+    def _remember(self, client_order_id: str, coin: str) -> None:
+        cloid = cloid_of(client_order_id)
+        with self._lock:
+            self._coins[client_order_id] = coin
+            if client_id_of(cloid) is None:
+                self._foreign[cloid] = client_order_id
 
     def _asset_for(self, symbol: str) -> tuple[_Asset | None, str | None]:
         try:
@@ -310,9 +392,6 @@ class HyperliquidVenue:
 
     def get_order(self, client_order_id: str) -> VenueOrder | None:
         cloid = cloid_of(client_order_id)
-        with self._lock:
-            if client_id_of(cloid) is None:
-                self._foreign[cloid] = client_order_id
         query: Json = {"type": "orderStatus", "user": self._account, "oid": cloid}
         body = obj(self._info(query, missing_ok=True))
         if body.get("status") != "order":
@@ -383,7 +462,12 @@ class HyperliquidVenue:
             return None  # dilaporkan sebagai PerpEvent, bukan fill order TAOS
         cid = self._cid_for(row.get("cloid"))
         if cid is None:
-            return None  # order di luar TAOS: rekonsiliasi yang melaporkannya
+            # Bukan order TAOS (ADL, order manual): OMS tidak bisa menerapkannya; operator harus
+            # melihatnya, rekonsiliasi menandai selisih posisinya.
+            self._report_once(_fill_id(row), "hyperliquid fill without a TAOS order: %s %s %s @ %s",
+                              symbol_of(str(row.get("coin"))), _side(row), row.get("sz"),
+                              row.get("px"))  # fmt: skip
+            return None
         fee = dec(row.get("fee"))
         if fee < 0:
             _log.warning("hyperliquid fill %s has a rebate %s; recorded as 0 fee", row.get("tid"),
@@ -391,19 +475,39 @@ class HyperliquidVenue:
             fee = _ZERO
         return Fill(
             self.name, _fill_id(row), cid, symbol_of(str(row.get("coin"))),
-            "buy" if row.get("side") == "B" else "sell", dec(row.get("sz")), dec(row.get("px")),
+            _side(row), dec(row.get("sz")), dec(row.get("px")),
             fee, str(row.get("feeToken") or QUOTE), ms_to_dt(row.get("time")),
         )  # fmt: skip
 
     def fetch_perp_events(self, since: datetime) -> tuple[PerpEvent, ...]:
         events = [self._funding(r) for r in self._paged("userFunding", since, FUNDING_PAGE)]
-        liquidations: dict[str, list[Json]] = {}
+        by_coin: dict[str, list[Json]] = {}
         for row in self._fill_rows(since):
             if self._own_liquidation(row):
-                key = f"{row.get('coin')}:{row.get('hash')}"
-                liquidations.setdefault(key, []).append(row)
-        events.extend(self._liquidation(key, rows) for key, rows in liquidations.items())
+                by_coin.setdefault(str(row.get("coin")), []).append(row)
+        for rows in by_coin.values():
+            complete, partial = liquidation_runs(rows)
+            events.extend(self._liquidation(run) for run in complete)
+            for run in partial:
+                self._report_partial(run)
         return tuple(sorted((e for e in events if e is not None), key=lambda e: (e.at, e.id)))
+
+    def _report_partial(self, run: list[Json]) -> None:
+        """Likuidasi yang (belum) meratakan posisi: tidak dijurnal, agar posisi dan stop journal
+        tidak diratakan sementara venue masih memegang sisanya; rekonsiliasi menandai selisih."""
+        liquidated = sum((dec(r.get("sz")) for r in run), _ZERO)
+        self._report_once(_fill_id(run[-1]), "partial liquidation %s %s (position before %s)",
+                          symbol_of(str(run[0].get("coin"))), liquidated,
+                          run[0].get("startPosition"))  # fmt: skip
+
+    def _report_once(self, key: str, message: str, *args: object) -> None:
+        with self._lock:
+            if key in self._logged:
+                return
+            if len(self._logged) >= _LOGGED_CAP:
+                self._logged.clear()
+            self._logged.add(key)
+        _log.error(message, *args)
 
     def _funding(self, row: Json) -> PerpEvent | None:
         delta = obj(row.get("delta"))
@@ -418,15 +522,16 @@ class HyperliquidVenue:
                          "funding", size, price.normalize(), amount, at.strftime("%Y-%m-%dT%H"),
                          at)  # fmt: skip
 
-    def _liquidation(self, key: str, rows: list[Json]) -> PerpEvent:
-        """Satu likuidasi bisa terisi dalam beberapa fill (hash transaksi sama): digabung."""
-        rows = sorted(rows, key=lambda r: (dec(r.get("time")), dec(r.get("tid"))))
+    def _liquidation(self, rows: list[Json]) -> PerpEvent:
+        """Fill likuidasi yang bersama-sama meratakan posisi (bisa beberapa transaksi):
+        qty = posisi sebelum likuidasi (= qty journal), id = hash transaksi penutup."""
         size = sum((dec(r.get("sz")) for r in rows), _ZERO)
         notional = sum((dec(r.get("px")) * dec(r.get("sz")) for r in rows), _ZERO)
         price = (notional / size).quantize(_PRICE_QUANTUM).normalize() if size else _ZERO
-        at = ms_to_dt(rows[0].get("time"))
+        closing = rows[-1]
+        coin, at = str(closing.get("coin")), ms_to_dt(closing.get("time"))
         # Sisa margin yang dikembalikan tidak dilaporkan per fill; dicatat 0 (konservatif).
-        return PerpEvent(f"liquidation:{key}", self.name, symbol_of(str(rows[0].get("coin"))),
+        return PerpEvent(f"liquidation:{coin}:{closing.get('hash')}", self.name, symbol_of(coin),
                          "liquidation", dec(rows[0].get("startPosition")), price, _ZERO,
                          at.isoformat(), at)  # fmt: skip
 
@@ -593,6 +698,15 @@ def _order_ack(order: OrderRequest, body: Json, size: Decimal) -> VenueAck:
         return VenueAck(cid, True, status, str(filled.get("oid", "")))
     # Bentuk balasan tak dikenal: tidak pasti, OMS menanyakan lewat cloid.
     raise VenueError("hyperliquid returned an unknown order reply", transient=True)
+
+
+def _existing_ack(existing: VenueOrder) -> VenueAck:
+    accepted = existing.status != "VENUE_REJECTED"
+    return VenueAck(existing.client_order_id, accepted, existing.status, existing.venue_order_id)
+
+
+def _side(row: Json) -> Side:
+    return "buy" if row.get("side") == "B" else "sell"
 
 
 def _rejected(order: OrderRequest, reason: str) -> VenueAck:

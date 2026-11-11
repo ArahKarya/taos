@@ -57,6 +57,10 @@ class FakeHyperliquid:
         self.fail: dict[str, Exception] = {}  # tipe action/info -> error sekali pakai
         self.reply: Json | None = None  # status order paksaan (sekali pakai)
         self.lose_reply = False  # order diproses, lalu balasan hilang (timeout)
+        # >0: balasan hilang DAN order baru terlihat di orderStatus setelah sekian query
+        # (action bertanda tangan yang masih di perjalanan saat timeout).
+        self.land_after = 0
+        self.pending: dict[str, tuple[int, Json]] = {}
         self.page = {"userFillsByTime": 2000, "userFunding": 500}
         self.nonce = NOW_MS
         self.next_oid = 9000
@@ -103,7 +107,14 @@ class FakeHyperliquid:
         return dict(self.mids)
 
     def _info_orderStatus(self, params: Mapping[str, object]) -> object:  # noqa: N802
-        entry = self.orders.get(str(params["oid"]))
+        cloid = str(params["oid"])
+        if cloid in self.pending:
+            left, entry = self.pending.pop(cloid)
+            if left <= 1:
+                self.orders[cloid] = entry
+            else:
+                self.pending[cloid] = (left - 1, entry)
+        entry = self.orders.get(cloid)
         if entry is None:
             raise ccxt.OrderNotFound('hyperliquid {"status":"unknownOid"}')
         return {"status": "order", "order": entry}
@@ -147,6 +158,13 @@ class FakeHyperliquid:
         self._maybe_fail(kind)
         handler = getattr(self, f"_do_{kind}")
         result = handler(action)
+        if self.land_after and kind == "order":
+            cloid = str(cast("Json", cast("list[object]", action["orders"])[0]).get("c"))
+            self.pending[cloid] = (self.land_after, self.orders.pop(cloid))
+            self.land_after = 0
+            raise ccxt.RequestTimeout(
+                "hyperliquid POST https://api.hyperliquid-testnet.xyz/exchange"
+            )
         if self.lose_reply and kind == "order":
             self.lose_reply = False
             raise ccxt.RequestTimeout(

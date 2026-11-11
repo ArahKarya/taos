@@ -25,10 +25,12 @@ STOP_CID = "taos-1a2b3c-0123456789ab-s1"
 Json = dict[str, object]
 
 
-def _venue(fake: FakeHyperliquid) -> HyperliquidVenue:
+def _venue(fake: FakeHyperliquid, sleeps: list[int] | None = None) -> HyperliquidVenue:
+    record = sleeps if sleeps is not None else []
     return HyperliquidVenue(
-        "hyperliquid", fake, account_address=ACCOUNT, clock=lambda: NOW, slippage_pct=D(5)
-    )
+        "hyperliquid", fake, account_address=ACCOUNT, clock=lambda: NOW, slippage_pct=D(5),
+        sleep=record.append,
+    )  # fmt: skip
 
 
 def _order(  # noqa: PLR0913 - variasi order untuk test
@@ -90,8 +92,10 @@ def test_unknown_or_delisted_asset_is_not_tradable() -> None:
     assert venue.is_tradable(BTC)
     assert not venue.is_tradable("OLD/USDC:USDC")
     assert not venue.is_tradable("NOPE/USDC:USDC")
-    with pytest.raises(KeyError):
+    with pytest.raises(VenueError) as info:
         venue.market_rules("NOPE/USDC:USDC")
+    assert not info.value.transient
+    assert isinstance(info.value, KeyError)  # snapshot builder melewati simbol ini (fail-closed)
 
 
 def test_unknown_asset_order_is_certainly_rejected() -> None:
@@ -288,20 +292,59 @@ def test_place_queries_cloid_first_and_never_resends() -> None:
     assert status_queries[0]["oid"] == cloid_of(CID)
 
 
-def test_lost_reply_is_uncertain_then_retry_adopts_the_order() -> None:
+def test_lost_reply_is_resolved_by_cloid_lookup_without_resend() -> None:
     fake = FakeHyperliquid()
-    venue = _venue(fake)
+    sleeps: list[int] = []
     fake.lose_reply = True
 
-    with pytest.raises(VenueError) as info:
-        venue.place(_order())
-    assert info.value.transient
+    ack = _venue(fake, sleeps).place(_order())
 
-    assert len(_orders(fake)) == 1  # order sudah sampai dan terisi di venue
-    ack = venue.place(_order())  # OMS/pemanggil mencoba lagi dengan cid yang sama
     assert (ack.accepted, ack.status) == (True, "FILLED")
     assert len(_orders(fake)) == 1
     assert len(fake.fills) == 1
+    assert sleeps == [1]
+
+
+def test_in_flight_order_landing_late_is_adopted() -> None:
+    fake = FakeHyperliquid()
+    sleeps: list[int] = []
+    fake.land_after = 2  # terlihat baru pada lookup kedua setelah timeout
+
+    ack = _venue(fake, sleeps).place(_order(kind="limit", limit="75000"))
+
+    assert (ack.accepted, ack.status, ack.venue_order_id) == (True, "SUBMITTED", "9000")
+    assert len(_orders(fake)) == 1
+    assert sleeps == [1, 1]
+
+
+def test_order_not_landing_after_lookups_stays_uncertain_and_is_not_resent() -> None:
+    fake = FakeHyperliquid()
+    sleeps: list[int] = []
+    fake.land_after = 9
+
+    with pytest.raises(VenueError) as info:
+        _venue(fake, sleeps).place(_order(kind="limit", limit="75000"))
+
+    assert info.value.transient
+    assert sleeps == [1, 1, 1]
+    assert len(_orders(fake)) == 1
+
+
+def test_parse_failure_after_accepted_send_is_uncertain() -> None:
+    fake = FakeHyperliquid()
+    fake.reply = {"filled": {"totalSz": "garbage", "avgPx": "75602.5", "oid": 9000}}
+
+    with pytest.raises(VenueError) as info:
+        _venue(fake).place(_order())
+    assert info.value.transient
+
+
+def test_get_order_does_not_remember_ids_it_did_not_place() -> None:
+    venue = _venue(FakeHyperliquid())
+    for i in range(50):
+        assert venue.get_order(f"manual-{i}") is None
+
+    assert vars(venue)["_foreign"] == {}
 
 
 def test_leverage_timeout_is_uncertain_and_sends_no_order() -> None:
@@ -481,12 +524,18 @@ def test_funding_events_are_decimal_with_stable_ids() -> None:
     assert event.id.startswith("funding:BTC:")
 
 
-def test_liquidation_fill_becomes_perp_event_not_fill() -> None:
+LIQ: Json = {"liquidatedUser": ACCOUNT, "markPx": "50400.0", "method": "market"}
+
+
+def _liquidation_fill(fake: FakeHyperliquid, sz: str, start: str, n: int, time: int) -> None:
+    fake.add_fill(coin="BTC", px="50400.0", sz=sz, side="A", oid=1, cloid=None, start=start,
+                  liquidation=LIQ, tx_hash="0x" + f"{n:02x}" * 32, time=time)  # fmt: skip
+
+
+def test_full_liquidation_becomes_perp_event_not_fill() -> None:
     fake = FakeHyperliquid()
-    liq: Json = {"liquidatedUser": ACCOUNT, "markPx": "50400.0", "method": "market"}
-    for sz in ("0.0015", "0.0005"):
-        fake.add_fill(coin="BTC", px="50400.0", sz=sz, side="A", oid=1, cloid=None,
-                      start="0.002", liquidation=liq, tx_hash="0x" + "ee" * 32)  # fmt: skip
+    _liquidation_fill(fake, "0.0015", "0.002", 0xEE, NOW_MS - 2000)
+    _liquidation_fill(fake, "0.0005", "0.0005", 0xEE, NOW_MS - 2000)
     venue = _venue(fake)
 
     assert venue.fetch_fills(EPOCH) == ()
@@ -494,6 +543,50 @@ def test_liquidation_fill_becomes_perp_event_not_fill() -> None:
 
     assert (event.kind, event.qty, event.price) == ("liquidation", D("0.002"), D("50400"))
     assert event.id == f"liquidation:BTC:0x{'ee' * 32}"
+
+
+def test_liquidation_slices_across_transactions_close_the_whole_position() -> None:
+    fake = FakeHyperliquid()
+    _liquidation_fill(fake, "0.0012", "0.002", 0xA1, NOW_MS - 5000)
+    _liquidation_fill(fake, "0.0008", "0.0008", 0xA2, NOW_MS - 2000)
+
+    [event] = _venue(fake).fetch_perp_events(EPOCH)
+
+    assert event.qty == D("0.002")  # = qty journal sebelum likuidasi: posisi diratakan sekali
+    assert event.id == f"liquidation:BTC:0x{'a2' * 32}"
+
+
+def test_partial_liquidation_emits_no_event_and_is_logged(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FakeHyperliquid()
+    _liquidation_fill(fake, "0.0012", "0.002", 0xA1, NOW_MS - 5000)  # sisa 0.0008 masih terbuka
+    venue = _venue(fake)
+
+    with caplog.at_level("ERROR", logger="taos.venues"):
+        events = venue.fetch_perp_events(EPOCH)
+        fills = venue.fetch_fills(EPOCH)
+
+    # Tanpa event: journal tidak diratakan dan stop proteksi tetap; rekonsiliasi menandai selisih.
+    assert (events, fills) == ((), ())
+    assert any("partial liquidation" in r.getMessage() and BTC in r.getMessage()
+               for r in caplog.records)  # fmt: skip
+
+
+def test_fill_without_taos_order_is_logged_once(caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeHyperliquid()
+    fake.add_fill(coin="ETH", px="1979.9", sz="0.1", side="A", oid=1, cloid=None)  # mis. ADL
+    venue = _venue(fake)
+
+    with caplog.at_level("ERROR", logger="taos.venues"):
+        assert venue.fetch_fills(EPOCH) == ()
+        assert venue.fetch_fills(EPOCH) == ()
+
+    messages = [r.getMessage() for r in caplog.records if r.levelname == "ERROR"]
+    assert len(messages) == 1
+    assert "ETH/USDC:USDC" in messages[0]
+    assert "sell" in messages[0]
+    assert "0.1" in messages[0]
 
 
 def test_positions_from_clearinghouse_state() -> None:
