@@ -137,13 +137,15 @@ def test_funding_is_charged_once_per_hour_and_lands_in_pnl(stack: Stack) -> None
 
 
 def test_liquidation_flattens_the_position(stack: Stack) -> None:
-    _short(stack, leverage="3", stop="140")  # stop jauh: likuidasi lebih dulu
+    # Stop di bawah harga likuidasi (R12); harga melompat (gap) jauh melewati keduanya:
+    # likuidasi diperiksa sebelum stop terisi.
+    assert _short(stack, leverage="3", stop="103").accepted
     position = stack.journal.position("paper", SYMBOL)
     assert position is not None
     assert position.liquidation_price is not None
     liq = position.liquidation_price
 
-    stack.set_price(str(liq + 1), str(liq + D("1.02")))
+    stack.set_price(str(liq + 10), str(liq + D("10.02")))
     stack.tick()
 
     flat = stack.journal.position("paper", SYMBOL)

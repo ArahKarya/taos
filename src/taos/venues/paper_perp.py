@@ -14,9 +14,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Protocol, runtime_checkable
 
+from taos.domain.perps import liquidation_price
 from taos.domain.types import MarketRules, OrderBook
 from taos.journal.decimal_codec import from_db, to_db
-from taos.oms.perp_positions import liquidation_price
 from taos.venues.base import OrderRequest, PerpEvent, VenueCapabilities, VenuePosition
 from taos.venues.paper import BookSource, PaperVenue, _Order, _sweep  # pyright: ignore[reportPrivateUsage]
 

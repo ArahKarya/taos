@@ -148,6 +148,16 @@ class RiskConfig(BaseModel):
         default=Decimal("30"), description="eksposur bruto maks, % ekuitas"
     )
     max_leverage: Money = Field(default=Decimal("3"), description="leverage maks (>= 1)")
+    max_gross_exposure_perp_pct: Money = Field(
+        default=Decimal("100"),
+        gt=0,
+        description="eksposur notional bruto maks perps, % ekuitas (R10)",
+    )
+    liquidation_atr_mult: Money = Field(
+        default=Decimal("3"),
+        gt=0,
+        description="jarak entry ke likuidasi minimum, x ATR harian (R12)",
+    )
     max_risk_per_trade_pct: Money = Field(
         default=Decimal("1"), description="rugi maks per trade sampai stop, % ekuitas"
     )

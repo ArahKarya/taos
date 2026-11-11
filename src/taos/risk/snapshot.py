@@ -99,7 +99,7 @@ class RiskSnapshot:
 
 
 # Batas yang makin ketat jika nilainya makin besar; batas lain makin ketat jika makin kecil.
-_HIGHER_IS_STRICTER = frozenset({"min_stop_atr_mult"})
+_HIGHER_IS_STRICTER = frozenset({"min_stop_atr_mult", "liquidation_atr_mult"})
 # Hanya batas yang berlaku untuk order PEMBUKA boleh di-override strategi. Batas yang juga
 # berlaku saat keluar (R7 emergency slippage, R13 book share) bisa mengunci strategi di posisinya;
 # R15/R16 memicu kill switch seluruh profil (review silang #48).
@@ -111,6 +111,9 @@ OVERRIDABLE_LIMITS = frozenset(
         "max_risk_per_trade_pct",
         "max_price_deviation_pct",
         "min_stop_atr_mult",
+        "max_leverage",
+        "max_gross_exposure_perp_pct",
+        "liquidation_atr_mult",
     }
 )
 
