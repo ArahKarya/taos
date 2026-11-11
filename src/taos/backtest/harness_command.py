@@ -1,0 +1,180 @@
+"""`taos backtest sweep|walkforward` (F8, B48): profil, grid, satu kali muat data, lalu harness.
+
+Profil, strategi, cache, dan sumber data sama dengan `taos backtest`. Candle untuk seluruh periode
+dimuat sekali (dengan warmup terpanjang dari semua kombinasi) lalu dibagi ke setiap run.
+"""
+
+import json
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+from typing import cast
+
+from taos.backtest import command
+from taos.backtest.command import BacktestRequest, BacktestSource
+from taos.backtest.engine import BacktestError
+from taos.backtest.grid import GridError, Variant, expand, parse_grid
+from taos.backtest.harness import (
+    DEFAULT_MAX_DRAWDOWN,
+    MAX_JOBS,
+    HarnessError,
+    Objective,
+    WalkForwardPlan,
+    parse_objective,
+    run_sweep,
+    run_walkforward,
+)
+from taos.backtest.harness_report import render_sweep, render_walkforward, write_csv
+from taos.backtest.results import BacktestData, BacktestOptions
+from taos.config.profile import ProfilePaths
+from taos.config.schema import TaosConfig
+from taos.marketdata.source import MarketDataError, timeframe_delta
+from taos.obs.logging import configure_logging, shutdown_logging
+from taos.runtime import RuntimeConfigError
+
+_SPAN = re.compile(r"^([1-9][0-9]{0,4})([hdw])$")
+_UNITS = {"h": timedelta(hours=1), "d": timedelta(days=1), "w": timedelta(weeks=1)}
+_ERRORS = (BacktestError, GridError, HarnessError, RuntimeConfigError)
+
+
+@dataclass(frozen=True)
+class HarnessRequest:
+    base: BacktestRequest
+    grid: tuple[str, ...] = ()
+    objective: str = "return"
+    max_drawdown_pct: Decimal = DEFAULT_MAX_DRAWDOWN
+    jobs: int = 1
+
+
+@dataclass(frozen=True)
+class _Setup:
+    paths: ProfilePaths
+    config: TaosConfig
+    variants: tuple[Variant, ...]
+    skipped: tuple[str, ...]
+    objective: Objective
+
+
+def parse_span(value: str) -> timedelta:
+    """`12h`, `90d`, `2w` → timedelta."""
+    match = _SPAN.match(value.strip())
+    if match is None:
+        raise ValueError(f"span '{value}' must look like 12h, 90d or 2w")
+    return int(match.group(1)) * _UNITS[match.group(2)]
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti test
+    request: HarnessRequest,
+    *,
+    source: BacktestSource | None = None,
+    write: Callable[[str], None] = print,
+    as_json: bool = False,
+    csv_path: Path | None = None,
+    now: Callable[[], datetime] = _utcnow,
+) -> int:
+    try:
+        setup = _setup(request, require_grid=True)
+        configure_logging(setup.paths.logs)
+        try:
+            data, options, note = _load(setup, request.base, source, now())
+            result = run_sweep(
+                setup.variants, setup.config, data, options, setup.objective,
+                jobs=request.jobs, skipped=setup.skipped,
+            )  # fmt: skip
+        finally:
+            shutdown_logging()
+        if csv_path is not None:
+            write_csv(csv_path, result)
+    except (*_ERRORS, OSError) as exc:
+        write(f"Error: {exc}")
+        return 1
+    if as_json:
+        write(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        for line in render_sweep(result, setup.config.base_currency):
+            write(line)
+        if note:
+            write(f"Note: {note}")
+    return 0
+
+
+def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti test
+    request: HarnessRequest,
+    plan: WalkForwardPlan,
+    *,
+    source: BacktestSource | None = None,
+    write: Callable[[str], None] = print,
+    as_json: bool = False,
+    now: Callable[[], datetime] = _utcnow,
+) -> int:
+    try:
+        setup = _setup(request, require_grid=False)
+        _check_plan(plan, setup.variants[0].strategy.spec.timeframe)
+        configure_logging(setup.paths.logs)
+        try:
+            data, options, note = _load(setup, request.base, source, now())
+            result = run_walkforward(
+                setup.variants, setup.config, data, options, plan, setup.objective,
+                jobs=request.jobs, skipped=setup.skipped,
+            )  # fmt: skip
+        finally:
+            shutdown_logging()
+    except _ERRORS as exc:
+        write(f"Error: {exc}")
+        return 1
+    if as_json:
+        write(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        for line in render_walkforward(result, setup.config.base_currency):
+            write(line)
+        if note:
+            write(f"Note: {note}")
+    return 0
+
+
+def _setup(request: HarnessRequest, *, require_grid: bool) -> _Setup:
+    if require_grid and not request.grid:
+        raise GridError("sweep needs at least one --grid path=v1,v2,...")
+    if not 1 <= request.jobs <= MAX_JOBS:
+        raise HarnessError(f"--jobs must be between 1 and {MAX_JOBS}")
+    objective = parse_objective(request.objective, request.max_drawdown_pct)
+    paths, config, strategy = command.prepare(request.base)
+    variants, skipped = expand(strategy, parse_grid(request.grid, strategy.spec))
+    return _Setup(paths, config, variants, skipped, objective)
+
+
+def _check_plan(plan: WalkForwardPlan, timeframe: str) -> None:
+    # Batas jendela di tengah candle membuat candle itu hilang dari train maupun test.
+    span = timeframe_delta(timeframe)
+    for name, value in (("--train", plan.train), ("--test", plan.test), ("--step", plan.step)):
+        if value is not None and value % span:
+            raise HarnessError(f"{name} must be a multiple of the strategy timeframe ({timeframe})")
+
+
+def _load(
+    setup: _Setup, base: BacktestRequest, source: BacktestSource | None, now: datetime
+) -> tuple[BacktestData, BacktestOptions, str | None]:
+    if base.start >= now:
+        raise BacktestError("--from is in the future; there is no history to replay yet")
+    options = BacktestOptions(
+        start=base.start, end=min(base.end, now), fee_bps=base.fee_bps,
+        slippage_bps=base.slippage_bps,
+    )  # fmt: skip
+    # Warmup terpanjang dari semua kombinasi: satu muatan data cukup untuk setiap run.
+    widest = max(setup.variants, key=lambda v: v.strategy.spec.lookback).strategy
+    market = source or cast("BacktestSource", command.public_source(setup.config))
+    cache, note = command.open_cache(setup.paths)
+    try:
+        data = command.load_data(cache, market, widest, options)
+    except (MarketDataError, LookupError, ValueError) as exc:
+        raise BacktestError(f"market data unavailable: {exc}") from None
+    finally:
+        cache.close()
+    return data, options, note

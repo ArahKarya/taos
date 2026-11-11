@@ -73,19 +73,7 @@ class BacktestResult:
             "to": self.options.end.isoformat(),
             "fee_bps": _s(self.options.fee_bps),
             "slippage_bps": _s(self.options.slippage_bps),
-            "metrics": {
-                "start_equity": _s(m.start_equity),
-                "end_equity": _s(m.end_equity),
-                "net_return_pct": _s(m.net_return_pct),
-                "max_drawdown_pct": _s(m.max_drawdown_pct),
-                "sharpe": _s(m.sharpe),
-                "trades": m.trades,
-                "wins": m.wins,
-                "win_rate_pct": _s(m.win_rate_pct),
-                "expectancy": _s(m.expectancy),
-                "fees": _s(m.fees),
-                "llm_cost": _s(m.llm_cost),
-            },
+            "metrics": metrics_dict(m),
             "buy_and_hold_pct": _s(self.buy_and_hold_pct),
             "buy_and_hold_basis": "fully invested, equal weight per symbol",
             "signals": self.signals,
@@ -96,6 +84,22 @@ class BacktestResult:
             ],
             "notes": list(self.notes),
         }
+
+
+def metrics_dict(m: Metrics) -> dict[str, object]:
+    return {
+        "start_equity": _s(m.start_equity),
+        "end_equity": _s(m.end_equity),
+        "net_return_pct": _s(m.net_return_pct),
+        "max_drawdown_pct": _s(m.max_drawdown_pct),
+        "sharpe": _s(m.sharpe),
+        "trades": m.trades,
+        "wins": m.wins,
+        "win_rate_pct": _s(m.win_rate_pct),
+        "expectancy": _s(m.expectancy),
+        "fees": _s(m.fees),
+        "llm_cost": _s(m.llm_cost),
+    }
 
 
 def _trade(trade: Trade) -> dict[str, object]:
@@ -112,5 +116,9 @@ def _trade(trade: Trade) -> dict[str, object]:
     }
 
 
-def _s(value: Decimal | None) -> str | None:
+def decimal_str(value: Decimal | None) -> str | None:
+    """Decimal sebagai string tanpa notasi ilmiah; JSON tidak boleh kehilangan presisi."""
     return None if value is None else format(value, "f")
+
+
+_s = decimal_str
