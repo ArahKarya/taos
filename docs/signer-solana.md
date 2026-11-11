@@ -101,7 +101,10 @@ signer:
   allow_swap: false
   max_slippage_bps: 100       # terhadap quote acuan milik signer
   quote_url: https://lite-api.jup.ag/swap/v1/quote
-  quote_timeout_s: 5
+  quote_timeout_s: 5          # tenggat TOTAL, jawaban maks 128 KB
+  rpc_url: https://api.devnet.solana.com   # RPC milik signer untuk membaca ALT (https saja);
+                              # swap mainnet WAJIB disetel ke RPC mainnet, kalau tidak swap ditolak
+  rpc_timeout_s: 5            # tenggat TOTAL baca semua ALT satu permintaan, jawaban maks 64 KB
   allowed_peer_uids: []       # kosong = uid signer sendiri (mode lemah)
   allow_unverified_peer: false
   request_timeout_s: 5        # tenggat TOTAL per koneksi
@@ -143,50 +146,121 @@ Semua dicek pada instruksi tingkat atas; yang tidak dikenali ditolak.
      `Transfer`/`TransferChecked` (sumber DAN tujuan = ATA wallet untuk mint terdaftar yang sama;
      mint `TransferChecked` = mint akun). Token-2022 hanya untuk mint bertanda `token_2022`.
    - Jupiter v6: hanya `route` dan `shared_accounts_route` (exact-in), didekode **penuh** sesuai
-     IDL; byte sisa ditolak. Langkah `route_plan` hanya varian AMM yang dipin (Whirlpool,
-     Raydium CLMM, Meteora DLMM — tata letaknya dicocokkan dengan transaksi Jupiter nyata di
-     `tests/fixtures/jupiter_swaps.json`); indeks token maju dan dalam rentang, persen per input
-     berjumlah 100. Authority = wallet; sumber = ATA wallet untuk `input_mint`; tujuan = ATA
-     wallet untuk `output_mint`; mint (bila statis) = yang dinyatakan; `platform_fee_bps` = 0 dan
-     akun platform fee = sentinel kosong (alamat program Jupiter). `in_amount` = yang dinyatakan;
-     `min_out` route (dibulatkan ke atas seperti `otherAmountThreshold`) ≥ `min_out_amount`.
-   - Akun lain di instruksi Jupiter (pool/remaining, statis) tidak boleh berupa ATA wallet (Token
-     atau Token-2022) untuk mint apa pun selain input/output, dari mint terdaftar maupun mint yang
-     terlihat di kunci statis. Wallet sendiri boleh muncul: AMM seperti Whirlpool memakainya
-     sebagai authority leg (terlihat di fixture nyata).
-5. `swap`: tepat satu route Jupiter, lalu signer meminta **quote acuan sendiri** ke `quote_url`
-   untuk mint dan `in_amount` yang sama; `min_out` route wajib ≥ quote × (1 − `max_slippage_bps`
-   / 10000). Quote gagal/tidak terbaca = tolak.
+     IDL; byte sisa ditolak; route_plan maks 16 langkah. Langkah `route_plan` hanya varian AMM
+     yang dipin (Whirlpool, Raydium CLMM, Meteora DLMM); indeks token maju dan dalam rentang,
+     persen per input berjumlah 100. Authority = wallet; sumber = ATA wallet untuk `input_mint`;
+     tujuan = ATA wallet untuk `output_mint`; mint (sudah di-resolve, boleh dari ALT) = yang
+     dinyatakan; `platform_fee_bps` = 0 dan akun platform fee = sentinel kosong (alamat program
+     Jupiter). `in_amount` = yang dinyatakan; `min_out` route (dibulatkan ke atas seperti
+     `otherAmountThreshold`) ≥ `min_out_amount`. Aturan akun lengkap: "Akun route Jupiter" di
+     bawah.
+5. `swap`: tepat satu route Jupiter. **Sebelum** lock global diambil, signer membaca ALT (lihat
+   bawah) dan meminta **quote acuan sendiri** ke `quote_url` untuk mint dan `in_amount` yang sama
+   (tenggat total, ukuran jawaban dibatasi); `min_out` route wajib ≥ quote × (1 −
+   `max_slippage_bps` / 10000). Quote/ALT gagal atau tidak terbaca = tolak.
 6. `transfer_self`: hanya Compute Budget + System, mint wSOL di kedua sisi, tanpa ALT.
 7. Jumlah ≤ `max_in_per_tx`, total hari ini + jumlah ≤ `max_in_per_day`, dan fee hari ini + fee
    transaksi ini ≤ `max_fee_lamports_per_day`. Fee = 5000 lamport per tanda tangan + harga CU ×
    batas CU (tanpa `SetComputeUnitLimit` dianggap 1.400.000) + 2.039.280 lamport per pembuatan ATA.
 
-### Address lookup table (ALT)
+### Address lookup table (ALT) — dibaca signer sendiri
 
-Isi ALT tidak bisa dibaca tanpa RPC, dan signer tidak memakai RPC. Program yang dipanggil selalu
-dari kunci statis; semua akun yang menentukan ke mana nilai pergi wajib statis (semua akun
-System/Token/ATA, serta authority, sumber, tujuan, dan akun platform fee route Jupiter). Akun dari
-ALT hanya boleh berupa mint (sudah terikat lewat alamat ATA) dan akun pool/remaining route. Akun
-kritis dari ALT = tolak.
+Sejak review ulang #133 (MEDIUM-1) signer **membaca setiap ALT** yang dirujuk transaksi v0 `swap`
+lewat RPC miliknya sendiri (`signer.rpc_url`, https; default RPC publik devnet), dengan
+`getAccountInfo` (base64, commitment `finalized`), tenggat total `rpc_timeout_s`, jawaban maks
+64 KB, dan maks 8 tabel per transaksi. RPC ini tidak pernah datang dari klien/agent dan signer
+tidak mengimpor `taos.venues` (JSON-RPC minimal di `signer/alt.py`).
+
+Setiap tabel wajib: dimiliki program `AddressLookupTab1e1111111111111111111111111`; tipe akun =
+tabel; header 56 byte utuh (tipe u32, slot deaktivasi u64, slot extend u64, indeks awal u8,
+Option<authority>, padding) diikuti alamat 32 byte (maks 256); **slot deaktivasi = u64::MAX**
+(tabel yang sedang/selesai dideaktivasi ditolak); setiap indeks writable/readonly yang dirujuk
+ada di isi tabel saat dibaca (indeks di luar = tolak, sehingga "extend setelah tanda tangan" tidak
+bisa memasukkan alamat baru). Akun dimuat dengan urutan runtime v0: kunci statis, lalu writable
+semua tabel, lalu readonly semua tabel; duplikat terhadap kunci statis ditolak. RPC gagal, tabel
+tidak ada, isi rusak, atau tenggat lewat = tolak. Isi ALT hanya bisa ditambah selama tabel aktif
+dan alamat tabel yang ditutup tidak bisa dibuat ulang, jadi indeks yang sudah dibaca tetap
+menunjuk alamat yang sama sampai blockhash transaksi kedaluwarsa.
+
+Setelah itu **semua** pemeriksaan tujuan/kepemilikan/akun asing dijalankan atas daftar akun yang
+sudah di-resolve penuh. Akun yang menentukan ke mana nilai pergi tetap wajib statis (semua akun
+System/Token, payer/ATA/owner instruksi ATA, serta authority, sumber, tujuan, dan akun platform
+fee route Jupiter); program token di instruksi ATA boleh dari ALT (nilainya sudah diketahui).
+`transfer_self` tetap tanpa ALT. Swap yang dimatikan (`allow_swap: false`) tidak memicu panggilan
+RPC/quote sama sekali.
+
+### Akun route Jupiter (atas daftar akun ter-resolve)
+
+1. **Akun tetap.** `route`: authority (1) = wallet, sumber (2) = ATA input, tujuan user (3) = ATA
+   output, tujuan (4) = sentinel Jupiter atau ATA output, mint tujuan (5) = `output_mint`,
+   platform fee (6) = sentinel. `shared_accounts_route`: authority user (2) = wallet, sumber (3),
+   tujuan (6), mint (7, 8), platform fee (9) seperti di atas, **dan** program authority (1) = PDA
+   `["authority", [id]]` program Jupiter untuk `id` di data instruksi, akun program sumber (4) /
+   tujuan (5) = ATA PDA itu untuk mint input/output di program token mint tersebut (LOW-1;
+   dicocokkan dengan semua fixture shared nyata, seed dari `find_jupiter_program_authority` di
+   jup-ag/jupiter-cpi).
+2. **Tidak ada ATA wallet asing.** Tidak satu pun akun instruksi (statis maupun dari ALT) boleh
+   ATA wallet (Token/Token-2022) untuk mint selain input/output; kandidat mint = mint terdaftar +
+   semua kunci statis + semua kunci dari ALT.
+3. **Leg per langkah.** Remaining accounts (mulai indeks 9 untuk `route`, 13 untuk shared)
+   dipotong per langkah `route_plan` sesuai tata letak IDL jupiter-cpi, dan harus habis tepat:
+
+   | Varian (tag) | Program resmi (dipin) | Akun leg (IDL) | Authority leg | Akun token user |
+   |---|---|---|---|---|
+   | Whirlpool (17) | `whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc` | 12 tetap | offset 2 (`tokenAuthority`) | offset 4, 6 (`tokenOwnerAccountA/B`) |
+   | RaydiumClmm (26) | `CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK` | 11 + tick array tambahan, diakhiri alamat program Jupiter | offset 1 (`payer`) | offset 4, 5 (`input/outputTokenAccount`) |
+   | MeteoraDlmm (38) | `LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo` | 16 + bin array tambahan, diakhiri alamat program Jupiter | offset 11 (`user`) | offset 5, 6 (`userTokenIn/Out`) |
+
+   Offset dihitung dari akun program AMM (offset 0) dan diverifikasi pada 7 transaksi Jupiter
+   nyata (1, 2, dan 3 langkah; split route DLMM+Whirlpool) di `tests/fixtures/jupiter_swaps.json`
+   dengan ALT rekaman di `tests/fixtures/jupiter_alts.json`. Akun pertama tiap leg wajib
+   **program AMM resmi varian itu**; leg yang terpotong, leg variabel tanpa terminator, atau akun
+   sisa di luar leg = tolak.
+4. **Wallet hanya di posisi authority.** `route`: wallet hanya di indeks 1 dan di authority tiap
+   leg; authority leg wajib wallet dan akun token user leg hanya ATA input/output wallet (menutup
+   ATA wallet untuk mint yang tidak muncul di transaksi sama sekali). Shared: wallet hanya di
+   indeks 2; authority setiap leg wajib PDA program Jupiter (bukan wallet). Akibatnya route
+   multi-hop **non-shared** (yang butuh ATA wallet untuk mint perantara) ditolak; Jupiter memakai
+   shared route untuk multi-hop.
+
+**Pin program AMM: apa yang terverifikasi.** Ketiga program id cocok dengan sumber resmi
+(`declare_id!` di orca-so/whirlpools `programs/whirlpool/src/lib.rs` dan raydium-io/raydium-clmm
+`programs/amm/src/lib.rs`; `ts-client/src/dlmm/constants/index.ts` dan `idls/dlmm.json` di
+MeteoraAg/dlmm-sdk), ketiganya akun executable milik BPFLoaderUpgradeable di mainnet, dan sama dengan akun program leg di semua
+fixture nyata. Bahwa program Jupiter v6 **sendiri** memaksa program id per varian on-chain **tidak
+bisa diverifikasi dari sumber publik**: jupiter-cpi hanya berisi IDL dan helper (program Jupiter
+v6 tidak open source). Karena itu signer memaksakan pin itu sendiri (langkah 3).
 
 ### Risiko sisa (jujur)
 
 Sebelum review #133, dokumen ini menyebut dampak terburuk "tetap di dalam wallet". Itu salah:
-ekor data Jupiter bisa dipalsukan dan akun pool tidak diperiksa. Setelah perbaikan, yang tersisa:
+ekor data Jupiter bisa dipalsukan dan akun pool tidak diperiksa. Setelah perbaikan #133 dan
+review ulangnya (ALT dibaca, posisi wallet dan program AMM dipin), yang tersisa:
 
-- **Akun pool dari ALT tidak terlihat.** Wallet sebagai authority bisa saja mendebit akun token
-  lain milik wallet yang dimuat lewat ALT, atau akun bukan-ATA milik wallet. Karena itu **wallet
-  signer wajib wallet khusus yang hanya berisi mint terdaftar**, dengan saldo kecil.
+- **RPC milik signer dipercaya** untuk isi ALT. RPC yang dikompromikan (atau MITM terhadap
+  https) bisa menyajikan isi tabel palsu sehingga pemeriksaan berjalan atas alamat yang salah.
+  Gunakan RPC yang dipercaya operator; config signer tidak bisa diubah agent di mode user khusus.
+  Default devnet tidak punya ALT mainnet, jadi swap mainnet tanpa `rpc_url` mainnet ditolak.
+- **Akun token non-ATA milik wallet** (akun token keypair biasa) tidak bisa dikenali tanpa membaca
+  datanya. Di route biasa posisi yang bisa didebit AMM dipin ke ATA input/output, tetapi wallet
+  signer tetap **wajib wallet khusus yang hanya berisi mint terdaftar**, dengan saldo kecil.
+- **Pemotongan leg** mengikuti tata letak IDL dan pola transaksi nyata (leg variabel diakhiri
+  alamat program Jupiter). Bila Jupiter mengubah tata letaknya, swap akan ditolak (fail-closed),
+  bukan diloloskan; ini juga berarti varian/versi baru harus dipin ulang dari fixture baru.
 - **Kualitas eksekusi.** Program AMM yang dipin memutuskan sendiri jalur di dalam pool; signer
   hanya menjamin `min_out` ≥ quote acuannya sendiri dikurangi `max_slippage_bps`. Quote acuan
   berasal dari API Jupiter publik: bila API itu dikompromikan bersamaan dengan agent, perlindungan
   harga hilang dan yang tersisa hanya plafon kerugian harian.
+- **Tenggat HTTP** diperiksa di antara potongan jawaban; satu potongan yang macet dibatasi timeout
+  baca httpx, jadi satu permintaan keluar paling lama < 2 × tenggatnya. Kerja jaringan terjadi di
+  luar lock, sehingga tidak menahan permintaan lain.
 - **Mint Token-2022** yang ditandai `token_2022: true` dianggap tanpa ekstensi berbahaya; signer
   tidak bisa memverifikasinya offline.
 - **Mode user yang sama** tidak melindungi dari agent yang dikompromikan (lihat tabel di atas).
-- Siapa pun yang bisa menulis config signer bisa melonggarkan kebijakan. Di mode user khusus
-  config berada di home `taos-signer`, bukan di profil agent.
+- Siapa pun yang bisa menulis config signer bisa melonggarkan kebijakan (termasuk `rpc_url`). Di
+  mode user khusus config berada di home `taos-signer`, bukan di profil agent.
+- `allow_swap` tetap default `false`; perubahan ini membuat swap *bisa* diaktifkan dengan aman
+  untuk uji mainnet kecil, bukan mengaktifkannya.
 
 ## Log keputusan
 

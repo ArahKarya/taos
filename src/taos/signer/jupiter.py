@@ -11,6 +11,8 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Final
 
+from solders.pubkey import Pubkey
+
 from taos.signer import programs as p
 from taos.signer.txview import PolicyViolation
 
@@ -21,15 +23,28 @@ _FLAG: Final = frozenset({0, 1})  # bool (a_to_b) atau enum Side tanpa data (Bid
 
 @dataclass(frozen=True)
 class SwapVariant:
+    """Varian `Swap` yang dipin beserta tata letak akun leg-nya di remaining accounts route.
+
+    Tata letak dari instruksi AMM di IDL jupiter-cpi (`whirlpoolSwap`, `raydiumClmmSwap`,
+    `meteoraDlmmSwap`) dan dicocokkan dengan transaksi Jupiter nyata (`tests/fixtures`): leg
+    dimulai dengan akun program AMM; leg `variable` diikuti tick/bin array tambahan dan diakhiri
+    alamat program Jupiter. `authority` dan `user_accounts` adalah offset di dalam leg.
+    """
+
     name: str
     payload: int  # byte payload setelah tag; semua payload dipin berupa flag 0/1
+    program: Pubkey
+    accounts: int
+    variable: bool
+    authority: int
+    user_accounts: tuple[int, int]
 
 
 # Tag = indeks varian `Swap` di IDL; dicocokkan dengan transaksi nyata (fixture).
 SWAP_VARIANTS: Final[dict[int, SwapVariant]] = {
-    17: SwapVariant("Whirlpool", 1),
-    26: SwapVariant("RaydiumClmm", 0),
-    38: SwapVariant("MeteoraDlmm", 0),
+    17: SwapVariant("Whirlpool", 1, p.WHIRLPOOL, 12, False, 2, (4, 6)),
+    26: SwapVariant("RaydiumClmm", 0, p.RAYDIUM_CLMM, 11, True, 1, (4, 5)),
+    38: SwapVariant("MeteoraDlmm", 0, p.METEORA_DLMM, 16, True, 11, (5, 6)),
 }
 
 
@@ -44,6 +59,7 @@ class RouteStep:
 @dataclass(frozen=True)
 class JupiterRoute:
     shared: bool
+    authority_id: int  # `id` shared_accounts_route (PDA ["authority", [id]]); 0 untuk route
     steps: tuple[RouteStep, ...]
     in_amount: int
     quoted_out: int
@@ -84,9 +100,10 @@ class _Reader:
 def decode_route(data: bytes) -> JupiterRoute:
     reader = _Reader(data)
     head = reader.take(8)
+    authority_id = 0
     if head == p.JUPITER_SHARED_ROUTE:
         shared = True
-        reader.u8()  # id: indeks akun program bersama, tidak mempengaruhi nilai
+        authority_id = reader.u8()
     elif head == p.JUPITER_ROUTE:
         shared = False
     else:
@@ -98,7 +115,7 @@ def decode_route(data: bytes) -> JupiterRoute:
         raise PolicyViolation("Jupiter platform fee is not allowed")
     if slippage_bps > _BPS:
         raise PolicyViolation("Jupiter slippage is out of range")
-    return JupiterRoute(shared, steps, in_amount, quoted_out, slippage_bps, fee_bps)
+    return JupiterRoute(shared, authority_id, steps, in_amount, quoted_out, slippage_bps, fee_bps)
 
 
 def _route_plan(reader: _Reader) -> tuple[RouteStep, ...]:
@@ -106,7 +123,7 @@ def _route_plan(reader: _Reader) -> tuple[RouteStep, ...]:
     if count == 0:
         raise PolicyViolation("Jupiter route plan is empty")
     if count > _MAX_STEPS:
-        raise PolicyViolation("Jupiter instruction data too short")  # mustahil muat di 1232 byte
+        raise PolicyViolation(f"Jupiter route plan has more than {_MAX_STEPS} steps")
     steps = tuple(_step(reader) for _ in range(count))
     _check_plan(steps)
     return steps

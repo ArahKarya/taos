@@ -33,6 +33,9 @@ SYSTEM = "11111111111111111111111111111111"
 DEFAULT_PROGRAMS = (JUPITER_V6, COMPUTE_BUDGET, ASSOCIATED_TOKEN, TOKEN, TOKEN_2022, SYSTEM)
 WRAPPED_SOL_MINT = "So11111111111111111111111111111111111111112"
 DEFAULT_QUOTE_URL = "https://lite-api.jup.ag/swap/v1/quote"
+# RPC publik devnet (jalur uji B45). Swap mainnet wajib menyetel RPC mainnet sendiri; tanpa itu
+# ALT mainnet tidak ditemukan dan swap ditolak (fail-closed).
+DEFAULT_RPC_URL = "https://api.devnet.solana.com"
 
 
 class SignerMintConfig(BaseModel):
@@ -101,7 +104,15 @@ class SignerConfig(BaseModel):
         description="endpoint quote Jupiter yang dipakai signer sebagai acuan (hanya baca)",
     )
     quote_timeout_s: int = Field(
-        default=5, ge=1, le=30, strict=True, description="batas waktu quote acuan"
+        default=5, ge=1, le=30, strict=True, description="batas waktu total quote acuan"
+    )
+    rpc_url: str = Field(
+        default=DEFAULT_RPC_URL,
+        pattern=r"^https://",
+        description="RPC Solana milik signer untuk membaca address lookup table (hanya baca)",
+    )
+    rpc_timeout_s: int = Field(
+        default=5, ge=1, le=30, strict=True, description="batas waktu total baca ALT per permintaan"
     )
     max_fee_lamports_per_day: int = Field(
         default=20_000_000,

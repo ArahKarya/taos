@@ -8,6 +8,8 @@ Tidak ada modul di luar `taos.signer` yang boleh mengimpor `taos.signer.key` (te
 import ast
 from pathlib import Path
 
+import pytest
+
 from tests.architecture.signer_imports import dynamic_import_findings, resolved_imports
 from tests.architecture.test_layering import imported_modules
 
@@ -18,8 +20,10 @@ KEY_FUNCTION = "load_signer_key"
 CLIENT_SIDE = ("client.py", "protocol.py", "paths.py", "__init__.py")
 
 
-def _touches_key(source: str) -> bool:
-    modules = imported_modules(source)
+def _touches_key(source: str, module: str = "taos.signer.client") -> bool:
+    # Detektor yang me-resolve impor relatif (review #133 LOW-3): `from .key import ...` di
+    # modul sisi-klien juga tertangkap.
+    modules = resolved_imports(source, module) | imported_modules(source)
     if any(m == KEY_MODULE or m.startswith(f"{KEY_MODULE}.") for m in modules):
         return True
     return any(m.endswith(f".{KEY_FUNCTION}") for m in modules) or KEY_FUNCTION in {
@@ -34,6 +38,32 @@ def test_detector_sees_key_imports() -> None:
     assert not _touches_key("from taos.signer.client import SignerClient\n")
 
 
+@pytest.mark.parametrize(
+    ("source", "module"),
+    [
+        ("from .key import WalletKey\n", "taos.signer.client"),
+        ("from . import key\n", "taos.signer.protocol"),
+        ("from .key import WalletKey\n", "taos.signer.__init__"),
+        ("from ..signer.key import WalletKey\n", "taos.signer.paths"),
+    ],
+)
+def test_client_side_check_sees_relative_key_imports(source: str, module: str) -> None:
+    assert _touches_key(source, module)
+    assert "taos.signer.key" in _signer_imports(source, module)
+
+
+def _module_name(name: str) -> str:
+    return f"taos.signer.{name.removesuffix('.py')}"
+
+
+def _signer_imports(source: str, module: str) -> set[str]:
+    return {
+        ".".join(m.split(".")[:3])
+        for m in resolved_imports(source, module)
+        if m.startswith("taos.signer.")
+    }
+
+
 def test_submodule_import_of_key_is_detected() -> None:
     assert "taos.signer.key" in imported_modules("from taos.signer import key\n")
 
@@ -44,7 +74,10 @@ def test_nothing_outside_signer_loads_the_key(repo_root: Path) -> None:
         str(path.relative_to(src))
         for path in sorted(src.rglob("*.py"))
         if "signer" not in path.relative_to(src).parts[:1]
-        and _touches_key(path.read_text(encoding="utf-8"))
+        and _touches_key(
+            path.read_text(encoding="utf-8"),
+            "taos." + ".".join(path.relative_to(src).with_suffix("").parts),
+        )
     ]
 
     assert offenders == []
@@ -53,7 +86,9 @@ def test_nothing_outside_signer_loads_the_key(repo_root: Path) -> None:
 def test_client_side_signer_modules_do_not_load_the_key(repo_root: Path) -> None:
     signer = repo_root / "src" / "taos" / "signer"
     offenders = [
-        name for name in CLIENT_SIDE if _touches_key((signer / name).read_text(encoding="utf-8"))
+        name
+        for name in CLIENT_SIDE
+        if _touches_key((signer / name).read_text(encoding="utf-8"), _module_name(name))
     ]
 
     assert offenders == []
@@ -61,13 +96,10 @@ def test_client_side_signer_modules_do_not_load_the_key(repo_root: Path) -> None
 
 def test_client_side_modules_only_import_client_side_signer_modules(repo_root: Path) -> None:
     signer = repo_root / "src" / "taos" / "signer"
-    allowed = {f"taos.signer.{name.removesuffix('.py')}" for name in CLIENT_SIDE}
+    allowed = {_module_name(name) for name in CLIENT_SIDE}
     for name in CLIENT_SIDE:
-        modules = imported_modules((signer / name).read_text(encoding="utf-8"))
-        signer_imports = {
-            ".".join(m.split(".")[:3]) for m in modules if m.startswith("taos.signer.")
-        }
-        assert signer_imports <= allowed, name
+        source = (signer / name).read_text(encoding="utf-8")
+        assert _signer_imports(source, _module_name(name)) <= allowed, name
 
 
 def test_cli_imports_signer_app_lazily(repo_root: Path) -> None:

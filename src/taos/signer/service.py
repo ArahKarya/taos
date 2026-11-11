@@ -1,8 +1,9 @@
 """Inti signer: permintaan → keputusan kebijakan → tanda tangan → log keputusan.
 
-Keputusan dan pencatatannya diserialkan dengan satu lock agar batas harian tidak bisa dilewati
-oleh permintaan paralel. Baris `signed` ditulis SEBELUM transaksi bertanda tangan dikirim balik;
-bila pencatatan gagal, permintaan ditolak (fail-closed).
+Kerja jaringan (baca ALT lewat RPC, quote acuan) dilakukan SEBELUM lock (review L2): hanya untuk
+`swap` yang diizinkan, dengan tenggat total. Keputusan dan pencatatannya diserialkan dengan satu
+lock agar batas harian tidak bisa dilewati oleh permintaan paralel. Baris `signed` ditulis SEBELUM
+transaksi bertanda tangan dikirim balik; bila pencatatan gagal, permintaan ditolak (fail-closed).
 """
 
 import base64
@@ -18,6 +19,7 @@ from solders.transaction import VersionedTransaction
 
 from taos.config.signer_schema import SignerConfig
 from taos.signer import policy
+from taos.signer.alt import LookupTables, resolve_lookup_tables
 from taos.signer.key import WalletKey
 from taos.signer.ledger import DecisionRecord, SignerLedger
 from taos.signer.protocol import (
@@ -41,19 +43,21 @@ def _utc_now() -> datetime:
 
 
 class SignerService:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - dependensi signer, yang opsional keyword-only
         self,
         key: WalletKey,
         config: SignerConfig,
         ledger: SignerLedger,
         *,
         quotes: ReferenceQuotes,
+        tables: LookupTables,
         clock: Clock = _utc_now,
     ) -> None:
         self._key = key
         self._config = config
         self._ledger = ledger
         self._quotes = quotes
+        self._tables = tables
         self._clock = clock
         self._lock = threading.Lock()
         self._rejections: tuple[str, int] = ("", 0)  # (menit UTC, jumlah baris tertulis)
@@ -90,18 +94,22 @@ class SignerService:
         return {"rejected": reason}
 
     def sign(self, request: SignRequest) -> Reply:
+        try:
+            view = decode_transaction(request.tx)
+        except PolicyViolation as exc:
+            return self._reject(request, None, exc)
+        try:
+            view, reference = self._prepare(view, request)
+        except PolicyViolation as exc:
+            return self._reject(request, view.message_hash, exc)
         with self._lock:
             now = self._clock()
-            base = _base_record(now, request)
+            base = dataclasses.replace(_base_record(now, request), message_hash=view.message_hash)
             try:
-                view = decode_transaction(request.tx)
-                base = dataclasses.replace(base, message_hash=view.message_hash)
                 approval = self._evaluate(view, request, now)
-                self._check_reference(request, approval)
+                self._check_reference(request, approval, reference)
             except PolicyViolation as exc:
-                self._record(dataclasses.replace(base, reason=str(exc)))
-                _log.warning("signer rejected %s: %s", request.context.purpose, exc)
-                return {"rejected": str(exc)}
+                return self._reject_locked(base, request, exc)
             signed = self._sign(view)
             self._ledger.record(
                 dataclasses.replace(
@@ -115,19 +123,42 @@ class SignerService:
         _log.info("signer signed %s of %s", request.context.purpose, approval.in_amount)
         return {"signed_tx": signed}
 
-    def _evaluate(self, view: TxView, request: SignRequest, now: datetime) -> policy.Approval:
-        usage = _LedgerUsage(self._ledger, now.date().isoformat())
-        return policy.evaluate(view, request.context, self._key.pubkey, self._config, usage)
-
-    def _check_reference(self, request: SignRequest, approval: policy.Approval) -> None:
-        """min_out dari route wajib dekat quote acuan milik signer sendiri (H2)."""
+    def _prepare(self, view: TxView, request: SignRequest) -> tuple[TxView, int | None]:
+        """Tanpa lock: baca ALT dan quote acuan, hanya untuk swap yang diizinkan (L2)."""
         ctx = request.context
-        if ctx.purpose != "swap":
-            return
+        if ctx.purpose != "swap" or not self._config.allow_swap:
+            return view, None
+        resolved = resolve_lookup_tables(view, self._tables)
         try:
             reference = self._quotes.reference_out(ctx.input_mint, ctx.output_mint, ctx.in_amount)
         except ReferenceQuoteError as exc:
             raise PolicyViolation(str(exc)) from None
+        return resolved, reference
+
+    def _reject(self, request: SignRequest, message_hash: str | None, exc: Exception) -> Reply:
+        with self._lock:
+            base = _base_record(self._clock(), request)
+            return self._reject_locked(
+                dataclasses.replace(base, message_hash=message_hash), request, exc
+            )
+
+    def _reject_locked(self, base: DecisionRecord, request: SignRequest, exc: Exception) -> Reply:
+        self._record(dataclasses.replace(base, reason=str(exc)))
+        _log.warning("signer rejected %s: %s", request.context.purpose, exc)
+        return {"rejected": str(exc)}
+
+    def _evaluate(self, view: TxView, request: SignRequest, now: datetime) -> policy.Approval:
+        usage = _LedgerUsage(self._ledger, now.date().isoformat())
+        return policy.evaluate(view, request.context, self._key.pubkey, self._config, usage)
+
+    def _check_reference(
+        self, request: SignRequest, approval: policy.Approval, reference: int | None
+    ) -> None:
+        """min_out dari route wajib dekat quote acuan milik signer sendiri (H2)."""
+        if request.context.purpose != "swap":
+            return
+        if reference is None:
+            raise PolicyViolation("reference quote unavailable")
         required = reference * (10_000 - self._config.max_slippage_bps) // 10_000
         if approval.min_out < required:
             raise PolicyViolation(

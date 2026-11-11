@@ -22,8 +22,8 @@ from solders.instruction import CompiledInstruction
 from solders.pubkey import Pubkey
 
 from taos.config.signer_schema import SignerConfig, SignerMintConfig
+from taos.signer import jupiter_rules, rules
 from taos.signer import programs as p
-from taos.signer import rules
 from taos.signer.protocol import SignContext
 from taos.signer.scope import build_scope
 from taos.signer.txview import PolicyViolation, TxView
@@ -35,7 +35,7 @@ _CHECKERS: dict[Pubkey, Checker] = {
     p.ASSOCIATED_TOKEN: rules.check_ata,
     p.TOKEN: rules.check_token,
     p.TOKEN_2022: rules.check_token,
-    p.JUPITER_V6: rules.check_jupiter,
+    p.JUPITER_V6: jupiter_rules.check_jupiter,
 }
 _TRANSFER_SELF_PROGRAMS = frozenset({p.COMPUTE_BUDGET, p.SYSTEM})
 
