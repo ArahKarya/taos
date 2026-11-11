@@ -50,6 +50,7 @@ from taos.runtime import (
     RuntimeConfigError,
     TradingRuntime,
     assemble_runtime,
+    spot_public_source,
 )
 from taos.venues import binance_setup, hyperliquid_setup
 from taos.venues.base import Venue, VenueError
@@ -96,6 +97,23 @@ def live_venue_name(config: TaosConfig) -> str:
             ", ...} or {type: solana, chain: solana, ...})"
         )
     return names[0]
+
+
+def live_public_source(
+    config: TaosConfig, *, clock: Callable[[], datetime] = _utcnow
+) -> MarketDataSource:
+    """Data pasar publik venue live profil TANPA kunci dan tanpa venue (papan `--inline`, B57).
+
+    Sumber yang sama dengan yang dipakai runtime live: harga testnet dari testnet, DEX dari
+    quote Jupiter, bursa data-publik dari tabel B50."""
+    venue_config = config.venues[live_venue_name(config)]
+    if venue_config.exchange in public_only_exchanges():
+        return spot_public_source(venue_config, config.marketdata.base_url, clock=clock)
+    if is_solana(venue_config):
+        return solana_source(config, venue_config, clock=clock)
+    if is_hyperliquid(venue_config):
+        return hyperliquid_source(venue_config, clock=clock)
+    return BinancePublicSource(base_url=_data_url(config, venue_config), clock=clock)
 
 
 @dataclass(frozen=True)

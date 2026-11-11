@@ -540,6 +540,18 @@ class PipelineConfig(BaseModel):
     breaker_cooldown_s: int = Field(
         default=600, ge=30, le=86400, description="lama pemutus terbuka sebelum percobaan, detik"
     )
+    # Shadow/live (B57): papan berprioritas lebih rendah dari agent trading, jadi hanya boleh
+    # memakai sebagian budget LLM harian profil; sisanya selalu tersedia untuk agent/strategi.
+    live_budget_share: Money = Field(
+        default=Decimal("0.5"),
+        gt=0,
+        le=1,
+        description="shadow/live: bagian budget LLM harian yang boleh dipakai papan (0-1]",
+    )
+    inline_live: bool = Field(
+        default=False,
+        description="izinkan `taos board run --inline` di shadow/live_micro (B57)",
+    )
 
 
 class HeartbeatConfig(BaseModel):

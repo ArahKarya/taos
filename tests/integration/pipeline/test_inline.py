@@ -83,14 +83,15 @@ def test_enqueue_only_still_works_while_the_daemon_runs(paths: ProfilePaths) -> 
     assert len(_runs(paths)) == 1
 
 
-def test_inline_is_paper_only(paths: ProfilePaths) -> None:
+def test_inline_outside_paper_needs_the_opt_in(paths: ProfilePaths) -> None:
+    # B57: shadow/live_micro hanya dengan pipeline.inline_live (bawaan mati, perilaku lama).
     shadow = load_config(paths.config).model_copy(update={"mode": "shadow"})
     out = _Lines()
 
     code = run_inline(paths, shadow, "scan-brief", out, source=FakeSource())
 
     assert code == 1
-    assert "paper" in out.text
+    assert "pipeline.inline_live" in out.text
     assert _runs(paths) == []
 
 

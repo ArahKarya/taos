@@ -1,4 +1,4 @@
-"""Konteks bersama toolset market/account/trade/journal.
+"""Konteks bersama toolset market/account/trade/journal (`MarketReader` dari `market_context`).
 
 Semua angka dari model diterima sebagai string desimal (skema JSON), tidak pernah sebagai angka
 JSON, sehingga float tidak bisa masuk ke jalur uang dari sisi LLM.
@@ -8,10 +8,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Protocol
 
-from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.oms.oms import Oms
+from taos.tools.builtin.market_context import MarketReader, require_symbol
 
 DECIMAL_PATTERN = r"^[0-9]+(\.[0-9]+)?$"
 DECIMAL_STRING = {
@@ -19,14 +18,6 @@ DECIMAL_STRING = {
     "pattern": DECIMAL_PATTERN,
     "description": 'decimal number written as a string, e.g. "0.01"',
 }
-
-
-class MarketReader(Protocol):
-    def quote(self, symbol: str) -> PriceQuote | None: ...
-
-    def book(self, symbol: str) -> OrderBook | None: ...
-
-    def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]: ...
 
 
 @dataclass(frozen=True)
@@ -42,10 +33,7 @@ class TradingContext:
     signal_id: str | None = None
 
     def require_symbol(self, symbol: str) -> str:
-        if symbol not in self.symbols:
-            allowed = ", ".join(self.symbols) or "(none configured)"
-            raise ValueError(f"unknown symbol {symbol!r}; tradable symbols: {allowed}")
-        return symbol
+        return require_symbol(self.symbols, symbol)
 
 
 def to_decimal(value: str, name: str) -> Decimal:

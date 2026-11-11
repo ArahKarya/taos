@@ -1109,14 +1109,31 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
   `taos board cancel <run-id> -p <profil>` (idempoten).
 - Tanpa daemon: `taos board run <nama> -p <profil> --inline` mengerjakan run baru itu di
   foreground dengan handler, budget LLM, dan lease yang sama, lalu mencetak status tiap tugas dan
-  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: hanya profil `paper` (shadow/live tetap
-  lewat daemon yang menjaga venue); ditolak tanpa mengantrikan apa pun bila `taos run` sedang
-  memegang profil (pakai perintah tanpa `--inline`); lock profil dipegang selama berjalan, jadi
-  daemon tidak bisa start di tengahnya; loop trading (guardian, sinkron, rekonsiliasi) tidak
-  dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run selesai (exit 0), saat tidak ada
-  lagi yang bisa jalan (budget LLM habis, kunci LLM tidak ada → tugas analis/sintesis tidak punya
-  handler), atau setelah 30 menit; sisa tugas tetap di papan untuk daemon (exit 1). Usulan inline
-  tidak dikirim ke Telegram (operator melihatnya langsung).
+  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: ditolak tanpa mengantrikan apa pun
+  bila `taos run` sedang memegang profil (pakai perintah tanpa `--inline`); loop trading (guardian,
+  sinkron, rekonsiliasi) tidak dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run
+  selesai (exit 0), saat tidak ada lagi yang bisa jalan (budget LLM habis, kill switch aktif, kunci
+  LLM tidak ada → tugas analis/sintesis tidak punya handler), atau setelah 30 menit; sisa tugas
+  tetap di papan untuk daemon (exit 1). Usulan inline tidak dikirim ke Telegram (operator
+  melihatnya langsung).
+  - Profil `paper`: lock profil dipegang selama berjalan (runtime paper dirakit tanpa loop), jadi
+    daemon tidak bisa start di tengahnya.
+  - Profil `shadow`/`live_micro` (B57): **opt-in** dengan `pipeline.inline_live: true` (bawaan
+    mati → ditolak). Tidak ada runtime yang dirakit (tanpa OMS, venue, kunci bursa, signer) dan
+    **lock profil TIDAK dipegang**: daemon dan stop guardian-nya tetap bisa (re)start kapan saja,
+    lalu ikut mengerjakan papan secara aman lewat lease. Harga dari sumber publik venue live
+    (testnet dari testnet). Mode `live` penuh ditolak.
+- Shadow/live_micro (B57), di daemon maupun `--inline`: pekerja papan hanya memegang pembaca pasar
+  baca-saja dan koneksi `trades.db` sendiri (biaya LLM, budget, status kill switch); `.env` disaring
+  ke kunci LLM/riset (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `BRAVE_API_KEY`).
+  Papan hanya boleh memakai `pipeline.live_budget_share` (bawaan `0.5`) dari budget LLM harian
+  profil (R17; di live ikut `llm.live_budget_usd`/rasio ekuitas) — biaya agent dan papan satu
+  ledger, sisa budget selalu untuk agent trading. Kill switch (`taos kill`, global atau venue
+  profil) membuat papan berhenti mengklaim tugas dalam ≤ 5 detik; tugas yang sedang berjalan
+  selesai sebagai usulan. Pekerja yang macet tidak menahan tick, guardian, kill switch, atau RPC
+  (thread sendiri); saat shutdown papan menunggu paling lama 10 detik total, lalu lease pekerja
+  yang macet kedaluwarsa dan tugasnya diambil alih pekerja berikutnya (dihitung satu percobaan
+  gagal).
 - Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
   `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
 - Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Selama tugas

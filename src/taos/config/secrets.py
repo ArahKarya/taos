@@ -87,6 +87,11 @@ class Secrets:
     def available(self) -> frozenset[str]:
         return frozenset(name for name, value in self._values.items() if value)
 
+    def only(self, names: frozenset[str]) -> "Secrets":
+        """Salinan yang hanya memuat `names`: komponen tanpa hak atas kunci lain (mis. papan
+        pipeline, B57) tidak pernah memegang kunci venue maupun token bot."""
+        return Secrets({k: v for k, v in self._values.items() if k in names})
+
     def __repr__(self) -> str:
         return f"Secrets(available={sorted(self.available())})"
 
