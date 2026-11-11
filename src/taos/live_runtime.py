@@ -22,6 +22,7 @@ from taos.config.profile import profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
 from taos.deadman import cancel_open_entries, dead_man_for
+from taos.gateway.outbox import queue_texts
 from taos.journal import db
 from taos.live_hyperliquid import (
     HL_FEE_RATE,
@@ -105,7 +106,9 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     live = _live_venue(
         name, config, paths.env, client_factory, info_factory, source=source, clock=clock
     )
-    deadman = dead_man_for(live.venue, venue_config, clock=clock)
+    deadman = dead_man_for(
+        live.venue, venue_config, clock=clock, notify=_operator_notice(paths.state_db, config)
+    )
     if deadman is not None and reconcile_on_start:
         # Tenggat basi dari run yang crash tidak boleh membatalkan stop yang baru dipasang ulang
         # oleh rekonsiliasi startup (review #124): perbarui dulu. Gagal = hanya log; gerbang
@@ -153,6 +156,19 @@ def _live_venue(  # noqa: PLR0913 - perakitan per exchange
     venue: Venue = ShadowVenue(real) if config.mode == "shadow" else real
     market = source or BinancePublicSource(base_url=_data_url(config, venue_config), clock=clock)
     return _LiveVenue(venue, note, market, LIVE_FEE_RATE)
+
+
+def _operator_notice(state_db: Path, config: TaosConfig) -> Callable[[str], None] | None:
+    """Peringatan dead-man ke outbox Telegram (level errors, #126); None bila notifikasi mati."""
+    telegram = config.gateway.telegram
+    recipients = telegram.allowed_user_ids
+    if telegram.notify_level == "none" or not recipients:
+        return None
+
+    def notify(text: str) -> None:
+        queue_texts(state_db, recipients, [text])
+
+    return notify
 
 
 def _refuse_reused_journal(connection: sqlite3.Connection, venue: str) -> None:

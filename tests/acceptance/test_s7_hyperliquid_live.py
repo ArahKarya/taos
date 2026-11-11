@@ -9,9 +9,11 @@ dan tanpa kunci di log.
 
 import logging
 import os
+import sqlite3
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Any, cast
 
 import ccxt
@@ -487,3 +489,62 @@ def test_market_slippage_above_emergency_is_refused_on_every_build_path(world: W
     with pytest.raises(RuntimeConfigError, match="emergency_slippage_pct"):
         world.build(config=raw)
     assert world.factory_calls == 0
+
+
+# --- (i) operator diberi tahu lewat Telegram saat heartbeat gagal (#126) ----------------------
+
+
+def _outbox(state_db: Path) -> list[tuple[int, str]]:
+    conn = sqlite3.connect(state_db)
+    try:
+        rows = conn.execute("SELECT chat_id, text FROM notify_outbox").fetchall()
+    finally:
+        conn.close()
+    return [(int(r[0]), str(r[1])) for r in rows]
+
+
+def _failing_beats(runtime: TradingRuntime, world: World, count: int) -> None:
+    deadman = runtime.deadman
+    assert isinstance(deadman, DeadManLoop)
+    for _ in range(count):
+        world.fake.fail["scheduleCancel"] = ccxt.RequestTimeout("hyperliquid POST timed out")
+        assert deadman.beat() is False
+
+
+def test_repeated_heartbeat_failures_reach_the_telegram_outbox(world: World) -> None:
+    paths = profile_paths(PROFILE)
+    paths.config.write_text(
+        paths.config.read_text(encoding="utf-8")
+        + "gateway:\n  telegram:\n    allowed_user_ids: [738]\n    notify_level: errors\n",
+        encoding="utf-8",
+    )
+    runtime = world.build()
+    try:
+        _failing_beats(runtime, world, 3)
+        queued = _outbox(paths.state_db)
+    finally:
+        runtime.close()
+
+    assert len(queued) == 1
+    chat_id, text = queued[0]
+    assert chat_id == 738
+    assert "Dead-man switch hl" in text
+    assert "VenueError" in text  # jenis saja; pesan mentah venue tidak dikirim
+    assert SECRET not in text
+
+
+def test_no_outbox_rows_when_notifications_are_off(world: World) -> None:
+    paths = profile_paths(PROFILE)
+    paths.config.write_text(
+        paths.config.read_text(encoding="utf-8")
+        + "gateway:\n  telegram:\n    allowed_user_ids: [738]\n    notify_level: none\n",
+        encoding="utf-8",
+    )
+    runtime = world.build()
+    try:
+        _failing_beats(runtime, world, 3)
+        queued = _outbox(paths.state_db)
+    finally:
+        runtime.close()
+
+    assert queued == []
