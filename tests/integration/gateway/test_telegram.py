@@ -240,6 +240,41 @@ def test_long_replies_are_split(telegram: FakeTelegram) -> None:
     assert [len(m["text"]) for m in telegram.sent] == [4000, 4000, 1000]
 
 
+# --- edit_message (FR-GW-01) --------------------------------------------------------------
+
+
+def test_send_returns_the_message_id_and_edit_replaces_the_text(telegram: FakeTelegram) -> None:
+    adapter = TelegramAdapter(TOKEN, client=telegram.client())
+
+    result = adapter.send(OPERATOR, "Thinking...")
+    adapter.edit_message(OPERATOR, result.message_id or 0, "BTC is flat.")
+
+    assert result.message_id == 1
+    assert telegram.calls[-1] == "editMessageText"
+    assert telegram.edits[0]["chat_id"] == OPERATOR
+    assert telegram.replies() == ["BTC is flat."]
+
+
+def test_long_edit_edits_the_first_chunk_and_sends_the_rest(telegram: FakeTelegram) -> None:
+    adapter = TelegramAdapter(TOKEN, client=telegram.client())
+    placeholder = adapter.send(OPERATOR, "Thinking...")
+
+    adapter.edit_message(OPERATOR, placeholder.message_id or 0, "y" * 5000)
+
+    assert [len(text) for text in telegram.replies()] == [4000, 1000]
+
+
+def test_failed_edit_is_a_clean_error_without_the_token(telegram: FakeTelegram) -> None:
+    adapter = TelegramAdapter(TOKEN, client=telegram.client())
+    telegram.fail_edit = 1
+
+    with pytest.raises(TelegramError, match="editMessageText: HTTP 400") as caught:
+        adapter.edit_message(OPERATOR, 99, "answer")
+
+    assert TOKEN not in str(caught.value)
+    assert telegram.sent == []  # potongan sisa tidak dikirim bila edit pertama gagal
+
+
 # --- layanan di daemon --------------------------------------------------------------------
 
 
@@ -470,8 +505,10 @@ def test_taos_run_routes_free_text_to_the_agent(telegram: FakeTelegram) -> None:
         stop.set()
         thread.join(20)
 
-    assert "Thinking..." in telegram.replies()
-    assert "Market is calm." in telegram.replies()
+    # Placeholder "Thinking..." diedit menjadi jawaban: satu pesan, bukan dua (FR-GW-01).
+    assert telegram.calls.count("sendMessage") == 1
+    assert telegram.edits[0]["text"] == "Market is calm."
+    assert telegram.replies() == ["Market is calm."]
     assert any("free chat on" in line for line in output)
 
 

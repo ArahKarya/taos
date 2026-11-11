@@ -13,7 +13,7 @@ from typing import Any, cast
 
 import httpx
 
-from taos.gateway.base import IncomingMessage
+from taos.gateway.base import IncomingMessage, SendResult
 from taos.obs.logging import register_secret
 
 DEFAULT_BASE_URL = "https://api.telegram.org"
@@ -85,14 +85,30 @@ class TelegramAdapter:
                 messages.append(message)
         return messages
 
-    def send(self, chat_id: int, text: str) -> None:
-        for start in range(0, max(len(text), 1), MAX_TEXT):
-            chunk = text[start : start + MAX_TEXT]
-            self._call(
+    def send(self, chat_id: int, text: str) -> SendResult:
+        message_id: int | None = None
+        for chunk in _chunks(text):
+            result = self._call(
                 "sendMessage",
                 {"chat_id": chat_id, "text": chunk, "disable_web_page_preview": True},
                 timeout=REQUEST_TIMEOUT_S,
             )
+            message_id = _message_id(result)
+        return SendResult(message_id)
+
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        """editMessageText untuk potongan pertama; sisa teks panjang dikirim sebagai pesan baru.
+        Edit gagal -> TelegramError, dan tidak ada potongan sisa yang terkirim (pemanggil
+        mengirim ulang seluruh teks)."""
+        first, *rest = _chunks(text)
+        self._call(
+            "editMessageText",
+            {"chat_id": chat_id, "message_id": message_id, "text": first,
+             "disable_web_page_preview": True},
+            timeout=REQUEST_TIMEOUT_S,
+        )  # fmt: skip
+        if rest:
+            self.send(chat_id, "".join(rest))
 
     def _call(self, method: str, payload: dict[str, object], *, timeout: float) -> object:
         self.retry_after_s = 0
@@ -125,6 +141,17 @@ class TelegramAdapter:
                 status=response.status_code,
             )
         return body.get("result")
+
+
+def _chunks(text: str) -> list[str]:
+    return [text[start : start + MAX_TEXT] for start in range(0, max(len(text), 1), MAX_TEXT)]
+
+
+def _message_id(result: object) -> int | None:
+    if not isinstance(result, dict):
+        return None
+    value = cast("dict[str, Any]", result).get("message_id")
+    return value if isinstance(value, int) else None
 
 
 def _message(raw: object) -> IncomingMessage | None:

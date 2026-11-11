@@ -40,7 +40,7 @@ HELP = (
 class Desk(Protocol):
     """Chat bebas ke agent (AgentDesk); None = LLM tidak dikonfigurasi."""
 
-    def submit(self, message: IncomingMessage) -> str: ...
+    def submit(self, message: IncomingMessage) -> str | None: ...
 
     def interrupt(self, reason: str) -> None: ...
 
@@ -109,7 +109,7 @@ class CommandRouter:
             return "Ignored: message time is ahead of this machine's clock; check NTP on the Pi."
         return None
 
-    def _dispatch(self, message: IncomingMessage) -> str:
+    def _dispatch(self, message: IncomingMessage) -> str | None:
         text = message.text.strip()
         if not text.startswith("/"):
             if self._desk is None:
