@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from taos.config.marketdata_schema import MarketDataConfig
 from taos.config.signer_schema import SignerConfig
 from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
@@ -693,23 +694,6 @@ class DashboardConfig(BaseModel):
                 " in config; pass --bind explicitly for anything else"
             )
         return self
-
-
-class MarketDataConfig(BaseModel):
-    model_config = _FROZEN
-
-    source: Literal["binance_public"] = Field(
-        default="binance_public", description="sumber data pasar (REST publik, tanpa kunci)"
-    )
-    base_url: str | None = Field(
-        default=None, pattern=r"^https://\S+$", description="ganti base URL (testnet/mirror)"
-    )
-    poll_interval_s: int = Field(
-        default=2, gt=0, le=60, strict=True, description="jeda polling harga (detik)"
-    )
-    stale_alert_after_s: int = Field(
-        default=120, gt=0, strict=True, description="peringatan jika harga basi selama ini (detik)"
-    )
 
 
 class ResearchConfig(BaseModel):

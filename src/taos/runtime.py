@@ -48,6 +48,7 @@ from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
 from taos.runtime_dex import dex_source, dex_tokens, jupiter_settings, paper_dex_venue
+from taos.runtime_feeds import build_feeds
 from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
 from taos.venues.paper_dex import QuoteDexVenue
@@ -339,13 +340,9 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
     name, venue, connection, market_source = spec.name, spec.venue, spec.connection, spec.source
     profile = paths.name
     symbols = config.risk.allowlist.get(name, ())
-    interval = config.marketdata.poll_interval_s
-    alert = timedelta(seconds=config.marketdata.stale_alert_after_s)
-    feed = PriceFeed(
-        market_source, symbols, poll_interval_s=interval, stale_alert_after=alert, clock=clock
-    )
-    # Feed terpisah untuk stop guardian (FR-MD-05).
-    guardian_feed = PriceFeed(market_source, symbols, poll_interval_s=1, clock=clock)
+    # Feed terpisah untuk stop guardian (FR-MD-05); WebSocket + fallback REST bila diaktifkan (B51).
+    feed, guardian_feed = build_feeds(config, config.venues[name], market_source, symbols,
+                                      clock=clock)  # fmt: skip
     cache = MarketCache.open(paths.market_db) if with_cache else None
     market = LiveMarket(market_source, feed, cache=cache, clock=clock)
     journal = OmsJournal(connection, clock=clock)

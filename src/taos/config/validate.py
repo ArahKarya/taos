@@ -37,6 +37,25 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_base_currency_limits(config),
         *check_dex(config),
         *check_public_cex(config),
+        *_check_stream(config),
+    ]
+
+
+def _check_stream(config: TaosConfig) -> list[ConfigIssue]:
+    """B51: stream harus kembali ke REST sebelum Risk Engine/guardian menganggap harga basi."""
+    marketdata = config.marketdata
+    if marketdata.transport != "websocket":
+        return []
+    limit = min(config.risk.max_price_age_s, config.risk.stop_attach_timeout_s)
+    if marketdata.stream_stale_after_s < limit:
+        return []
+    return [
+        ConfigIssue(
+            "marketdata.stream_stale_after_s",
+            f"must be < risk.max_price_age_s and risk.stop_attach_timeout_s (min {limit}),"
+            f" got {marketdata.stream_stale_after_s}; otherwise a silent stream blocks orders"
+            " and the guardian before REST takes over",
+        )
     ]
 
 

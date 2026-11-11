@@ -319,6 +319,49 @@ keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasik
 4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
 masuk ke sesi chat yang memanggilnya.
 
+### Data pasar lewat WebSocket (B51, FR-MD-01/05)
+
+Bawaan tetap **REST** (polling `marketdata.poll_interval_s`, guardian tiap 1 s). Stream WebSocket
+publik (gratis, tanpa kunci) bisa diaktifkan per profil untuk Binance spot dan Hyperliquid:
+
+```yaml
+marketdata:
+  transport: websocket        # rest (bawaan) | websocket
+  stream_stale_after_s: 5     # quote stream lebih tua dari ini -> simbol itu kembali ke REST
+  stream_urls: {}             # opsional, per bursa: {binance: wss://..., hyperliquid: wss://...}
+```
+
+- URL bawaan: Binance `wss://data-stream.binance.vision` (endpoint khusus data pasar; nama
+  `stream.binance.com` terkena pembajakan DNS ISP, sertifikatnya tidak cocok), Binance testnet
+  `wss://stream.testnet.binance.vision`, Hyperliquid `wss://api.hyperliquid.xyz/ws`, testnet
+  `wss://api.hyperliquid-testnet.xyz/ws`. Testnet dipilih dari `venues.<nama>.testnet`.
+- Bursa lain (Bybit, OKX, Indodax, Tokocrypto, DEX) tetap REST; log mencatat
+  `no websocket stream for '<bursa>'; using REST`.
+- Agent/risk dan stop guardian punya **koneksi stream sendiri-sendiri** (FR-MD-05): satu koneksi
+  macet tidak membutakan keduanya.
+- **Fail-closed.** Per simbol, stream dipakai hanya bila terhubung dan quote-nya berumur (dari
+  timestamp bursa) <= `stream_stale_after_s`; selain itu simbol itu otomatis di-poll lewat REST dan
+  kembali ke stream begitu stream segar lagi. Quote stream dari koneksi putus tidak pernah dipakai,
+  dan umur selalu dihitung dari timestamp bursa, jadi data basi tetap ditolak Risk Engine.
+  Binance `bookTicker` tidak membawa timestamp; umurnya diambil dari `E` stream `@ticker` terakhir
+  (~1 s), bukan dari waktu tiba.
+- Koneksi diulang otomatis (backoff eksponensial 0.5 s..30 s ber-jitter) bila server menutup,
+  ping/pong gagal, 30 s tanpa pesan, pesan > 64 KiB, atau umur koneksi 23.5 jam (bursa memutus di
+  24 jam). Pesan rusak dilewati (peringatan sekali per koneksi).
+- Config ditolak saat dimuat (`taos run`, `taos doctor`) bila `stream_stale_after_s` >= `risk.max_price_age_s` atau
+  `risk.stop_attach_timeout_s`: REST harus mengambil alih sebelum harga dianggap basi.
+- Peralihan dicatat sekali per episode: `agent feed BTC/USDT: market data transport websocket ->
+  rest (stream stale or down)` lalu `... rest -> websocket`. Status saat ini:
+
+```bash
+sudo -u taos /opt/taos/.venv/bin/taos status -p <profil>
+# market data: agent=websocket guardian=websocket
+#   lainnya: "rest (stream down)", "rest (stream stale: BTC/USDT)", "websocket; rest for ETH/USDT"
+```
+
+Baris itu hanya muncul saat `taos run` hidup (lewat daemon). Cek jalur jaringan sebelum
+mengaktifkan: `curl -sI https://data-stream.binance.vision` harus berhasil dari Pi.
+
 ### Kompresi konteks (F5)
 
 Chat panjang tetap muat: saat riwayat sesi mencapai 50% `llm.context_window` (default 200000),
@@ -952,6 +995,7 @@ lama saat pasar bergejolak.
 | Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
 | Rekonsiliasi `mismatch` | Bagian 6. |
 | Kill switch `clock_drift` / `reconcile:unresolved` | Bagian 6, "Kill switch otomatis". |
+| `market data: ... rest (stream down)` terus | Stream WebSocket tak terjangkau (DNS/firewall); TAOS aman di REST. Cek URL di bagian 6 "Data pasar lewat WebSocket" atau set `transport: rest`. |
 
 ## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
 

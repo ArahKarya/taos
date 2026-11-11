@@ -48,6 +48,11 @@ class DaemonControl:
                 "sync": runtime.syncer.alive(),
                 "reconcile": runtime.reconciler.alive(),
             },
+            # B51: jalur harga aktif (websocket / rest / fallback) per feed.
+            "marketdata": {
+                "agent": runtime.feed.transport(),
+                "guardian": runtime.guardian_feed.transport(),
+            },
         }
         return result
 

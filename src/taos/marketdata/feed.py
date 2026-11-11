@@ -1,7 +1,8 @@
 """Feed harga terakhir per simbol (polling di thread) dan deteksi data basi (FR-MD-03).
 
-Stop guardian memakai instans feed sendiri (FR-MD-05). `StaticFeed` dipakai test, termasuk untuk
-mensimulasikan feed yang macet.
+Stop guardian memakai instans feed sendiri (FR-MD-05). `StreamingPriceFeed` (stream_feed.py,
+B51) memperluas feed ini dengan WebSocket; REST di sini tetap jalur cadangannya. `StaticFeed`
+dipakai test, termasuk untuk mensimulasikan feed yang macet.
 """
 
 import logging
@@ -82,13 +83,25 @@ class PriceFeed(_Latest):
     def running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
+    @property
+    def poll_interval_s(self) -> float:
+        return self._interval
+
     def poll_once(self) -> None:
-        for symbol in self._symbols:
+        for symbol in self._due_symbols():
             try:
                 self.set(self._source.quote(symbol))
             except MarketDataError as exc:
                 _log.warning("quote for %s failed: %s", symbol, exc)
         self._check_alerts()
+
+    def transport(self) -> str:
+        """Jalur data aktif untuk status operator; feed ini selalu polling REST."""
+        return "rest"
+
+    def _due_symbols(self) -> tuple[str, ...]:
+        # Subclass stream (B51) hanya mem-poll simbol yang stream-nya tidak segar.
+        return self._symbols
 
     def stale_symbols(self) -> tuple[str, ...]:
         return tuple(s for s in self._symbols if self.is_stale(s, self._alert_after))

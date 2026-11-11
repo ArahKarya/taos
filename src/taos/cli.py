@@ -325,6 +325,7 @@ def status_command(
     if result.via_daemon:
         runner += " (via daemon)"
     typer.echo(f"kill switch: {kill} | taos run: {runner} | open orders: {result.open_orders}")
+    _echo_transport(result.daemon)
     for position in result.positions:
         typer.echo(
             "  {venue} {symbol} qty={qty} entry={avg_entry} stop={stop} ({stop_mode})".format(
@@ -334,6 +335,14 @@ def status_command(
     for venue, outcome in result.reconciliation.items():
         _echo_reconciliation(profile, venue, outcome)
     _echo_unbooked_fees(profile)
+
+
+def _echo_transport(daemon: dict[str, object] | None) -> None:
+    """Jalur data pasar aktif (B51); hanya diketahui proses `taos run` lewat daemon."""
+    feeds = daemon.get("marketdata") if daemon else None
+    if isinstance(feeds, dict):
+        shown = cast("dict[str, object]", feeds)
+        typer.echo(f"market data: agent={shown.get('agent')} guardian={shown.get('guardian')}")
 
 
 def _echo_unbooked_fees(profile: str) -> None:
