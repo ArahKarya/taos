@@ -62,6 +62,17 @@ Pencarian web bebas mati secara default (`research.web_search: true` + `BRAVE_AP
 Provider OpenAI-compatible: set `llm.provider: openai_compat` (+ `llm.base_url` bila perlu) dan
 `OPENAI_API_KEY` di `.env`.
 
+## Gerbang kualitas (CI)
+
+`scripts/ci.sh` (dan `.github/workflows/ci.yml`) gagal bila salah satu gerbang ini gagal:
+
+| Gerbang | Requirement | Cara gagal |
+|---|---|---|
+| ruff, pyright strict, test arsitektur | lapisan, lisensi, no-float, clean-room, `origin` (FR-SEC-07) | lint/tipe/assert |
+| Coverage per paket (`scripts/check_coverage.py`) | NFR-05: total ≥ 80%, `taos.risk` dan `taos.oms` ≥ 95% | exit 1, `coverage gate FAILED: taos.oms: 94.89% < 95% required` |
+| Latensi Risk Engine (`tests/unit/risk/test_latency.py`) | NFR-04: ≤ 50 ms per intent | p95 dari 400 evaluasi ≥ 25 ms |
+| Audit dependensi (`scripts/audit_deps.py`, pip-audit atas `uv.lock`) | FR-SEC-06 | exit 1 per kerentanan; offline = `skipped: offline` (lulus, kecuali `TAOS_AUDIT_REQUIRED=1`, dipakai GitHub Actions) |
+
 ## Dokumen
 
 | File | Isi |

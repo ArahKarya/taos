@@ -126,7 +126,8 @@ docs/runbook-pi.md              # pasang di Pi, kunci API, jaringan, upgrade, pe
 
 ## Kriteria penerimaan F3
 
-- [ ] CI hijau; coverage `venues/` ≥ 90%, `risk/` dan `oms/` tetap ≥ 95%.
+- [x] CI hijau; coverage `venues/` ≥ 90%, `risk/` dan `oms/` tetap ≥ 95% (93%; 98% dan 96%,
+      2026-11-11; ambang risk/oms kini dipaksa `scripts/check_coverage.py`).
 - [ ] Tidak ada test yang memanggil Binance sungguhan; uji testnet hanya manual atau dengan flag.
 - [ ] Testnet: stop ≤ 10 detik, S6 lulus.
 - [ ] Shadow 7 hari bersih di akun asli (berdampingan dengan paper).

@@ -284,7 +284,8 @@ Mengikuti `docs/06-spesifikasi-cleanroom-research.md` dan B17. Dikerjakan setela
 Status per 2026-11-08 (semua issue milestone F2 ditutup):
 
 - [x] CI hijau: ruff, pyright strict, pytest, test arsitektur (lapisan, no-float risk/oms, origin,
-      satu jalur ke venue, lisensi).
+      satu jalur ke venue, lisensi). Test arsitektur `origin` baru ada di
+      `tests/architecture/test_origin_provenance.py` (2026-11-11, FR-SEC-07).
 - [x] Coverage `src/taos` ≥ 80% (96%); `risk/` (98%) dan `oms/` (95%) ≥ 95%.
 - [x] Invarian 8.4 nomor 1–8 lulus property/simulation test (`tests/unit/risk/test_invariants.py`,
       `tests/integration/oms/test_scenarios.py`).

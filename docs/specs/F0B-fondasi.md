@@ -147,7 +147,8 @@ gagal. Opsi `--json` untuk output mesin.
 ## Kriteria penerimaan F0-B
 
 - [ ] CI hijau: ruff, pyright strict, pytest, test arsitektur.
-- [ ] Coverage `src/taos` ≥ 80%.
+- [x] Coverage `src/taos` ≥ 80% (94%, 2026-11-11; dipaksa `fail_under` dan
+      `scripts/check_coverage.py`).
 - [ ] `taos init demo` lalu `taos doctor --profile demo` lulus di `TAOS_HOME` sementara.
 - [ ] Test redaksi rahasia lulus untuk semua handler log.
 - [ ] Migrasi idempoten; constraint dan Decimal codec teruji.
