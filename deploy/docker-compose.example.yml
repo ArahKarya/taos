@@ -1,0 +1,83 @@
+# TAOS dengan Docker Compose (NFR-07, B55) — CONTOH, opsional. Raspberry Pi tetap memakai systemd.
+#
+# Belum diuji dengan Docker sungguhan di repo ini (lihat docs/runbook-pi.md, "Docker (opsional)").
+#
+#   docker build -t taos:local .
+#   cp deploy/docker-compose.example.yml docker-compose.yml   # sesuaikan TAOS_PROFILE
+#   docker compose up -d run dashboard
+#
+# Prinsip:
+# - Satu image, tiga layanan, tiga user OS (uid berbeda), root filesystem read-only. Yang bisa
+#   ditulis hanya volume TAOS_HOME dan /tmp (tmpfs).
+# - Rahasia tidak lewat `environment:` atau `env_file:`: kunci tetap di `<profil>/.env` (600, milik
+#   uid 10001) di dalam volume, dibaca lewat taos.config.secrets seperti di Pi.
+# - Satu profil = satu pemilik (`run.lock`): jangan jalankan profil yang sama di container dan di
+#   systemd sekaligus.
+# - Volume `taos-home` harus milik 10001:10001 (mis. `docker run --rm -v taos-home:/v alpine
+#   chown -R 10001:10001 /v` sekali), lalu `taos init` dijalankan di dalam container `run`.
+
+x-hardening: &hardening
+  image: taos:local
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: ["/tmp:size=16m,mode=1777"]
+  restart: on-failure
+
+services:
+  run:
+    <<: *hardening
+    user: "10001:10001"
+    # Grup signer (10003): socket signer 660 bisa dicapai agent, kunci signer (600) tidak.
+    group_add: ["10003"]
+    environment:
+      TAOS_PROFILE: paper
+    volumes:
+      - taos-home:/var/lib/taos
+      # Socket signer di path yang sama dengan mode user khusus systemd (docs/signer-solana.md);
+      # read-only: agent hanya menyambung ke socket, kunci (600 milik 10003) tetap tak terbaca.
+      - taos-signer-home:/var/lib/taos-signer:ro
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+
+  dashboard:
+    <<: *hardening
+    # User terpisah, grup taos (10001) untuk membaca journal. Butuh izin grup pada profil dan
+    # -shm/-wal SQLite seperti dijelaskan runbook (Dashboard web, user terpisah). Tanpa langkah
+    # itu, jalankan sebagai "10001:10001".
+    user: "10002:10001"
+    command:
+      - sh
+      - -c
+      - exec taos dashboard --profile "$$TAOS_PROFILE" --bind 0.0.0.0 --allow-wildcard
+    environment:
+      TAOS_PROFILE: paper
+    volumes:
+      - taos-home:/var/lib/taos
+    ports:
+      # Hanya loopback host: akses lewat SSH tunnel atau Tailscale (B46).
+      - "127.0.0.1:8787:8787"
+    healthcheck:
+      disable: true
+
+  signer:
+    <<: *hardening
+    # Tidak ikut `docker compose up` biasa: swap mainnet tetap mati (B45). Aktifkan dengan
+    # `docker compose --profile signer up -d signer`.
+    profiles: ["signer"]
+    # Mode user khusus dari docs/signer-solana.md: TAOS_HOME sendiri (volume terpisah), profil
+    # `signer`, kunci 600 milik 10003, folder signer/ 750 grup 10003, socket 660, dan
+    # `signer.allowed_peer_uids: [10001]`. Volume ini TIDAK di-mount ke dashboard.
+    user: "10003:10003"
+    command: ["taos", "signer", "--profile", "signer"]
+    environment:
+      TAOS_HOME: /var/lib/taos-signer
+    volumes:
+      - taos-signer-home:/var/lib/taos-signer
+    healthcheck:
+      disable: true
+
+volumes:
+  taos-home:
+  taos-signer-home:

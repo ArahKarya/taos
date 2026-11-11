@@ -2,7 +2,7 @@
 
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from decimal import Decimal
 from typing import Any
 
@@ -11,8 +11,9 @@ import pytest
 from taos.config.profile import init_profile
 from taos.config.schema import TaosConfig
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory
-from taos.gateway.base import IncomingMessage
+from taos.gateway.base import IncomingMessage, SendResult
 from taos.gateway.commands import CommandRouter
+from taos.gateway.telegram import TelegramError
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import NormalizedResponse, Usage
 from taos.oms.costs import LlmCostLedger
@@ -77,7 +78,7 @@ def test_free_text_gets_the_agent_reply(runtime: TradingRuntime) -> None:
     finally:
         desk.stop()
 
-    assert "Thinking" in ack
+    assert ack == "Thinking..."
     assert replies == ["BTC is flat today."]
 
 
@@ -127,6 +128,7 @@ def test_spent_budget_refuses_without_calling_the_model(runtime: TradingRuntime)
     finally:
         desk.stop()
 
+    assert reply is not None
     assert "LLM budget" in reply
     assert outbox.sent == []
 
@@ -139,7 +141,8 @@ def test_queue_is_bounded(runtime: TradingRuntime) -> None:
     first = desk.submit(_msg("a"))
     second = desk.submit(_msg("b"))
 
-    assert "Thinking" in first
+    assert first == "Thinking..."
+    assert second is not None
     assert "busy" in second.lower()
 
 
@@ -226,3 +229,117 @@ def test_desk_calls_after_turn_for_background_review(runtime: TradingRuntime) ->
         desk.stop()
 
     assert len(turns) == 2
+
+
+def test_new_ends_the_old_session_through_the_memory_hooks(
+    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from taos.memory.provider import TradeMemoryProvider  # noqa: PLC0415
+
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(TradeMemoryProvider, "sync_turn",
+                        lambda _self, user, _reply: events.append(("sync", user)))  # fmt: skip
+    monkeypatch.setattr(TradeMemoryProvider, "on_session_end",
+                        lambda _self, sid: events.append(("end", sid)))  # fmt: skip
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, say("one"), say("two"))
+    try:
+        desk.submit(_msg("a"))
+        outbox.wait(1)
+        first = desk.session_of(OPERATOR)
+        desk.reset(OPERATOR)
+        desk.submit(_msg("b"))
+        outbox.wait(2)
+        second = desk.session_of(OPERATOR)
+    finally:
+        desk.stop()
+
+    assert first is not None
+    assert second is not None
+    assert events == [("sync", "a"), ("end", first), ("sync", "b"), ("end", second)]
+
+
+# --- placeholder diedit menjadi jawaban (FR-GW-01 edit_message) -------------------------------
+
+
+class Channel:
+    """Adapter tiruan: send mengembalikan id pesan, edit bisa dibuat gagal."""
+
+    def __init__(self, *, fail_send: bool = False, fail_edit: bool = False) -> None:
+        self.sent: list[tuple[int, str]] = []
+        self.edits: list[tuple[int, int, str]] = []
+        self._fail_send = fail_send
+        self._fail_edit = fail_edit
+
+    def send(self, chat_id: int, text: str) -> SendResult:
+        if self._fail_send:
+            raise TelegramError("sendMessage: ConnectError")
+        self.sent.append((chat_id, text))
+        return SendResult(message_id=len(self.sent))
+
+    def edit_message(self, chat_id: int, message_id: int, text: str) -> None:
+        if self._fail_edit:
+            raise TelegramError("editMessageText: HTTP 400 message to edit not found", status=400)
+        self.edits.append((chat_id, message_id, text))
+
+
+def _wait_for(predicate: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + 5
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.02)
+
+
+def test_placeholder_is_edited_into_the_answer(runtime: TradingRuntime) -> None:
+    outbox, channel = Outbox(), Channel()
+    desk = _desk(runtime, outbox, say("BTC is flat today."), placeholder=channel)
+    try:
+        ack = desk.submit(_msg("how is BTC?"))
+        _wait_for(lambda: bool(channel.edits))
+    finally:
+        desk.stop()
+
+    assert ack is None  # placeholder sudah dikirim desk; router tidak membalas lagi
+    assert channel.sent == [(OPERATOR, "Thinking...")]
+    assert channel.edits == [(OPERATOR, 1, "BTC is flat today.")]
+    assert outbox.sent == []
+
+
+def test_failed_edit_falls_back_to_a_new_message(runtime: TradingRuntime) -> None:
+    outbox, channel = Outbox(), Channel(fail_edit=True)
+    desk = _desk(runtime, outbox, say("BTC is flat today."), placeholder=channel)
+    try:
+        desk.submit(_msg("how is BTC?"))
+        replies = outbox.wait(1)
+    finally:
+        desk.stop()
+
+    assert channel.sent == [(OPERATOR, "Thinking...")]
+    assert replies == ["BTC is flat today."]
+
+
+def test_failed_placeholder_keeps_the_old_reply_path(runtime: TradingRuntime) -> None:
+    outbox, channel = Outbox(), Channel(fail_send=True)
+    desk = _desk(runtime, outbox, say("BTC is flat today."), placeholder=channel)
+    try:
+        ack = desk.submit(_msg("how is BTC?"))
+        replies = outbox.wait(1)
+    finally:
+        desk.stop()
+
+    assert ack == "Thinking..."  # router mengirimnya seperti sebelum edit_message ada
+    assert replies == ["BTC is flat today."]
+    assert channel.edits == []
+
+
+def test_monitor_wake_never_edits(runtime: TradingRuntime) -> None:
+    outbox, channel = Outbox(), Channel()
+    desk = _desk(runtime, outbox, say("BTC fell."), placeholder=channel)
+    try:
+        desk.wake(OPERATOR, "wake")
+        replies = outbox.wait(1)
+    finally:
+        desk.stop()
+
+    assert replies == ["BTC fell."]
+    assert channel.sent == []
+    assert channel.edits == []

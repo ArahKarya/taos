@@ -16,7 +16,9 @@ class FakeTelegram:
     updates: list[dict[str, Any]] = field(default_factory=list)
     sent: list[dict[str, Any]] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
+    edits: list[dict[str, Any]] = field(default_factory=list)
     fail_next: int = 0
+    fail_edit: int = 0
     rate_limited: int = 0
     _next_id: int = 1
 
@@ -61,4 +63,17 @@ class FakeTelegram:
         if method == "sendMessage":
             self.sent.append(body)
             return httpx.Response(200, json={"ok": True, "result": {"message_id": len(self.sent)}})
+        if method == "editMessageText":
+            return self._edit(body)
         return httpx.Response(404, json={"ok": False, "description": "Not Found"})
+
+    def _edit(self, body: dict[str, Any]) -> httpx.Response:
+        """Edit mengganti teks pesan terkirim (message_id = urutan di `sent`)."""
+        index = int(body.get("message_id", 0)) - 1
+        if self.fail_edit or not 0 <= index < len(self.sent):
+            self.fail_edit = max(self.fail_edit - 1, 0)
+            error = {"ok": False, "error_code": 400, "description": "Bad Request: message to edit"}
+            return httpx.Response(400, json=error)
+        self.edits.append(body)
+        self.sent[index] = {**self.sent[index], "text": body["text"]}
+        return httpx.Response(200, json={"ok": True, "result": True})

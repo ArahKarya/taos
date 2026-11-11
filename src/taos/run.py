@@ -265,7 +265,7 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
         return None
     adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
     stack.callback(adapter.close)
-    desk = _agent_desk(paths, config, runtime, adapter.send, model)
+    desk = _agent_desk(paths, config, runtime, adapter, model)
     if desk is not None:
         desk.start()
         stack.callback(desk.stop)
@@ -288,7 +288,7 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
     runtime: TradingRuntime,
     stack: ExitStack,
     *,
-    send: Callable[[int, str], None],
+    send: Callable[[int, str], object],
     write: Callable[[str], None],
 ) -> None:
     """Notifikasi FR-GW-05 (F4-4): thread notifier + outbox, terpisah dari jalur trading.
@@ -329,7 +329,7 @@ def _agent_desk(
     paths: ProfilePaths,
     config: TaosConfig,
     runtime: TradingRuntime,
-    send: Callable[[int, str], None],
+    adapter: TelegramAdapter,
     model: ModelClient | None,
 ) -> AgentDesk | None:
     if model is None:
@@ -343,9 +343,10 @@ def _agent_desk(
     # Giliran dari webhook (B54): agent hanya-baca terpisah, tidak pernah toolset trade.
     restricted = build_agent_factory(runtime, config, model, toolsets=restricted_toolsets(config))
     return AgentDesk(
-        factory, send, runtime=runtime, config=config,
+        factory, adapter.send, runtime=runtime, config=config,
         after_turn=reviewer.on_turn if reviewer is not None else None,
         restricted_factory=restricted,
+        placeholder=adapter,  # "Thinking..." diedit menjadi jawaban (FR-GW-01)
     )  # fmt: skip
 
 

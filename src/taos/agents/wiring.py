@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 
-from taos.agents.delegate import DelegationLimits, Delegator, Registrar
+from taos.agents.delegate import BriefObserver, DelegationLimits, Delegator, Registrar
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import Secrets
@@ -42,6 +42,7 @@ def build_delegator(  # noqa: PLR0913 - perakitan, keyword-only
     model: ModelClient,
     parent_session_id: str,
     limits: DelegationLimits | None = None,
+    on_brief: BriefObserver | None = None,
 ) -> Delegator:
     registrars: dict[str, Registrar] = {"market": lambda r: register_market_tools(r, trading)}
     if secrets is not None:
@@ -63,4 +64,5 @@ def build_delegator(  # noqa: PLR0913 - perakitan, keyword-only
         wrap_model=wrap,
         limits=limits,
         budget=lambda: budget_reason(trading.oms, config),
+        on_brief=on_brief,
     )
