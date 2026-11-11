@@ -26,10 +26,10 @@ dari log ini.
 | B18 | 2026-11-04 | Arsitektur F2 | **Sinkron + thread** (lock profil `threading.Lock`); **data pasar REST publik Binance** via httpx (CCXT di F3); **cache OHLCV DuckDB** (`DECIMAL(38,18)`, ekspor Parquet) untuk jangka panjang; **pustaka sinyal bawaan** (nama + parameter), tanpa eksekusi `scripts/*.py` dari folder skill | Detail di `docs/specs/F2-trading-paper.md`. DuckDB satu penulis per proses (cocok dengan P18); skrip kustom ditinjau ulang di F5 |
 | B19 | 2026-11-08 | Lokasi shadow/live (F3) | **Raspberry Pi 5 di rumah**, bukan VPS | `api.binance.com` diblokir DNS di Indonesia: jalur jaringan diatur operator di level Pi; TAOS hanya menyediakan base URL yang bisa diatur dan cek konektivitas, tanpa mengakali blokir di kode. Kepatuhan regulasi tanggung jawab operator. Stop native Binance tetap aktif saat Pi mati |
 | B20 | 2026-11-08 | Uji F3 | **Binance Spot Testnet dulu** (kunci dibuat operator) | Uji stop ≤ 10 detik dan S6 di testnet sebelum shadow di akun asli |
-| B21 | 2026-11-08 | Dead-man notification | **Ditunda ke F4** (Telegram) | Selama F3 pemantauan manual; mitigasi stop native wajib dan systemd `Restart=on-failure` |
+| B21 | 2026-11-08 | Dead-man notification | **Ditunda ke F4** (Telegram) | Selama F3 pemantauan manual; mitigasi stop native wajib dan systemd `Restart=on-failure`. **Pembaruan 2026-11-11:** heartbeat dead-man FR-SCH-06 kini diimplementasikan (`src/taos/heartbeat.py`, opt-in lewat `HEARTBEAT_URL`); lihat catatan di bawah tabel |
 | B22 | 2026-11-09 | Saldo akun di luar TAOS (F3) | **Dicatat sebagai baseline milik operator** saat start pertama di journal yang belum pernah men-trade | Tidak pernah dijual atau dihitung sebagai posisi. Deposit/penarikan berikutnya = mismatch (R5 memblokir order pembuka) sampai operator menerimanya lewat perintah |
 | B23 | 2026-11-09 | Ekuitas untuk batas risiko live (F3) | **Alokasi profil + PnL TAOS**, dibatasi nilai akun sebenarnya | `equity_allocation` (mis. USD 300 di live_micro) + realized + unrealized posisi TAOS. Saldo operator tidak ikut menentukan ukuran order, rugi harian, atau drawdown |
-| B24 | 2026-11-09 | Dead-man notification (F4) | **Ditunda lagi** atas pilihan operator | Pemantauan manual lewat `taos status`; mitigasi stop native wajib dan systemd `Restart=on-failure` tetap |
+| B24 | 2026-11-09 | Dead-man notification (F4) | **Ditunda lagi** atas pilihan operator | Pemantauan manual lewat `taos status`; mitigasi stop native wajib dan systemd `Restart=on-failure` tetap. **Pembaruan 2026-11-11:** sudah diimplementasikan, lihat catatan di bawah tabel |
 | B25 | 2026-11-09 | LLM (F4) | **9router di Pi** lewat provider `openai_compat` (`http://127.0.0.1:20128`) | Kunci `OPENAI_API_KEY` diketik operator di `.env` Pi. Setiap model wajib punya `llm.pricing` (boleh 0), karena R17 menolak pemakaian tanpa harga di luar paper |
 | B26 | 2026-11-09 | RPC daemon (F4) | **Unix socket dibangun sekarang** (FR-CLI-03) | CLI memakai RPC bila daemon hidup; `kill`/`panic` tetap punya jalur darurat langsung |
 | B27 | 2026-11-09 | Telegram (F4) | **Bot API mentah via `httpx`, short-poll**; `python-telegram-bot` LGPL dilarang | `api.telegram.org` diblokir dari jaringan rumah Pi: TAOS hanya menyediakan `gateway.telegram.base_url`; jalur jaringan urusan operator (B19) |
@@ -61,6 +61,14 @@ dari log ini.
 | B53 | 2026-11-12 | Kanal riset RSS + kalender makro (FR-TOOL-06) | **Ditambahkan sebagai kanal riset tambahan** di samping web/github/youtube (B17 tetap berlaku) | Feed publik gratis, allowlist host di config, mati secara default; isi feed diperlakukan sebagai data tak tepercaya |
 | B54 | 2026-11-12 | Webhook masuk (FR-GW-06, FR-SEC-03) | **Hanya membangunkan agent/monitor**, tidak pernah membuat order; rahasia bersama (HMAC), batas laju, bind loopback/Tailscale | Order tetap hanya lewat RiskEngine → OMS; webhook mati secara default |
 | B55 | 2026-11-12 | Image Docker (NFR-07) | **Dockerfile non-root** sebagai alternatif systemd | Pi tetap memakai systemd; image tidak dibangun/di-push otomatis |
+
+**Catatan B21/B24 (2026-11-11).** Dead-man notification (FR-SCH-06) sudah dibangun di
+`src/taos/heartbeat.py` (commit `ede8d09`): daemon mem-ping URL monitor eksternal (`HEARTBEAT_URL`
+di `.env` profil, https saja) hanya selama feed tidak basi, stop guardian menyelesaikan tick, dan
+rekonsiliasi sehat; bila tidak, ping berhenti dan monitor di luar Pi yang memberi alarm. Fitur ini
+opt-in (tanpa URL: mati, dengan peringatan di mode shadow/live_micro). Mitigasi B21/B24 (stop
+native, `Restart=on-failure`) tetap berlaku. Langkah operator: `docs/runbook-pi.md`, bagian
+"Dead-man heartbeat ke monitor eksternal".
 
 ## Topik terbuka (didiskusikan terpisah)
 

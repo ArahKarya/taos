@@ -50,7 +50,10 @@ def runtime() -> Iterator[TradingRuntime]:
 
 
 def _delegator(
-    rt: TradingRuntime, *responses: NormalizedResponse, limits: DelegationLimits | None = None
+    rt: TradingRuntime,
+    *responses: NormalizedResponse,
+    limits: DelegationLimits | None = None,
+    on_brief: Any = None,
 ) -> Delegator:
     ctx = TradingContext(oms=rt.oms, market=rt.market, venue="paper", symbols=("BTC/USDT",))
     return Delegator(
@@ -63,6 +66,7 @@ def _delegator(
             "trade": lambda r: register_trade_tools(r, ctx),
         },
         limits=limits,
+        on_brief=on_brief,
     )  # fmt: skip
 
 
@@ -318,3 +322,53 @@ def test_child_deadline_interrupts_a_stuck_child(runtime: TradingRuntime) -> Non
 
     with pytest.raises(DelegationError, match="analyst failed"):
         delegator.delegate("technical_scanner", "BTC/USDT")
+
+
+# --- FR-MEM-02: on_delegation -----------------------------------------------------------------
+
+
+def test_parent_memory_observes_each_returned_brief_once(runtime: TradingRuntime) -> None:
+    seen: list[tuple[str, str, str]] = []
+    delegator = _delegator(runtime, say(BRIEF), say("not json"),
+                           on_brief=lambda *a: seen.append(a))  # fmt: skip
+
+    delegator.delegate("technical_scanner", "BTC/USDT", question="Trend up?")
+    with pytest.raises(DelegationError):
+        delegator.delegate("technical_scanner", "BTC/USDT", question="Again?")
+
+    assert seen == [("technical_scanner", "Trend up?", "BTC above 20/50 EMA, momentum rising")]
+
+
+def test_failing_brief_observer_does_not_lose_the_brief(runtime: TradingRuntime) -> None:
+    def broken(*_args: str) -> None:
+        raise RuntimeError("provider down")
+
+    delegator = _delegator(runtime, say(BRIEF), on_brief=broken)
+
+    result = delegator.delegate("technical_scanner", "BTC/USDT", question="Trend up?")
+
+    assert AnalystBrief.model_validate(result["brief"]).bias == "bullish"
+
+
+def test_telegram_delegation_reaches_the_memory_hook(
+    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from taos.gateway.agent_chat import build_agent_factory  # noqa: PLC0415
+    from taos.memory.provider import TradeMemoryProvider  # noqa: PLC0415
+
+    seen: list[str] = []
+    monkeypatch.setattr(TradeMemoryProvider, "on_delegation",
+                        lambda _self, role, _goal, _summary: seen.append(role))  # fmt: skip
+    parent_calls = [
+        call("delegate", role="technical_scanner", symbol="BTC/USDT", question="trend?"),
+        say(BRIEF),
+        say("done"),
+    ]
+    factory = build_agent_factory(runtime, runtime.config, ScriptedModelClient(parent_calls))
+    store = SessionStore.open(runtime.paths.state_db)
+    try:
+        factory(store).run_turn("ask the analyst about BTC")
+    finally:
+        store.close()
+
+    assert seen == ["technical_scanner"]

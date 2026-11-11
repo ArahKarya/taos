@@ -150,8 +150,17 @@ Catatan implementasi F7-3 (#130):
 ## Kriteria penerimaan F7
 
 - [ ] Paper DEX dengan quote Jupiter nyata berjalan end-to-end; guardian menutup posisi DEX saat
-      stop tersentuh (test).
-- [ ] Signer menolak transaksi di luar kebijakan (test); kunci tidak pernah di proses agent.
-- [ ] Jalur devnet signer → kirim → konfirmasi lulus (manual/opsional, tanpa dana).
-- [ ] CI hijau; `risk/` dan `oms/` ≥ 95%; tanpa float; review silang B15 bila menyentuh
-      `risk/`/`oms/`.
+      stop tersentuh (test). — bagian test lulus
+      (`tests/acceptance/test_s8_dex.py::test_paper_dex_entry_guardian_close_and_panic`, quote
+      tiruan); jalan sungguhan dengan quote Jupiter publik **belum tercatat**.
+- [x] Signer menolak transaksi di luar kebijakan (test); kunci tidak pernah di proses agent
+      (`tests/acceptance/test_s8_dex.py::test_signer_refuses_out_of_policy_transactions_end_to_end`,
+      `tests/unit/signer/`, `tests/architecture/test_signer_key_isolation.py`).
+- [ ] Jalur devnet signer → kirim → konfirmasi lulus (manual/opsional, tanpa dana). — versi
+      tiruan lulus (`test_s8_dex.py::test_transfer_self_devnet_flow_signs_sends_and_confirms`);
+      run devnet sungguhan (`tests/network/test_devnet_selftest.py`, butuh operator menjalankan
+      `taos signer` dengan SOL faucet) **belum tercatat**.
+- [x] CI hijau; `risk/` dan `oms/` ≥ 95%; tanpa float; review silang B15 bila menyentuh
+      `risk/`/`oms/` (gerbang lokal 2026-11-11 di `chore/housekeeping-gaps`: ruff, ruff format, pyright strict, pytest 3667 lulus termasuk `tests/architecture/`; `scripts/check_coverage.py`: risk 98,06%, oms 96,68%;
+      `tests/architecture/test_no_float_in_finance.py`; tidak ada commit F7 (#125–#137) yang
+      menyentuh `risk/`/`oms/` di riwayat kedua folder itu).

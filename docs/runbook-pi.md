@@ -110,6 +110,36 @@ dicoba lagi tiap 15 detik. Lihat alasannya di `journalctl`.
 Satu profil hanya boleh punya satu pemilik (`run.lock`). Jangan menjalankan profil yang sama di
 laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedang dipakai.
 
+### Docker (opsional, NFR-07, B55)
+
+**Pi tetap memakai systemd** (unit di `deploy/`). Docker hanya alternatif untuk mesin lain (mis.
+VPS x86-64 atau ARM64); image tidak dibangun atau di-push otomatis dan tidak ada registry resmi.
+
+- `Dockerfile` (root repo): multi-stage, `uv sync --frozen --no-dev` dari `uv.lock`, base
+  `python:3.12.x-slim-bookworm` di-pin per tag, user non-root `taos` (uid/gid 10001),
+  `TAOS_HOME=/var/lib/taos` sebagai volume, perintah `taos run --profile $TAOS_PROFILE`
+  (default `paper`), `HEALTHCHECK` = `taos doctor` offline (sama dengan `ExecStartPre`).
+- Tidak ada rahasia di image: `.env` tetap di folder profil di volume (600, milik uid 10001).
+  `.dockerignore` mengecualikan `.git`, `tests`, `.venv`, `profiles`, `*.db`, `.env`, `*.key`.
+- `deploy/docker-compose.example.yml`: layanan `run`, `dashboard` (port hanya `127.0.0.1:8787`),
+  dan `signer` (opt-in lewat `--profile signer`, TAOS_HOME dan volume sendiri) sebagai tiga uid
+  berbeda, root filesystem read-only, `cap_drop: ALL`, `no-new-privileges`.
+
+```bash
+docker build -t taos:local .
+docker volume create taos-home
+docker run --rm -v taos-home:/v alpine chown -R 10001:10001 /v     # sekali
+docker run --rm -it -v taos-home:/var/lib/taos taos:local taos init paper
+docker run -d --name taos-paper -v taos-home:/var/lib/taos -e TAOS_PROFILE=paper taos:local
+docker exec taos-paper taos status --profile paper
+```
+
+`docker stop` mengirim SIGTERM (berhenti rapi, batas 60 detik di compose), sama dengan
+`systemctl stop`. Jangan menjalankan profil yang sama di container dan di systemd sekaligus
+(`run.lock`). Status validasi: Dockerfile dan compose hanya divalidasi statis
+(`tests/unit/test_docker_image.py`, `docker compose config`); belum pernah dibangun dan
+dijalankan di repo ini.
+
 ## 6. Operasi lewat SSH
 
 | Tujuan | Perintah |
@@ -136,6 +166,63 @@ dibatalkan.
 Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
 `taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
+
+### Daemon macet tetapi masih memegang lock profil (FR-CLI-03)
+
+Gejala: `taos kill` mencetak `the running daemon did not confirm (...)`, `taos status` tanpa
+`(via daemon)` tetapi `taos run: pid <n>`, dan (bila dipasang) monitor heartbeat membunyikan
+alarm karena thread stop guardian tidak lagi menyelesaikan tick.
+
+Yang sudah terjadi saat itu:
+
+1. **Kill/panic sudah tercatat di `trades.db`** sebelum RPC dicoba. Status ini tidak bisa hilang
+   dan berlaku untuk proses mana pun: setiap pemeriksaan risiko berikutnya menolak order pembuka
+   (R1), dan monitor kill switch daemon membatalkan order pembuka begitu daemon responsif lagi.
+2. **Tidak ada eksekusi langsung dari CLI** selama daemon memegang `run.lock`. `taos panic` hanya
+   mengeksekusi sendiri bila lock bebas; bila tidak, ia melaporkan PID pemegang lock.
+3. Stop native di venue (Binance, Hyperliquid) tetap melindungi posisi. Stop guardian (DEX,
+   Indodax, Tokocrypto, sebagian paper) **tidak** bekerja selama daemon macet.
+
+Risiko yang tersisa: order pembuka yang sudah menunggu di venue bisa terisi selama daemon macet,
+dan stop proteksinya baru dipasang saat daemon (atau penggantinya) hidup lagi.
+
+Tindakan:
+
+```bash
+sudo systemctl stop taos-run@binance-live        # SIGTERM; lewat 60 detik systemd mengirim SIGKILL
+# atau langsung, bila sudah jelas macet:
+sudo systemctl kill -s SIGKILL taos-run@binance-live
+taos status --profile binance-live               # "taos run: not running" = lock sudah lepas
+```
+
+Lock profil adalah `flock`: OS melepaskannya begitu proses mati, tanpa berkas basi. Sesudah itu:
+
+- `taos panic --profile <p> --yes` dieksekusi **langsung** dari CLI (menutup posisi, membatalkan
+  order), atau
+- `sudo systemctl start taos-run@<p>`: startup merekonsiliasi (fill yang terjadi diadopsi, stop
+  proteksi dipasang ulang bila hilang), lalu monitor kill switch membaca kill dari DB dan
+  membatalkan order pembuka. Kill tetap aktif sampai `taos resume`.
+
+Bila Pi tidak bisa dijangkau sama sekali, batalkan order pembuka lewat aplikasi/web venue.
+
+**Kenapa tidak ada `taos kill --force-direct`.** Membatalkan order di venue dari proses CLI
+selagi daemon macet masih memegang lock tidak terbukti aman dengan dua proses:
+
+- Daemon yang macet biasanya tertahan **di dalam** `oms.lock` (panggilan venue yang tidak
+  kembali). `oms.lock` hanya berlaku di dalam satu proses, jadi CLI tidak bisa menunggu operasi
+  yang sedang berjalan selesai: order berstatus `SUBMITTING` tidak diketahui nasibnya, dan
+  daemon bisa melanjutkan pengiriman setelah CLI selesai membatalkan.
+- Dua proses akan menulis transisi status order yang sama ke journal. Daemon yang bangun lagi
+  bisa menimpa transisi dari CLI berdasarkan keadaan lama, atau CLI terhenti menunggu kunci
+  tulis SQLite bila daemon macet di tengah transaksi.
+- Hyperliquid menandatangani dengan nonce berbasis waktu per API wallet; dua proses yang memakai
+  wallet yang sama bisa menghasilkan nonce bentrok, dan jadwal `scheduleCancel` (B40) dikelola
+  oleh satu pemilik.
+- Runtime live dari CLI harus dirakit di samping runtime daemon (rekonsiliasi, baseline, koneksi
+  feed) tanpa lock yang menjamin satu pemilik; justru itu yang dicegah `run.lock` (B15).
+
+Menghentikan daemon dulu (di atas) memberi hasil yang sama tanpa dua pemilik: OS melepas lock,
+lalu jalur langsung yang sudah ada (`taos panic`) atau startup biasa yang menegakkan kill.
 
 ### Kill switch otomatis: rekonsiliasi dan jam (PRD 8.3 butir 4 dan 5)
 
@@ -281,7 +368,15 @@ taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 
   `/memory` (lihat), `/memory accept <id>`, `/memory reject <id>`, `/memory forget <teks>`;
   di Pi juga `taos memory --profile <p> [accept <id>]`.
 - Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
-  journal ikut dikirim ke agent sebagai blok berpagar.
+  journal ikut dikirim ke agent sebagai blok berpagar. Bila candle 1h tersedia (cache
+  `market.duckdb` milik runtime), blok itu juga memuat maksimal 3 trade lampau yang masuk pada
+  **kondisi pasar serupa** beserta hasilnya (PnL, keluar karena stop-loss/take-profit/close).
+  "Serupa" dihitung kode, bukan LLM: arah tren (EMA20 vs EMA50), bucket RSI14, persentil
+  volatilitas ATR14, dan posisi harga di rentang 50 candle, semuanya dari candle yang sudah tutup
+  sebelum entry (tanpa lookahead). Ini konteks historis, bukan sinyal. Tanpa candle di cache
+  (mis. `taos chat` tanpa toolset trading, atau cache dipegang daemon) bagian ini dilewati.
+- Blok yang sama tidak dikirim ulang dalam satu sesi selama isinya tidak berubah; setelah kompresi
+  konteks atau `/new` dikirim lagi. Sesi `research` tidak pernah mendapat memori.
 - Tiap 10 giliran chat (`memory.review_every`, 0 = mati), review latar belakang dengan model aux
   meninjau trade yang selesai sejak review terakhir lalu menyimpan pelajaran / draft strategi.
   Tanpa trade baru tidak ada panggilan LLM; budget harian tetap dicek; review tidak bisa trading.
@@ -313,11 +408,13 @@ dikirim ke Telegram.
 
 ### Sub-agent analis (F5)
 
-Agent chat Telegram bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
+Agent chat Telegram dan `taos chat` (`--toolsets market,delegate`, perlu mode `paper` karena
+menyalakan runtime) bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
 `macro_news` dan `sentiment` (riset publik). Analis mengembalikan `AnalystBrief` (bias, skor,
 keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasikan lagi, maksimal
 4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
-masuk ke sesi chat yang memanggilnya.
+masuk ke sesi chat yang memanggilnya. Role `whale_onchain` belum ada (belum ada sumber data
+on-chain; B31).
 
 ### Kompresi konteks (F5)
 
@@ -903,6 +1000,26 @@ taos profile promote -p binance-llm --script-profile binance-script
 - `WARNING:` muncul bila strategi `llm_filter`/`llm_full` tidak mengalahkan versi script-nya
   setelah biaya, atau bila tidak ada baseline script tercatat. Peringatan tidak mengubah syarat
   naik mode (tidak memblokir, tidak meloloskan).
+
+### Penurunan mode otomatis setelah kill switch berulang (PRD 9) — tidak diimplementasikan
+
+PRD 9 mengizinkan penurunan mode otomatis (mis. `live_micro` → `shadow`) setelah kill switch
+berulang, opsional. Fitur ini **sengaja tidak dibangun**:
+
+- Tidak ada jalur turun mode yang aman di kode. `taos profile promote` hanya menaikkan mode;
+  penulis baris `mode:` di `promote.py` dipakai untuk shadow → live_micro setelah konfirmasi
+  operator, bukan untuk turun.
+- Mode `shadow` tidak pernah mengirim order (`venues/shadow.py`), termasuk order penutup dan stop
+  pengganti. Menurunkan profil yang masih punya posisi live membuat TAOS tidak bisa lagi keluar
+  dari posisi itu atau memasang ulang stopnya.
+- Perubahan `config.yaml` baru berlaku setelah restart (B12). Daemon yang menulis config-nya
+  sendiri tidak mengubah apa pun sampai restart, sementara kill switch yang aktif sudah memblokir
+  order pembuka sekarang juga (R1).
+
+Pengganti saat ini: kill switch otomatis tetap aktif sampai operator menjalankan `taos resume`,
+dan setiap kill tercatat di journal (`taos journal search -p <p> --kind kill`). Untuk turun ke
+shadow, tutup posisi dulu (`taos panic`), hentikan layanan, ubah `mode:` secara manual, lalu
+start lagi.
 
 ## 7. Upgrade
 

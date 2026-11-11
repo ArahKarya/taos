@@ -198,5 +198,26 @@ Contoh lengkap: `skills/examples/regime-ema-trend-4h/SKILL.md`.
   blok-kompresi-identik (`tests/integration/context/test_compress.py::
   test_oms_block_in_the_compressed_history_is_exact`) lulus.
 
-**F5 selesai 10 Nov 2026** (PR #95-#101 + #102). Catatan sisa: `delegate` belum ada di `taos chat`
-CLI (hanya chat Telegram); kompresi dicek di awal giliran + pemangkasan hasil tool tiap panggilan.
+**F5 selesai 10 Nov 2026** (PR #95-#101 + #102). Kompresi dicek di awal giliran + pemangkasan
+hasil tool tiap panggilan.
+
+**Penutupan celah audit (11 Nov 2026, branch `feat/memory-hooks-delegate`):**
+- FR-MEM-02: hook dipanggil lewat `MemoryManager` (kegagalan tiap provider dicatat, giliran jalan
+  terus): `sync_turn` setelah giliran berstatus `completed` (`Agent.run_turn`, teks operator asli
+  tanpa blok memori); `on_session_end` tepat sekali di `Agent.end_session` (exit `taos chat`,
+  `/new` dan shutdown desk Telegram, sesi strategi); `on_pre_compress` sekali di
+  `Compressor.maybe_compact` setelah diputuskan memadatkan dan sebelum model aux meringkas (teks
+  yang dikembalikan disimpan berpagar di pesan ringkasan); `on_delegation(role, goal, summary)`
+  saat brief child valid kembali (`Delegator`, Telegram + CLI). Signature `on_delegation` kini
+  mengamati hasil child; child tetap tanpa memori. `NotesProvider`: hook no-op (catatan hanya
+  ditulis eksplisit lewat tool, B29). `TradeMemoryProvider`: blok per simbol tidak diulang dalam
+  sesi (ditandai terkirim di `sync_turn`, dilupakan di `on_pre_compress`/`on_session_end`);
+  `on_delegation` no-op (brief bukan fakta trade). `initialize` belum dipanggil (belum ada
+  provider yang butuh).
+- FR-MEM-03: `memory/similar.py`, kondisi pasar serupa deterministik dari candle 1h tertutup
+  sebelum entry (`LiveMarket.closed_candles`): bucket tren EMA20/50, RSI14, persentil ATR14/close,
+  posisi di rentang 50 candle; jarak = jumlah selisih bucket, ditampilkan bila <= 1 (maks 3, plus
+  PnL dan alasan keluar dari role order penutup). Dihitung saat dibutuhkan dari cache: tanpa
+  migrasi journal.
+- FR-SUB-01: `delegate` tersedia di `taos chat` lewat `build_delegator` yang sama dengan Telegram.
+  `whale_onchain` tetap ditunda ke F7 (belum ada sumber data on-chain).
