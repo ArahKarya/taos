@@ -146,9 +146,9 @@ guardian, operator, panic) tetap jalan. Notifikasi Telegram level `errors` mengi
 
 | Pemicu | Kapan | Ambang di `risk:` |
 |---|---|---|
-| `reconcile:unresolved` | Selisih rekonsiliasi non-dust masih teramati 5 menit setelah mismatch pertama. `ok` atau `dust_only` mereset hitungan. Dust tidak pernah memicu. Rekonsiliasi yang gagal (`error`) tidak mereset dan tidak memicu. | `reconcile_kill_after_s: 300` |
-| `clock_drift` | Jam Pi berbeda > 5 detik dari jam server venue pada 2 pengukuran beruntun. Pengukuran berjalan tiap 60 detik. Fetch yang gagal atau terlalu lambat tidak dihitung. | `max_clock_drift_s: 5` |
-| `risk_state:unreadable` | Saat start, state cooldown/pemutus sirkuit di `trades.db` tidak bisa dibaca (baris rusak). | — |
+| `reconcile:unresolved` | Selisih rekonsiliasi non-dust masih teramati 5 menit setelah mismatch pertama. `ok` atau `dust_only` mereset hitungan. Dust tidak pernah memicu. Rekonsiliasi yang gagal (`error`) tidak membuka dan tidak menutup episode, tetapi episode yang sudah terbuka tetap dinilai: rentetan `error` tidak menahan kill. | `reconcile_kill_after_s: 300` |
+| `clock_drift` | Jam Pi berbeda > 5 detik dari jam server venue pada 2 pengukuran beruntun. Pengukuran berjalan tiap 60 detik. Request jam berjalan di luar lock OMS dengan batas 3 detik, jadi endpoint yang macet tidak menahan stop guardian atau exit. Fetch yang gagal, lewat batas, atau terlalu lambat tidak dihitung. | `max_clock_drift_s: 5` |
+| `risk_state:unreadable` | Saat start, state cooldown/pemutus sirkuit di `trades.db` tidak bisa dibaca. Isi rusak: hanya kunci yang rusak dihapus dan isinya dicatat di log (`dropped unreadable risk state <kunci>`), jadi setelah resume, restart berikutnya tidak mengunci lagi. Gagal baca (DB terkunci, tabel hilang): dicoba 3×, lalu kill tanpa menghapus apa pun (`could not be read`). | — |
 
 Jam hanya diperiksa di venue yang punya jam server yang andal. Saat ini hanya Binance (live dan
 shadow). Paper tidak diperiksa. Hyperliquid dan Solana juga tidak diperiksa, karena timestamp lain
@@ -170,6 +170,11 @@ Setelah resume, pemicu tidak langsung menyala lagi. Rekonsiliasi menghitung ulan
 mismatch pertama yang teramati **sesudah** resume. Jam butuh 2 pengukuran buruk baru (± 2 menit).
 Jadi, jika penyebabnya belum selesai, kill switch akan menyala lagi. Selama mismatch masih ada,
 order pembuka tetap ditolak R5.
+
+Episode mismatch tersimpan di `trades.db`, jadi restart tidak mereset 5 menitnya. Akibatnya,
+mismatch yang belum selesai sejak **sebelum** restart (dan belum di-resume operator) bisa langsung
+memicu kill switch pada mismatch pertama yang teramati setelah restart. Ini disengaja: restart
+bukan cara untuk menunda pemicu.
 
 Cooldown transient (60 detik) dan pemutus sirkuit (penolakan policy dalam 10 menit, error venue
 beruntun) disimpan di `trades.db` (tabel `risk_state`). Restart tidak mengosongkannya. Cooldown

@@ -7,12 +7,15 @@ selisih yang dibiarkan tidak diam-diam menjadi keadaan normal.
 Episode dihitung dari baris `reconciliations` (sudah persisten, jadi tahan restart):
 - mulai di mismatch pertama setelah hasil `ok`/`dust_only` terakhir; `ok` dan `dust_only` menutup
   episode (dust tidak pernah memicu);
-- `error` tidak membuka maupun menutup episode: rekonsiliasi gagal tidak membuktikan apa pun;
+- `error` tidak membuka maupun menutup episode: rekonsiliasi gagal tidak membuktikan apa pun,
+  tetapi episode yang sudah terbuka tetap dinilai, jadi rentetan error tidak menahan kill;
 - resume operator (kill switch global dimatikan) membuka jendela baru: hanya mismatch yang diamati
   SETELAH resume yang dihitung, sehingga operator mendapat `kill_after` penuh untuk memperbaikinya
   sebelum terkunci lagi (sejalan dengan `loss_limits`: resume operator tidak langsung ditimpa).
 
-Hanya dievaluasi saat rekonsiliasi baru saja mengamati mismatch (pengukuran, bukan tebakan).
+Dinilai setelah putaran `mismatch` atau `error`; tanpa mismatch yang tercatat tidak ada episode.
+Episode dari sebelum restart ikut dihitung: mismatch pertama yang teramati setelah restart bisa
+langsung memicu bila episodenya sudah lebih tua dari `kill_after`.
 """
 
 import logging

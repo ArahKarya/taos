@@ -1,5 +1,6 @@
 """Koneksi SQLite dan migrasi SQL bernomor untuk `trades.db` dan `state.db`."""
 
+import itertools
 import re
 import sqlite3
 from collections.abc import Generator
@@ -7,6 +8,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Literal, get_args
 
@@ -22,6 +24,10 @@ CREATE TABLE IF NOT EXISTS schema_version (
     applied_at TEXT NOT NULL
 )
 """
+
+
+class DuplicateMigrationError(RuntimeError):
+    """Dua file migrasi memakai nomor versi yang sama di satu jenis database."""
 
 
 class SchemaTooNewError(RuntimeError):
@@ -65,17 +71,32 @@ def connect(path: Path, *, check_same_thread: bool = True) -> sqlite3.Connection
     return conn
 
 
-def load_migrations(kind: DatabaseKind) -> list[Migration]:
-    """Baca file `NNNN_nama.sql` dari paket `taos.journal.migrations.<kind>`, urut nomor."""
-    folder = resources.files("taos.journal.migrations").joinpath(_check_kind(kind))
+def load_migrations(kind: DatabaseKind, *, folder: Traversable | None = None) -> list[Migration]:
+    """Baca file `NNNN_nama.sql` dari paket `taos.journal.migrations.<kind>`, urut nomor.
+
+    `folder` hanya untuk test. Nomor ganda ditolak: `apply_one` akan menganggap file kedua
+    "sudah diterapkan proses lain" dan melewatinya tanpa suara (review B15, H1).
+    """
+    source = folder or resources.files("taos.journal.migrations").joinpath(_check_kind(kind))
     migrations: list[Migration] = []
-    for entry in folder.iterdir():
+    for entry in source.iterdir():
         match = _MIGRATION_FILE.match(entry.name)
         if match is None:
             continue
         sql = entry.read_text(encoding="utf-8")
         migrations.append(Migration(int(match.group(1)), match.group(2), sql))
-    return sorted(migrations, key=lambda m: m.version)
+    ordered = sorted(migrations, key=lambda m: (m.version, m.name))
+    _refuse_duplicates(ordered)
+    return ordered
+
+
+def _refuse_duplicates(ordered: list[Migration]) -> None:
+    for previous, current in itertools.pairwise(ordered):
+        if previous.version == current.version:
+            raise DuplicateMigrationError(
+                f"migration {current.version:04d} is defined twice:"
+                f" {previous.name} and {current.name}; renumber one of them"
+            )
 
 
 def current_version(conn: sqlite3.Connection) -> int:

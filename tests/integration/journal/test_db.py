@@ -167,6 +167,48 @@ def test_migration_files_are_numbered_without_gaps() -> None:
         assert versions == list(range(1, len(versions) + 1))
 
 
+def test_duplicate_migration_version_is_refused(tmp_path: Path) -> None:
+    """Dua file bernomor sama: `apply_one` akan menganggap yang kedua "kalah balapan" dan
+    melewatinya diam-diam. Harus gagal keras saat dimuat (review B15, H1)."""
+    (tmp_path / "0001_first.sql").write_text("CREATE TABLE a (x INTEGER);", encoding="utf-8")
+    (tmp_path / "0002_left.sql").write_text("CREATE TABLE b (x INTEGER);", encoding="utf-8")
+    (tmp_path / "0002_right.sql").write_text("CREATE TABLE c (x INTEGER);", encoding="utf-8")
+
+    with pytest.raises(db.DuplicateMigrationError, match=r"0002.*left.*right"):
+        db.load_migrations("trades", folder=tmp_path)
+
+
+def test_migrations_load_from_an_explicit_folder(tmp_path: Path) -> None:
+    (tmp_path / "0001_first.sql").write_text("CREATE TABLE a (x INTEGER);", encoding="utf-8")
+    (tmp_path / "notes.txt").write_text("ignored", encoding="utf-8")
+
+    assert [(m.version, m.name) for m in db.load_migrations("trades", folder=tmp_path)] == [
+        (1, "first")
+    ]
+
+
+def test_v9_trades_db_upgrades_to_risk_state(tmp_path: Path) -> None:
+    """Journal yang sudah di versi 9 (solana_finality) naik ke 10 dan mendapat `risk_state`."""
+    path = tmp_path / "trades.db"
+    conn = db.connect(path)
+    old = [m for m in db.load_migrations("trades") if m.version <= 9]
+    db.apply_migrations(conn, old)
+    assert db.current_version(conn) == 9
+    assert "risk_state" not in _tables(conn)
+    conn.close()
+
+    conn = db.open_database(path, "trades")
+    names = dict(conn.execute("SELECT version, name FROM schema_version").fetchall())
+    tables = _tables(conn)
+    indexes = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")}
+    conn.close()
+
+    assert names[9] == "solana_finality"
+    assert names[10] == "risk_state"
+    assert "risk_state" in tables
+    assert "idx_reconciliations_venue_at" in indexes
+
+
 # --- constraint ----------------------------------------------------------------------------
 
 
@@ -453,3 +495,18 @@ def test_database_newer_than_code_is_rejected(tmp_path: Path) -> None:
 
     with pytest.raises(db.SchemaTooNewError, match="999"):
         db.open_database(path, "trades")
+
+
+def test_risk_state_migration_tolerates_an_existing_table(tmp_path: Path) -> None:
+    """0010 memakai IF NOT EXISTS: journal yang sudah punya tabel itu tetap bisa naik versi."""
+    path = tmp_path / "trades.db"
+    db.open_database(path, "trades").close()
+    conn = db.connect(path)
+    conn.execute("DELETE FROM schema_version WHERE version = 10")
+    conn.close()
+
+    conn = db.open_database(path, "trades")
+    version = db.current_version(conn)
+    conn.close()
+
+    assert version == 10

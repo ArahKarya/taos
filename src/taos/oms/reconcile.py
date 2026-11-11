@@ -219,7 +219,9 @@ class ReconcileLoop(Periodic):
         if not self._due():
             return None
         status = self._run_once(self._oms)
-        if status == "mismatch":
+        # `error` ikut dinilai (review B15 L2): episode yang terbuka tetap berumur walaupun
+        # rekonsiliasi gagal terus. `ok`/`dust_only` sudah menutupnya, jadi tidak perlu dinilai.
+        if status in {"mismatch", "error"}:
             self._enforce_timeout()
         return status
 

@@ -307,6 +307,7 @@ def test_corrupt_values_are_unreadable(stack: Stack, key: str, value: str) -> No
 
     assert guards.cooldown_until is None
     assert stack.killswitch.state().global_mode == "kill"
+    assert key not in _rows(stack)  # direparasi: restart berikutnya tidak mengunci lagi
 
 
 def test_unreadable_state_does_not_downgrade_panic(stack: Stack) -> None:
@@ -358,3 +359,145 @@ def test_failed_statement_rolls_back_its_own_transaction(
     assert stack.conn.in_transaction is False
     assert guards.cooldown_until == stack.clock()
     assert "persisting risk state cooldown_until failed" in caplog.text
+
+
+# --- M1 (review B15): reparasi state rusak, gagal baca sementara ------------------------------
+
+
+def _rows(stack: Stack) -> dict[str, str]:
+    rows = stack.conn.execute("SELECT key, value_json FROM risk_state WHERE scope = 'paper'")
+    return {str(k): str(v) for k, v in rows.fetchall()}
+
+
+def _kills(stack: Stack) -> int:
+    return stack.conn.execute(
+        "SELECT COUNT(*) FROM kill_switch_events WHERE action = 'on'"
+    ).fetchone()[0]
+
+
+def test_corrupt_key_is_dropped_and_readable_keys_are_kept(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    for _ in range(3):
+        _policy_rejection(stack)
+    _store(stack, "venue_errors", '{"streak": 4}')
+    _store(stack, "cooldown_until", "not json")
+
+    with caplog.at_level(logging.ERROR, logger="taos.oms"):
+        guards = _guards(stack)
+
+    assert guards.cooldown_until is None
+    assert guards.venue_error() is True  # streak 4 yang terbaca tetap dipakai
+    assert set(_rows(stack)) == {"policy_rejections", "venue_errors"}
+    assert len(json.loads(_rows(stack)["policy_rejections"])["events"]) == 3
+    assert stack.killswitch.state().global_mode == "kill"
+    assert "dropped unreadable risk state cooldown_until" in caplog.text
+    assert "not json" in caplog.text
+
+
+def test_readable_keys_parsed_before_a_corrupt_one_are_kept(stack: Stack) -> None:
+    _stale_rejection(stack)  # cooldown_until terbaca (urutan kunci: cooldown < venue_errors)
+    _store(stack, "venue_errors", "garbage")
+
+    guards = _guards(stack)
+
+    assert guards.cooldown_until == stack.clock() + timedelta(seconds=60)
+    assert set(_rows(stack)) == {"cooldown_until"}
+
+
+def test_resume_after_a_repaired_state_stays_resumed_across_restart(
+    stack: Stack, tmp_path: Path
+) -> None:
+    _store(stack, "venue_errors", '{"streak": "many"}')
+
+    first = _restart(stack, tmp_path)
+    assert first.killswitch.state().global_mode == "kill"
+    first.killswitch.deactivate(actor="operator:cli")
+    second = _restart(first, tmp_path)
+    try:
+        mode = second.killswitch.state().global_mode
+        kills = _kills(second)
+    finally:
+        second.conn.close()
+
+    assert mode is None
+    assert kills == 1
+
+
+class FlakyConnection:
+    """Koneksi yang gagal membaca `risk_state` sebanyak `failures` kali (DB terkunci dsb.)."""
+
+    def __init__(self, conn: sqlite3.Connection, failures: int) -> None:
+        self._conn = conn
+        self.failures = failures
+
+    @property
+    def in_transaction(self) -> bool:
+        return self._conn.in_transaction
+
+    def execute(self, sql: str, params: tuple[object, ...] = ()) -> sqlite3.Cursor:
+        if sql.startswith("SELECT key, value_json FROM risk_state") and self.failures > 0:
+            self.failures -= 1
+            raise sqlite3.OperationalError("database is locked")
+        return self._conn.execute(sql, params)
+
+
+def _flaky_guards(stack: Stack, failures: int, sleeps: list[float]) -> RiskGuards:
+    flaky = FlakyConnection(stack.conn, failures)
+    return restore_guards(flaky, "paper", stack.config.risk, stack.killswitch,  # type: ignore[arg-type]
+                          clock=stack.clock, actor="system", sleep=sleeps.append)  # fmt: skip
+
+
+def test_transient_read_failure_is_retried(stack: Stack) -> None:
+    _stale_rejection(stack)
+    sleeps: list[float] = []
+
+    guards = _flaky_guards(stack, 1, sleeps)
+
+    assert guards.cooldown_until is not None
+    assert len(sleeps) == 1
+    assert stack.killswitch.state().global_mode is None
+
+
+def test_persistent_read_failure_kills_once_without_deleting(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    _stale_rejection(stack)
+    before = _rows(stack)
+    sleeps: list[float] = []
+
+    with caplog.at_level(logging.ERROR, logger="taos.oms"):
+        guards = _flaky_guards(stack, 99, sleeps)
+
+    assert guards.cooldown_until is None
+    assert stack.killswitch.state().global_mode == "kill"
+    assert _kills(stack) == 1
+    assert _rows(stack) == before  # tidak ada yang dihapus: isinya mungkin baik
+    assert len(sleeps) == 2  # 3 percobaan
+    assert "could not be read" in caplog.text
+
+
+def test_missing_table_kills_without_raising(stack: Stack) -> None:
+    stack.conn.execute("DROP TABLE risk_state")
+
+    guards = restore_guards(stack.conn, "paper", stack.config.risk, stack.killswitch,
+                            clock=stack.clock, actor="system", sleep=lambda _s: None)  # fmt: skip
+
+    assert guards.cooldown_until is None
+    assert stack.killswitch.state().global_mode == "kill"
+
+
+def test_failed_repair_is_logged_and_still_kills(
+    stack: Stack, caplog: pytest.LogCaptureFixture
+) -> None:
+    _store(stack, "cooldown_until", "nope")
+    stack.conn.execute(
+        "CREATE TRIGGER no_delete BEFORE DELETE ON risk_state BEGIN"
+        " SELECT RAISE(ABORT, 'read-only'); END"
+    )
+
+    with caplog.at_level(logging.ERROR, logger="taos.oms"):
+        _guards(stack)
+
+    assert stack.killswitch.state().global_mode == "kill"
+    assert "repairing risk state failed" in caplog.text

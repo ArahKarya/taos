@@ -6,8 +6,9 @@ hanya dari pengukuran: dua pengukuran beruntun di atas ambang; data yang hilang 
 
 import logging
 import threading
+import time
 from collections.abc import Iterator
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -16,6 +17,7 @@ import pytest
 from taos.oms.clock_drift import (
     CLOCK_CHECK_INTERVAL_S,
     CLOCK_DRIFT_TRIGGER,
+    FETCH_TIMEOUT_S,
     MAX_CLOCK_DRIFT_S,
     ClockDriftMonitor,
     server_clock_of,
@@ -243,19 +245,79 @@ def test_kill_leaves_exits_working(stack: Stack) -> None:
     assert closed.accepted, closed.reason
 
 
-def test_venue_is_asked_under_the_profile_lock(stack: Stack) -> None:
-    """Oms.lock: semua akses venue diserialkan; thread lain tidak bisa masuk saat mengukur."""
+def test_venue_is_asked_outside_the_profile_lock(stack: Stack) -> None:
+    """Review B15 M2: endpoint jam yang macet tidak boleh menahan guardian/submit/exit."""
     seen: list[bool] = []
 
     def server_time() -> datetime:
-        probe = threading.Thread(target=lambda: seen.append(stack.oms.lock.acquire(timeout=0)))
-        probe.start()
-        probe.join()
+        def probe() -> None:
+            got = stack.oms.lock.acquire(timeout=1)
+            seen.append(got)
+            if got:
+                stack.oms.lock.release()
+
+        thread = threading.Thread(target=probe)
+        thread.start()
+        thread.join()
         return stack.clock()
 
     ClockDriftMonitor(stack.oms, server_time, clock=stack.clock).tick()
 
-    assert seen == [False]
+    assert seen == [True]
+
+
+def test_hung_venue_clock_does_not_delay_exits_and_times_out(stack: Stack) -> None:
+    assert stack.buy("0.1").accepted
+    release = threading.Event()
+    calls: list[int] = []
+
+    def hung() -> datetime:
+        calls.append(1)
+        release.wait(10)
+        return stack.clock()
+
+    monitor = ClockDriftMonitor(stack.oms, hung, clock=stack.clock, fetch_timeout_s=0.3)
+    results: list[object] = []
+    ticking = threading.Thread(target=lambda: results.append(monitor.tick()))
+    try:
+        ticking.start()
+        time.sleep(0.05)  # tick sedang menunggu venue
+        started = time.monotonic()
+        closed = stack.oms.close_position("paper", SYMBOL, origin="guardian", reason="stop hit")
+        close_took = time.monotonic() - started
+        ticking.join(5)
+        stack.clock.advance(CLOCK_CHECK_INTERVAL_S)
+        started = time.monotonic()
+        second = monitor.tick()  # request pertama masih menggantung: tidak menumpuk
+        second_took = time.monotonic() - started
+    finally:
+        release.set()
+        monitor.stop()
+
+    assert closed is not None
+    assert closed.accepted, closed.reason
+    assert close_took < 0.25
+    assert results == [None]  # timeout = tidak ada data, bukan pemicu
+    assert second is None
+    assert second_took < 0.15  # dilewati langsung, tidak antre di belakang request macet
+    assert calls == [1]
+    assert stack.killswitch.state().global_mode is None
+
+
+def test_fetch_timeout_default_is_short() -> None:
+    assert FETCH_TIMEOUT_S == 3
+
+
+def test_negative_round_trip_is_not_a_measurement(stack: Stack) -> None:
+    """L1: jam lokal melompat mundur di tengah request (Pi tanpa RTC)."""
+
+    def stepped_back() -> datetime:
+        stack.clock.advance(-30)
+        return stack.clock()
+
+    monitor = ClockDriftMonitor(stack.oms, stepped_back, clock=stack.clock)
+
+    assert monitor.tick() is None
 
 
 def test_naive_server_timestamp_is_missing_data(stack: Stack) -> None:
@@ -297,13 +359,24 @@ def test_binance_and_binance_shadow_have_a_server_clock() -> None:
     assert shadowed().tzinfo is not None
 
 
-def test_binance_server_time_without_a_timestamp_is_an_error() -> None:
+@pytest.mark.parametrize("body", [{}, {"serverTime": "0"}, {"serverTime": "-5"},
+                                  {"serverTime": "١٢٣٤"}, {"serverTime": "12.5"}])  # fmt: skip
+def test_binance_server_time_without_a_valid_timestamp_is_an_error(body: object) -> None:
+    """L4: hanya digit ASCII; `str.isdigit` juga menerima digit Arab-Indik yang dibaca int()."""
     fake = FakeBinance(usdt="100")
-    fake.public_get_time = lambda _params: {}  # type: ignore[method-assign]
+    fake.public_get_time = lambda _params: body  # type: ignore[method-assign]
     venue = BinanceVenue("binance", fake, ("BTC/USDT",))
 
     with pytest.raises(VenueError):
         venue.server_time()
+
+
+def test_binance_server_time_is_exact_to_the_millisecond() -> None:
+    fake = FakeBinance(usdt="100")
+    fake.public_get_time = lambda _params: {"serverTime": 1762225200999}  # type: ignore[method-assign]
+    venue = BinanceVenue("binance", fake, ("BTC/USDT",))
+
+    assert venue.server_time() == datetime(2025, 11, 4, 3, 0, 0, 999000, tzinfo=UTC)
 
 
 def test_binance_server_time_network_error_is_a_venue_error() -> None:

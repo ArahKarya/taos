@@ -114,14 +114,16 @@ def test_errors_do_not_reset_an_open_episode(stack: Stack) -> None:
     assert stack.killswitch.state().global_mode == "kill"
 
 
-def test_only_an_observed_mismatch_triggers(stack: Stack) -> None:
-    """Episode terbuka > 5 menit, tetapi rekonsiliasi terakhir gagal: tidak ada pengukuran baru."""
+def test_error_streak_does_not_suppress_the_timeout(stack: Stack) -> None:
+    """Review B15 L2: rekonsiliasi yang terus gagal tidak boleh menahan kill 5 menit."""
     script = Script()
     loop = _loop(stack, script)
 
-    _run(stack, loop, script, ["mismatch"] + ["error"] * 8)
-
+    _run(stack, loop, script, ["mismatch"] + ["error"] * 4)  # t = 0..240 s
     assert stack.killswitch.state().global_mode is None
+    _run(stack, loop, script, ["error"])  # t = 300 s
+
+    assert stack.killswitch.state().global_mode == "kill"
 
 
 def test_operator_resume_starts_a_fresh_window(stack: Stack) -> None:
