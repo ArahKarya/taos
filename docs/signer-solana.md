@@ -242,13 +242,48 @@ RPC/quote sama sekali.
    sah, tepat satu instruksi Jupiter dengan program statis, dan data route-nya terdekode penuh.
    Paling banyak 2 permintaan boleh sedang berjaringan bersamaan; sisanya ditolak "signer busy".
 
-**Asumsi kesetaraan pemotongan leg (review ulang M2).** Signer memotong leg variabel (Raydium
-CLMM, Meteora DLMM) pada **alamat program Jupiter pertama setelah jumlah akun tetap IDL**. Ini
-diambil dari pola transaksi nyata, bukan dari kode program Jupiter (tertutup). Pemeriksaan di atas
-hanya bermakna bila pemotongan ini **sama** dengan cara program Jupiter on-chain memotong remaining
-accounts. Bila Jupiter memotong berbeda (mis. menghitung tick/bin array dari data pool, atau
-menerima alamat Jupiter di tengah leg), transaksi rakitan bisa membuat signer memeriksa akun di
-leg yang salah. Asumsi ini wajib diuji sebelum swap diaktifkan (daftar di bawah).
+**Kesetaraan pemotongan leg (review ulang M2): diuji dengan simulasi mainnet, 2026-11-11.** Signer
+memotong leg variabel (Raydium CLMM, Meteora DLMM) pada **alamat program Jupiter pertama setelah
+jumlah akun tetap IDL**. Program Jupiter tertutup, jadi ini diuji perilaku (black-box) terhadap
+program on-chain yang sebenarnya:
+
+- **Cara.** 7 transaksi Jupiter segar (lite-api `quote` + `swap`, dibatasi `dexes=`) dibangun
+  untuk **alamat publik** hot wallet bursa `9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM` (sudah
+  memegang SOL/USDC; tanpa kunci, tidak pernah ditandatangani atau dikirim), lalu
+  `simulateTransaction` di RPC mainnet publik (`sigVerify: false`, `replaceRecentBlockhash: true`,
+  `innerInstructions: true`). Cakupan: Whirlpool, Raydium CLMM, Meteora DLMM tunggal; split 3-leg
+  (DLMM+DLMM+Whirlpool, DLMM+DLMM+CLMM); `shared_accounts_route` multi-hop (CLMM×2, CLMM×3,
+  DLMM→Whirlpool). Dari tiap transaksi dirakit hingga 13 varian yang **hanya** mengubah daftar
+  indeks akun instruksi Jupiter (70 simulasi): terminator dini, alamat Jupiter di slot akun tetap
+  (writable dan read-only), akun/terminator tambahan setelah leg Whirlpool, leg bergeser satu,
+  terminator ganda/hilang, batas leg maju/mundur, tick/bin array dipindah ke leg berikutnya,
+  dibuang, atau digandakan. Rekaman: `tests/fixtures/jupiter_leg_split.json`; uji offline
+  `tests/unit/signer/test_jupiter_leg_split.py`; uji ulang berjaringan
+  `tests/network/test_jupiter_leg_split_sim.py` (`-m network`), perekam
+  `python -m tests.network.record_leg_split`, varian di `tests/unit/signer/leg_split.py`.
+- **Terverifikasi.** (1) Ketujuh transaksi asli sukses dan daftar akun CPI ke tiap program AMM
+  (inner instructions) **sama persis** dengan leg signer (tanpa akun program dan terminator).
+  (2) Satu model pemotongan menjelaskan **semua** 77 simulasi: leg tetap = jumlah akun IDL (akun
+  setelah 12 akun Whirlpool tidak ikut ke CPI); leg variabel berakhir di alamat Jupiter pertama
+  *setelah* akun tetap (CPI terminator dini menerima tepat akun tetap); alamat Jupiter **di dalam**
+  akun tetap bukan terminator (AMM menerima leg utuh dan menolak slot itu sendiri:
+  `amm_config`, `bin_array_bitmap_extension`, `oracle`); tanpa terminator leg berlanjut ke akhir
+  daftar. Ini aturan yang sama dengan signer. (3) Setiap varian yang **diterima** signer (alamat
+  Jupiter di slot tetap, array dipindah/dibuang/digandakan) menjalankan CPI dengan akun yang sama
+  dengan leg signer, atau gagal atomik (CPI writable ditolak runtime, AMM menolak akun, atau adapter
+  DLMM Jupiter panic `meteora_dlmm.rs:40:30` sebelum CPI). **Tidak ada** varian yang diterima signer
+  tetapi dipotong berbeda on-chain. (4) Semua varian yang menggeser batas leg ditolak signer;
+  on-chain mereka gagal (`IncorrectSwapProgramId` 6027, `AccountNotEnoughKeys`, panic) atau, untuk
+  akun berlebih setelah leg terakhir, sukses dengan akun yang sama (signer lebih ketat).
+  (5) Tag 17/26/38 = `Whirlpool`/`RaydiumClmm`/`MeteoraDlmm` di IDL Anchor yang dipublikasikan
+  program Jupiter on-chain (akun `anchor:idl`), dan akun bukan-program di posisi program leg
+  ditolak Jupiter dengan `IncorrectSwapProgramId`.
+- **Tidak terverifikasi.** Perilaku di luar sampel ini (program Jupiter bisa di-upgrade kapan
+  saja; uji ulang sebelum mengaktifkan swap dan setelah upgrade); varian `Swap` lain (mis. tag 47
+  `WhirlpoolSwapV2`, tetap ditolak signer); apakah Jupiter mencocokkan program AMM **spesifik per
+  varian** (yang diuji hanya akun bukan-program di posisi itu; signer tetap memaksa pin sendiri);
+  apa yang dicek adapter DLMM di `meteora_dlmm.rs:40` (hanya terlihat sebagai panic); devnet tidak
+  diuji (pool yang sama tidak tersedia).
 
 **Pin program AMM: apa yang terverifikasi.** Ketiga program id cocok dengan sumber resmi
 (`declare_id!` di orca-so/whirlpools `programs/whirlpool/src/lib.rs` dan raydium-io/raydium-clmm
@@ -271,9 +306,11 @@ review ulangnya (ALT dibaca, posisi wallet dan program AMM dipin), yang tersisa:
 - **Akun token non-ATA milik wallet** (akun token keypair biasa) tidak bisa dikenali tanpa membaca
   datanya. Di route biasa posisi yang bisa didebit AMM dipin ke ATA input/output, tetapi wallet
   signer tetap **wajib wallet khusus yang hanya berisi mint terdaftar**, dengan saldo kecil.
-- **Pemotongan leg** mengikuti tata letak IDL dan pola transaksi nyata (leg variabel diakhiri
-  alamat program Jupiter). Bila Jupiter mengubah tata letaknya, swap akan ditolak (fail-closed),
-  bukan diloloskan; ini juga berarti varian/versi baru harus dipin ulang dari fixture baru.
+- **Pemotongan leg** mengikuti tata letak IDL dan cocok dengan program Jupiter on-chain pada
+  simulasi 2026-11-11 (lihat M2 di atas), tetapi program Jupiter bisa di-upgrade. Bila tata
+  letaknya berubah, transaksi Jupiter asli akan ditolak (fail-closed); perubahan cara Jupiter
+  memotong yang tetap memakai tata letak sama hanya tertangkap dengan menjalankan ulang uji
+  `-m network`. Varian/versi baru harus dipin ulang dari fixture baru.
 - **Kualitas eksekusi.** Program AMM yang dipin memutuskan sendiri jalur di dalam pool; signer
   hanya menjamin `min_out` ≥ quote acuannya sendiri dikurangi `max_slippage_bps`. Quote acuan
   berasal dari API Jupiter publik: bila API itu dikompromikan bersamaan dengan agent, perlindungan
@@ -304,17 +341,11 @@ review ulangnya (ALT dibaca, posisi wallet dan program AMM dipin), yang tersisa:
 
 1. Wallet signer khusus, hanya berisi mint terdaftar, saldo kecil; mode user OS khusus.
 2. `rpc_url` = RPC mainnet yang dipercaya operator (bukan dari agent); `quote_url` default.
-3. **Uji kesetaraan pemotongan leg (M2) dengan `simulateTransaction`**, tanpa dana dan tanpa
-   mengirim transaksi. Simulasi tidak memverifikasi tanda tangan (`"sigVerify": false`,
-   `"replaceRecentBlockhash": true`, `"innerInstructions": true`), tetapi fee payer dan akun
-   sumber harus ada dan bersaldo; tanpa dana sendiri, minta quote/swap Jupiter untuk **alamat
-   publik** wallet yang sudah memegang token input (cukup public key, tanpa kunci). Rakit variasi
-   yang memasukkan alamat program Jupiter lebih awal di leg CLMM/DLMM (terminator dini) atau
-   memindahkan tick/bin array melewati terminator, lalu bandingkan inner instructions (CPI ke
-   program AMM dan daftar akunnya) dengan hasil kebijakan signer atas transaksi yang sama.
-   Lulus bila **setiap** variasi yang diterima signer juga dipotong Jupiter dengan cara yang sama
-   (inner instructions menunjukkan CPI ke program AMM yang sama dengan akun yang sama), dan setiap
-   variasi yang dipotong Jupiter berbeda ditolak signer. Ulangi di devnet bila ada pool yang sama.
+3. **Uji kesetaraan pemotongan leg (M2)**: dilakukan 2026-11-11 (lulus, lihat di atas). Jalankan
+   ulang tepat sebelum mengaktifkan swap dan setelah setiap upgrade program Jupiter:
+   `uv run pytest -m network tests/network/test_jupiter_leg_split_sim.py` (baca-saja: quote/swap
+   lite-api + `getAccountInfo`/`simulateTransaction` RPC publik, tanpa kunci, tanpa dana, tanpa
+   kirim). Gagal = jangan aktifkan swap.
 4. Ambil ulang fixture (`tests/fixtures/jupiter_swaps.json` + `jupiter_alts.json`) dan jalankan
    test signer; varian/tata letak baru = pin ulang dulu.
 5. `SignerClient(timeout_s=...)` di venue ≥ latensi terburuk di atas.
