@@ -11,6 +11,9 @@ RunStatus = Literal["running", "done", "failed", "cancelled"]
 TERMINAL: frozenset[str] = frozenset({"done", "failed", "cancelled", "blocked"})
 OPEN: frozenset[str] = frozenset({"pending", "ready", "claimed"})
 DEFAULT_MAX_ATTEMPTS = 3
+# Label wajib setiap keluaran sintesis (B49). Di sini (bukan di `synthesis`) agar pembaca hanya-baca
+# seperti dashboard bisa memakainya tanpa memuat modul LLM.
+PROPOSAL_LABEL = "usulan, bukan order"
 
 
 def _frozen(value: Mapping[str, object]) -> Mapping[str, object]:

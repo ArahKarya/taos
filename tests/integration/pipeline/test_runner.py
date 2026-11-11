@@ -274,3 +274,17 @@ def test_runner_without_llm_key_serves_only_the_scan(runtime: TradingRuntime) ->
         assert runner.kinds == frozenset({"market_scan"})
     finally:
         runner.close()
+
+
+def test_board_delegator_uses_configured_iteration_pool(runtime: TradingRuntime) -> None:
+    from taos.config.loader import load_config  # noqa: PLC0415
+
+    runtime.paths.config.write_text(
+        CONFIG + "pipeline:\n  delegate_iteration_pool: 16\n", encoding="utf-8"
+    )
+    config = load_config(runtime.paths.config)
+    handlers = board_handlers(runtime.paths, config, runtime, ScriptedModelClient([]))
+
+    (analyst,) = [h for h in handlers if isinstance(h, AnalystBriefHandler)]
+    assert isinstance(analyst.delegator, Delegator)
+    assert analyst.delegator.remaining_iterations == 16

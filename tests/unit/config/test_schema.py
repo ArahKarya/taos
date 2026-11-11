@@ -106,3 +106,16 @@ def test_min_notional_is_decimal() -> None:
     )
 
     assert venue.min_notional == Decimal("5")
+
+
+def test_board_delegate_iteration_pool_default_matches_delegator() -> None:
+    from taos.agents.delegate import ITERATION_POOL  # noqa: PLC0415
+
+    assert TaosConfig().pipeline.delegate_iteration_pool == ITERATION_POOL
+
+
+@pytest.mark.parametrize("pool", [0, 7, 401])
+def test_board_delegate_iteration_pool_is_bounded(pool: int) -> None:
+    # Di bawah iterasi satu child (8), tidak ada child yang bisa berjalan sama sekali.
+    with pytest.raises(ValidationError, match="delegate_iteration_pool"):
+        TaosConfig.model_validate({"pipeline": {"delegate_iteration_pool": pool}})

@@ -11,6 +11,7 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.dashboard import fmt, queries, readonly
+from taos.dashboard.board import read_board
 from taos.dashboard.views import ProfileView, StrategyView, VenueView
 from taos.obs.logging import redact
 from taos.risk.snapshot import RiskLimits
@@ -93,6 +94,7 @@ def _from_journal(
         llm_budget=fmt.usd_small(budget),
         notices=queries.notices(conn, options.notices_per_source),
         warnings=_warnings(spent, budget),
+        board=read_board(paths.state_db, now, timeout_s=options.timeout_s),
     )
 
 
