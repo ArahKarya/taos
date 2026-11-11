@@ -46,6 +46,11 @@ dari log ini.
 | B38 | 2026-11-11 | Kunci Hyperliquid (F6L) | **API wallet (agent)**, tanda tangan di dalam proses lewat CCXT | Agent wallet bisa trading tetapi tidak bisa withdraw (FR-VEN-06); kunci hanya di `.env` profil |
 | B39 | 2026-11-11 | Mode testnet (F6L) | **Langsung live_micro di testnet** | Shadow hanya diwajibkan saat pindah ke mainnet |
 | B40 | 2026-11-11 | Dead-man switch (F6L) | **Aktif (`scheduleCancel`), kecuali stop** | FR-VEN-07; bila stop ikut terhapus venue, stop dipasang ulang saat TAOS hidup lagi |
+| B41 | 2026-11-11 | DEX pertama (F7) | **Solana + Jupiter dulu**, EVM/Uniswap sesudahnya | Operator: "lanjutkan" atas rekomendasi; Solana satu-satunya jaringan yang bisa diuji sungguhan tanpa dana (faucet devnet) |
+| B42 | 2026-11-11 | Paper DEX (F7) | **Quote Jupiter nyata** (API publik, tanpa wallet) untuk harga, rute, price impact; candle dari pasar acuan Binance publik (mis. SOL → SOL/USDT) | Jupiter tidak ada di devnet dan tidak punya OHLC; acuan candle dicatat per token |
+| B43 | 2026-11-11 | Signer DEX (F7, FR-SEC-04) | **Proses `taos signer` terpisah**, kunci hanya dibaca signer, kebijakan ditegakkan signer (allowlist program/mint, batas nilai, hanya wallet sendiri) | Agent/OMS tidak pernah memegang kunci wallet DEX |
+| B44 | 2026-11-11 | Stop di DEX (F7) | **Stop guardian** (FR-OMS-06), spot long saja | DEX tidak punya stop native; stop hanya bekerja selama Pi hidup — dicatat jelas ke operator |
+| B45 | 2026-11-11 | Uji live DEX (F7) | **Devnet hanya untuk jalur signer → kirim → konfirmasi** (transfer SOL devnet ke diri sendiri); swap live di mainnet ditunda | Tanpa dana; tidak ada saran deposit |
 
 ## Topik terbuka (didiskusikan terpisah)
 

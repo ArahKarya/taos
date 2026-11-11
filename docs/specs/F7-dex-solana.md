@@ -1,0 +1,99 @@
+# Spesifikasi F7 — DEX, Solana + Jupiter dulu
+
+Spesifikasi mandiri untuk sesi coding F7. Baca file ini dan `CLAUDE.md`. Rujukan PRD hanya bila
+perlu: FR-VEN-05, FR-SEC-04, FR-OMS-06, tabel roadmap F7.
+
+## Tujuan
+
+Profil `paper` bisa men-trade **token spot di Solana lewat Jupiter** dengan harga eksekusi dari
+quote Jupiter yang nyata, stop dijaga stop guardian. Penandatanganan transaksi Solana dilakukan
+oleh **proses signer terpisah** yang menolak transaksi di luar kebijakan. Jalur signer → kirim →
+konfirmasi terbukti di **devnet** tanpa dana.
+
+**Di luar cakupan F7 (B41/B45):** EVM/Uniswap (tahap sesudahnya), swap live di mainnet (butuh
+dana), short/leverage di DEX (spot long saja, B44).
+
+## Keputusan (2026-11-11)
+
+1. **B41 Solana + Jupiter dulu.**
+2. **B42 Paper DEX dengan quote Jupiter nyata.** API publik Jupiter
+   `https://lite-api.jup.ag/swap/v1/quote` (tanpa kunci; angka berupa string → `Decimal`, aturan #3).
+   Candle untuk strategi/ATR dari pasar acuan Binance publik yang dipetakan per token.
+3. **B43 Signer terpisah** (FR-SEC-04). Kunci wallet hanya dibaca proses `taos signer`.
+4. **B44 Stop guardian**, spot long saja.
+5. **B45 Devnet** hanya untuk menguji jalur signer (transfer SOL devnet ke alamat sendiri).
+
+## Model data
+
+- **Registry token** di config profil, per venue DEX:
+  ```yaml
+  venues:
+    jup:
+      type: paper
+      market: dex
+      chain: solana
+      tokens:
+        SOL:  {mint: So11111111111111111111111111111111111111112, decimals: 9, reference: SOL/USDT}
+        USDC: {mint: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v, decimals: 6}
+  ```
+  Simbol TAOS `SOL/USDC`. Mint, desimal, dan acuan candle wajib eksplisit (allowlist mint: token
+  yang tidak terdaftar ditolak). `base_currency` profil = quote token (USDC).
+- **Jumlah on-chain** = bilangan bulat unit terkecil (lamport / 10^decimals). Konversi
+  `Decimal` ↔ unit selalu eksak; qty dibulatkan ke bawah ke unit terkecil.
+
+## F7-1 — Data Jupiter dan paper DEX
+
+- `marketdata/jupiter.py` `JupiterQuoteSource`: `quote(symbol)` (bid/ask dari quote jual/beli
+  ukuran acuan), `order_book` sintetis dari beberapa ukuran quote (supaya R13 likuiditas punya
+  data), `candles` diteruskan ke sumber acuan (Binance publik) dengan simbol acuan, `market_rules`
+  dari registry (lot = 10^-decimals, tick wajar, min notional dari config).
+  Retry 429/5xx; tanpa float; timeout.
+- `venues/paper_dex.py` `PaperDexVenue`: order market saja (swap); fill dihitung dari quote
+  Jupiter untuk ukuran order yang sebenarnya (`outAmount`, `priceImpactPct`), slippage dibatasi
+  `slippageBps` dari config/R7; fee jaringan Solana (lamport tetap + prioritas) dicatat sebagai
+  fee dalam SOL atau dikonversi ke quote — pilih satu, dokumentasikan. Tanpa stop native
+  (`native_stop=False`) → stop guardian. Short ditolak.
+- Runtime paper memilih sumber/venue ini bila `market: dex`. Backtest memakai candle acuan dan
+  fee/slippage konstan (catat di notes bahwa price impact Jupiter historis tidak tersedia).
+
+## F7-2 — Signer terpisah
+
+- `taos signer --profile <p>`: proses sendiri (unit systemd terpisah), membaca kunci dari file
+  kunci signer (izin 600, bukan `.env` agent), mendengarkan Unix socket di folder profil (izin
+  600). Agent/OMS hanya mengirim transaksi yang belum ditandatangani + konteks yang dinyatakan
+  (`input_mint`, `output_mint`, `in_amount` maksimum, `min_out_amount`).
+- **Kebijakan** (ditegakkan signer, bukan klien):
+  - setiap instruksi tingkat atas memakai program dalam allowlist (Jupiter aggregator, Compute
+    Budget, Associated Token Account, Token/Token-2022 untuk wrap/unwrap, System hanya untuk
+    wrap SOL ke ATA wSOL milik sendiri);
+  - fee payer = wallet signer; tidak ada transfer SOL/token ke akun yang bukan milik wallet itu
+    pada instruksi tingkat atas; `CloseAccount` hanya ke wallet sendiri;
+  - mint input/output dalam allowlist registry; nilai `in_amount` ≤ batas per transaksi dan per
+    hari (dalam quote token, dari config signer);
+  - batas compute unit price (fee prioritas) maksimum;
+  - transaksi yang tidak bisa didekode = tolak.
+- Setiap keputusan signer dicatat (journal signer sendiri, tanpa kunci): diterima/ditolak + alasan.
+- Test: transaksi di luar kebijakan ditolak (program asing, transfer ke pihak lain, mint asing,
+  nilai melewati batas, fee payer lain, dekode gagal); kunci tidak pernah muncul di log/respons.
+
+## F7-3 — Venue Solana live, devnet, penerimaan
+
+- `venues/solana_dex.py`: minta transaksi swap ke Jupiter (`/swap/v1/swap`), kirim ke signer,
+  kirim ke RPC Solana, konfirmasi, baca fill dari perubahan saldo token di metadata transaksi
+  (pre/post token balances) — sumber kebenaran fill, bukan quote. Idempotensi: signature
+  transaksi = id order venue; status tidak pasti → cek signature, jangan kirim ulang swap baru
+  sebelum blockhash transaksi lama kedaluwarsa.
+- Devnet: `taos signer` + uji jalur transfer SOL devnet ke diri sendiri (faucet gratis).
+- Penerimaan: skenario paper DEX (masuk, stop guardian menutup saat harga turun, panic), signer
+  menolak di luar kebijakan, jalur devnet (ditandai test jaringan, dilewati di CI).
+- Runbook: profil `jup-paper`, `taos signer`, batas signer, catatan bahwa stop DEX hanya bekerja
+  selama Pi hidup.
+
+## Kriteria penerimaan F7
+
+- [ ] Paper DEX dengan quote Jupiter nyata berjalan end-to-end; guardian menutup posisi DEX saat
+      stop tersentuh (test).
+- [ ] Signer menolak transaksi di luar kebijakan (test); kunci tidak pernah di proses agent.
+- [ ] Jalur devnet signer → kirim → konfirmasi lulus (manual/opsional, tanpa dana).
+- [ ] CI hijau; `risk/` dan `oms/` ≥ 95%; tanpa float; review silang B15 bila menyentuh
+      `risk/`/`oms/`.
