@@ -1,36 +1,27 @@
-"""Codec Solana (#134): jumlah eksak dari metadata transaksi, signature, klasifikasi error."""
+"""Codec Solana (#134): angka eksak, signature/blockhash, klasifikasi error."""
 
 import base64
-import copy
 from decimal import Decimal
 
 import pytest
 
 from taos.venues.solana_codec import (
-    NATIVE_MINT,
     SendRejectedError,
     SendUncertainError,
-    SolanaRpcError,
     TokenAccount,
     b58encode,
+    blockhash_of,
     classify_read_error,
     classify_send_error,
-    fills_from_transaction,
     signature_of,
     to_decimal,
 )
 from tests.unit.venues.solana_fixtures import (
-    FEE,
-    OWNER,
-    POOL,
-    RENT,
+    BLOCKHASH_BYTES,
     SIG,
     USDC,
-    WSOL,
-    reverse_swap_tx,
+    message_bytes,
     signed_tx_b64,
-    swap_tx,
-    token_balance,
 )
 
 D = Decimal
@@ -57,171 +48,6 @@ def test_token_account_value_comes_from_integer_amount() -> None:
     account = TokenAccount(address="a", mint=USDC, amount=229346657, decimals=6)
 
     assert account.value == D("229.346657")
-
-
-# --- fill dari metadata transaksi -------------------------------------------------------------
-
-
-def test_swap_sol_to_usdc_amounts_are_exact_and_exclude_fee_and_rent() -> None:
-    changes = fills_from_transaction(swap_tx(), OWNER, [WSOL, USDC])
-
-    assert changes.deltas == {WSOL: D("-0.5"), USDC: D("81.234567")}
-    assert changes.fee_lamports == FEE
-    assert changes.fee_payer_is_owner is True
-    assert changes.rent_lamports == RENT  # sewa ATA baru masih milik owner, bukan harga swap
-    assert changes.signature == SIG
-    assert changes.slot == 521008446
-    assert changes.err is None
-
-
-def test_swap_view_gives_spent_received_and_fee() -> None:
-    swap = fills_from_transaction(swap_tx(), OWNER, [WSOL, USDC]).swap(WSOL, USDC)
-
-    assert swap.input_spent == D("0.5")
-    assert swap.output_received == D("81.234567")
-    assert swap.fee_lamports == FEE
-    assert swap.fee_sol == D("0.000012155")
-    assert swap.signature == SIG
-
-
-def test_reverse_swap_usdc_to_sol_with_existing_account() -> None:
-    changes = fills_from_transaction(reverse_swap_tx(), OWNER, [USDC, NATIVE_MINT])
-
-    assert changes.deltas == {USDC: D("-81.234567"), WSOL: D("0.49")}
-    assert changes.rent_lamports == 0
-    swap = changes.swap(USDC, WSOL)
-    assert (swap.input_spent, swap.output_received) == (D("81.234567"), D("0.49"))
-
-
-def test_ui_amount_is_never_used() -> None:
-    """Fixture memberi uiAmount/uiAmountString yang salah; hasil tetap dari `amount` integer."""
-    tx = swap_tx()
-    meta = tx["meta"]
-    assert isinstance(meta, dict)
-    post = meta["postTokenBalances"]
-    assert isinstance(post, list)
-    post[0] = token_balance(2, USDC, OWNER, "81234567", 6, 99999.0)
-
-    assert fills_from_transaction(tx, OWNER, [USDC]).deltas[USDC] == D("81.234567")
-
-
-@pytest.mark.parametrize("bad", [81234567, 81.234567, "81.234567", "-5", "", "1e3"])
-def test_non_integer_string_amount_is_rejected(bad: object) -> None:
-    tx = swap_tx()
-    meta = tx["meta"]
-    assert isinstance(meta, dict)
-    post = meta["postTokenBalances"]
-    assert isinstance(post, list)
-    post[0] = token_balance(2, USDC, OWNER, "0", 6, None)
-    entry = post[0]
-    assert isinstance(entry, dict)
-    ui = entry["uiTokenAmount"]
-    assert isinstance(ui, dict)
-    ui["amount"] = bad
-
-    with pytest.raises(SolanaRpcError, match="amount"):
-        fills_from_transaction(tx, OWNER, [USDC])
-
-
-def test_other_owners_token_accounts_are_ignored() -> None:
-    changes = fills_from_transaction(swap_tx(), POOL, [USDC])
-
-    assert changes.deltas[USDC] == D("-81.234567")
-    assert changes.fee_payer_is_owner is False
-
-
-def test_fee_is_not_added_back_when_owner_does_not_pay_it() -> None:
-    tx = swap_tx()
-    message = tx["transaction"]
-    assert isinstance(message, dict)
-    keys = message["message"]
-    assert isinstance(keys, dict)
-    account_keys = keys["accountKeys"]
-    assert isinstance(account_keys, list)
-    account_keys.insert(0, {"pubkey": "Payer111", "signer": True})
-    meta = tx["meta"]
-    assert isinstance(meta, dict)
-    meta["preBalances"] = [10_000_000, *meta["preBalances"]]  # type: ignore[misc]
-    meta["postBalances"] = [10_000_000 - FEE, *meta["postBalances"]]  # type: ignore[misc]
-    for entry in [*meta["preTokenBalances"], *meta["postTokenBalances"]]:  # type: ignore[misc]
-        entry["accountIndex"] += 1  # type: ignore[index]
-    # owner sekarang hanya membayar 0,5 SOL + sewa; fee dibayar Payer111
-    meta["postBalances"][1] += FEE  # type: ignore[index]
-
-    changes = fills_from_transaction(tx, OWNER, [WSOL])
-
-    assert changes.fee_payer_is_owner is False
-    assert changes.deltas[WSOL] == D("-0.5")
-
-
-def test_string_account_keys_are_supported() -> None:
-    tx = swap_tx()
-    message = tx["transaction"]
-    assert isinstance(message, dict)
-    inner = message["message"]
-    assert isinstance(inner, dict)
-    keys = inner["accountKeys"]
-    assert isinstance(keys, list)
-    inner["accountKeys"] = [k["pubkey"] for k in keys]  # type: ignore[index]
-
-    assert fills_from_transaction(tx, OWNER, [WSOL]).deltas[WSOL] == D("-0.5")
-
-
-def test_mint_without_owner_accounts_has_zero_delta() -> None:
-    other = "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB"
-
-    assert fills_from_transaction(swap_tx(), OWNER, [other]).deltas[other] == D(0)
-
-
-def test_failed_transaction_reports_error_and_refuses_swap_view() -> None:
-    tx = copy.deepcopy(reverse_swap_tx())
-    meta = tx["meta"]
-    assert isinstance(meta, dict)
-    meta["err"] = {"InstructionError": [3, {"Custom": 6001}]}
-    meta["preTokenBalances"] = meta["postTokenBalances"] = []
-    meta["postBalances"] = [1_000_000_000 - FEE, 0, RENT, 100_502_039_280, RENT, 1]
-
-    changes = fills_from_transaction(tx, OWNER, [USDC, WSOL])
-
-    assert changes.err == '{"InstructionError": [3, {"Custom": 6001}]}'
-    assert changes.fee_lamports == FEE
-    assert changes.deltas == {USDC: D(0), WSOL: D(0)}
-    with pytest.raises(ValueError, match="failed"):
-        changes.swap(USDC, WSOL)
-
-
-def test_swap_view_rejects_wrong_direction() -> None:
-    changes = fills_from_transaction(swap_tx(), OWNER, [WSOL, USDC])
-
-    with pytest.raises(ValueError, match="not a swap"):
-        changes.swap(USDC, WSOL)
-
-
-def test_swap_view_requires_requested_mints() -> None:
-    changes = fills_from_transaction(swap_tx(), OWNER, [USDC])
-
-    with pytest.raises(KeyError):
-        changes.swap(WSOL, USDC)
-
-
-@pytest.mark.parametrize(
-    "mutate",
-    [
-        lambda tx: tx.pop("meta"),
-        lambda tx: tx.__setitem__("meta", None),
-        lambda tx: tx["meta"].__setitem__("fee", "5000"),
-        lambda tx: tx["meta"].__setitem__("preBalances", [1]),
-        lambda tx: tx["meta"].__setitem__("postBalances", [1.5] * 6),
-    ],
-)
-def test_malformed_transaction_is_rejected(mutate: object) -> None:
-    tx = swap_tx()
-    assert callable(mutate)
-    mutate(tx)
-
-    with pytest.raises(SolanaRpcError) as info:
-        fills_from_transaction(tx, OWNER, [WSOL])
-    assert info.value.transient is False
 
 
 # --- signature ---------------------------------------------------------------------------------
@@ -265,40 +91,38 @@ def _sim(err: object, logs: list[str] | None = None) -> dict[str, object]:
 
 
 @pytest.mark.parametrize(
-    ("error", "reason", "transient"),
+    ("error", "reason", "transient", "safe"),
     [
-        (_sim("BlockhashNotFound"), "blockhash_not_found", True),
-        (_sim("InsufficientFundsForFee"), "insufficient_funds", False),
-        (_sim({"InsufficientFundsForRent": {"account_index": 2}}), "insufficient_funds", False),
-        (
-            _sim({"InstructionError": [2, {"Custom": 1}]},
-                 ["Program log: Error: insufficient funds"]),
-            "insufficient_funds",
-            False,
-        ),
-        (
-            _sim({"InstructionError": [0, {"Custom": 1}]},
-                 ["Transfer: insufficient lamports 10, need 20"]),
-            "insufficient_funds",
-            False,
-        ),
-        (_sim({"InstructionError": [3, {"Custom": 6001}]}), "simulation_failed", False),
+        # blockhash basi bisa berarti salinan lama sudah lama beredar: TIDAK aman dibangun ulang
+        (_sim("BlockhashNotFound"), "blockhash_not_found", True, False),
+        (_sim("InsufficientFundsForFee"), "insufficient_funds", False, False),
+        (_sim({"InsufficientFundsForRent": {"account_index": 2}}), "insufficient_funds", False,
+         False),
+        (_sim({"InstructionError": [2, {"Custom": 1}]},
+              ["Program log: Error: insufficient funds"]), "insufficient_funds", False, False),
+        (_sim({"InstructionError": [0, {"Custom": 1}]},
+              ["Transfer: insufficient lamports 10, need 20"]), "insufficient_funds", False, False),
+        (_sim({"InstructionError": [3, {"Custom": 6001}]}), "simulation_failed", False, False),
         ({"code": -32003, "message": "Transaction signature verification failure"},
-         "signature_invalid", False),
+         "signature_invalid", False, True),
         ({"code": -32005, "message": "Node is unhealthy", "data": {"numSlotsBehind": 40}},
-         "node_unhealthy", True),
+         "node_unhealthy", True, False),
         ({"code": -32602, "message": "invalid transaction: Transaction failed to sanitize"},
-         "invalid_request", False),
+         "invalid_request", False, True),
+        ({"code": -32602, "message": "Invalid params: unknown field `foo`"},
+         "invalid_request", False, False),
     ],
 )  # fmt: skip
-def test_send_errors_that_prove_the_transaction_was_not_delivered(
-    error: dict[str, object], reason: str, transient: bool
+def test_send_rejections_and_rebuild_safety(
+    error: dict[str, object], reason: str, transient: bool, safe: bool
 ) -> None:
     result = classify_send_error(error, SIG)
 
     assert isinstance(result, SendRejectedError)
     assert result.reason == reason
     assert result.transient is transient
+    assert result.safe_to_rebuild is safe
+    assert result.signature == SIG
 
 
 def test_already_processed_means_landed() -> None:
@@ -320,6 +144,7 @@ def test_unknown_send_errors_are_uncertain(error: object) -> None:
     assert isinstance(result, SendUncertainError)
     assert result.signature == SIG
     assert result.transient is True
+    assert result.safe_to_rebuild is False
 
 
 @pytest.mark.parametrize(
@@ -338,7 +163,7 @@ def test_read_error_classification(code: int, transient: bool) -> None:
 def test_signature_of_reads_multi_byte_signature_count() -> None:
     raw = bytes(range(1, 65))
     # compact-u16 0x80 0x01 = 128 tanda tangan; yang pertama tetap fee payer
-    tx = base64.b64encode(b"\x80\x01" + raw + bytes(64)).decode()
+    tx = base64.b64encode(b"\x80\x01" + raw + bytes(range(1, 65)) * 127 + b"msg").decode()
 
     assert signature_of(tx) == b58encode(raw)
 
@@ -346,3 +171,16 @@ def test_signature_of_reads_multi_byte_signature_count() -> None:
 def test_signature_of_rejects_overlong_compact_u16() -> None:
     with pytest.raises(ValueError, match="compact-u16"):
         signature_of(base64.b64encode(b"\xff\xff\xff" + bytes(64)).decode())
+
+
+@pytest.mark.parametrize("versioned", [True, False])
+def test_blockhash_of_legacy_and_v0(versioned: bool) -> None:
+    assert blockhash_of(signed_tx_b64(versioned=versioned)) == b58encode(BLOCKHASH_BYTES)
+
+
+def test_blockhash_of_rejects_truncated_message() -> None:
+    message = message_bytes(versioned=True)[:40]
+    tx = base64.b64encode(bytes([1]) + bytes(range(1, 65)) + message).decode()
+
+    with pytest.raises(ValueError, match="truncated"):
+        blockhash_of(tx)

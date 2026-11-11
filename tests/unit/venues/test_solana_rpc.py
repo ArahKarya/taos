@@ -4,6 +4,7 @@ import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 import httpx
 import pytest
@@ -15,15 +16,7 @@ from taos.venues.solana_codec import (
     TokenAccount,
     signature_of,
 )
-from taos.venues.solana_rpc import (
-    Blockhash,
-    Commitment,
-    Confirmation,
-    ConfirmationKind,
-    SignatureStatus,
-    SolanaRpc,
-    await_confirmation,
-)
+from taos.venues.solana_rpc import Blockhash, SignatureStatus, SolanaRpc
 from tests.unit.venues.solana_fixtures import (
     OWNER,
     POOL,
@@ -350,123 +343,6 @@ def test_send_unsigned_transaction_is_refused_locally() -> None:
     assert seen == []
 
 
-# --- konfirmasi ----------------------------------------------------------------------------------
-
-
-class FakeChain:
-    """Urutan (block height finalized, status) per putaran polling."""
-
-    def __init__(
-        self, steps: list[tuple[int, SignatureStatus | Exception | None]], clock: Clock
-    ) -> None:
-        self.steps = steps
-        self.round = -1
-        self.clock = clock
-        self.sleep = clock.sleep
-        self.height_commitments: list[Commitment | None] = []
-
-    def block_height(self, commitment: Commitment | None = None) -> int:
-        self.round = min(self.round + 1, len(self.steps) - 1)
-        self.height_commitments.append(commitment)
-        return self.steps[self.round][0]
-
-    def signature_status(self, signature: str) -> SignatureStatus | None:
-        status = self.steps[self.round][1]
-        if isinstance(status, Exception):
-            raise status
-        return status
-
-
-Step = tuple[int, SignatureStatus | Exception | None]
-
-
-def _await(
-    steps: list[Step], *, last_valid: int = 100, commitment: Commitment = "confirmed",
-    timeout: int = 60,
-) -> tuple[Confirmation, FakeChain]:  # fmt: skip
-    chain = FakeChain(steps, Clock())
-    result = await_confirmation(chain, SIG, last_valid, commitment=commitment,
-                                timeout=timedelta(seconds=timeout))  # fmt: skip
-    return result, chain
-
-
-def test_confirmed_after_processed() -> None:
-    result, chain = _await([(90, None), (91, SignatureStatus(5, "processed", None)),
-                            (92, SignatureStatus(5, "confirmed", None))])  # fmt: skip
-
-    assert result == Confirmation(ConfirmationKind.CONFIRMED, slot=5)
-    assert chain.height_commitments == ["finalized"] * 3  # kedaluwarsa diukur di finalized
-
-
-def test_finalized_target_waits_past_confirmed() -> None:
-    steps: list[Step] = [(90, SignatureStatus(5, "confirmed", None)),
-                         (91, SignatureStatus(5, "finalized", None))]  # fmt: skip
-    result, _ = _await(steps, commitment="finalized")
-
-    assert result.kind is ConfirmationKind.CONFIRMED
-
-
-def test_failed_transaction() -> None:
-    err = '{"InstructionError": [3, {"Custom": 6001}]}'
-    result, _ = _await([(90, SignatureStatus(5, "processed", err)),
-                        (91, SignatureStatus(5, "confirmed", err))])  # fmt: skip
-
-    assert result == Confirmation(ConfirmationKind.FAILED, reason=err, slot=5)
-
-
-def test_expired_only_after_height_passes_last_valid() -> None:
-    result, chain = _await([(99, None), (100, None), (101, None)], last_valid=100)
-
-    assert result == Confirmation(ConfirmationKind.EXPIRED)
-    assert chain.round == 2  # height == lastValid masih bisa mendarat: belum kedaluwarsa
-
-
-def test_landed_transaction_is_never_expired() -> None:
-    landed = SignatureStatus(5, "processed", None)
-    result, _ = _await([(101, landed), (102, landed), (103, SignatureStatus(5, "confirmed", None))])
-
-    assert result.kind is ConfirmationKind.CONFIRMED
-
-
-def test_timeout_is_unknown_not_expired() -> None:
-    result, chain = _await([(50, None)], timeout=10)
-
-    assert result == Confirmation(ConfirmationKind.UNKNOWN)
-    assert chain.clock.now - T0 >= timedelta(seconds=10)
-
-
-def test_transient_errors_keep_polling() -> None:
-    flaky = SolanaRpcError("busy", transient=True)
-    result, _ = _await([(90, flaky), (91, SignatureStatus(5, "confirmed", None))])
-
-    assert result.kind is ConfirmationKind.CONFIRMED
-
-
-def test_transient_errors_until_timeout_are_unknown() -> None:
-    result, _ = _await([(101, SolanaRpcError("busy", transient=True))], timeout=6)
-
-    assert result.kind is ConfirmationKind.UNKNOWN
-
-
-def test_permanent_error_propagates() -> None:
-    with pytest.raises(SolanaRpcError):
-        _await([(90, SolanaRpcError("bad", transient=False))])
-
-
-def test_await_confirmation_over_http() -> None:
-    def handler(body: dict[str, object]) -> httpx.Response:
-        if body["method"] == "getBlockHeight":
-            return _json(rpc_ok(508144186))
-        return _json(rpc_ok(ctx([{"confirmationStatus": "confirmed", "confirmations": 1,
-                                  "err": None, "slot": 3, "status": {"Ok": None}}])))  # fmt: skip
-
-    rpc, _ = _rpc(handler)
-
-    result = await_confirmation(rpc, SIG, 508144336, timeout=timedelta(seconds=30))
-
-    assert result == Confirmation(ConfirmationKind.CONFIRMED, slot=3)
-
-
 # --- bentuk respons rusak ------------------------------------------------------------------------
 
 
@@ -496,3 +372,65 @@ def test_malformed_result_shapes_are_rejected(
 def test_attempts_must_be_positive() -> None:
     with pytest.raises(ValueError, match="attempts"):
         SolanaRpc(URL, attempts=0)
+
+
+def test_processed_commitment_is_rejected_at_construction() -> None:
+    with pytest.raises(ValueError, match="processed"):
+        SolanaRpc(URL, commitment="processed")
+
+
+def test_get_transaction_commitment_override_and_processed_clamp() -> None:
+    rpc, seen = _rpc(_const(rpc_ok(None)))
+
+    rpc.get_transaction(SIG, "finalized")
+    rpc.get_transaction(SIG, "processed")
+
+    levels = [cast("list[dict[str, object]]", b["params"])[1]["commitment"] for b in seen]
+    assert levels == ["finalized", "confirmed"]
+
+
+def test_is_blockhash_valid_shape() -> None:
+    blockhash = "CXNaZxdyQQaVJjkA5FqY3YGNWqjMnLbdMokUjPSSwZZ1"
+    rpc, seen = _rpc(_const(rpc_ok(ctx(False))))
+
+    assert rpc.is_blockhash_valid(blockhash) is False
+    assert seen[0]["method"] == "isBlockhashValid"
+    assert seen[0]["params"] == [blockhash, {"commitment": "confirmed"}]
+
+
+def test_is_blockhash_valid_rejects_non_boolean() -> None:
+    rpc, _ = _rpc(_const(rpc_ok(ctx("yes"))))
+
+    with pytest.raises(SolanaRpcError):
+        rpc.is_blockhash_valid("x")
+
+
+@pytest.mark.parametrize("constant", [b"NaN", b"Infinity", b"-Infinity"])
+def test_non_finite_json_numbers_are_rejected(constant: bytes) -> None:
+    # getTransaction meneruskan objek mentah: NaN tidak boleh lolos sebagai float ke pemanggil
+    body = b'{"jsonrpc":"2.0","result":{"slot":1,"meta":{"fee":' + constant + b'}},"id":1}'
+    rpc, _ = _rpc(lambda _b: httpx.Response(200, content=body))
+
+    with pytest.raises(SolanaRpcError) as info:
+        rpc.get_transaction(SIG)
+    assert info.value.transient is False
+
+
+def test_resend_after_uncertain_send_is_not_safe_to_rebuild() -> None:
+    """Kirim pertama gagal tak pasti; kirim ulang byte sama → BlockhashNotFound karena blockhash
+    sudah menua. Itu TIDAK membuktikan kiriman pertama tidak mendarat."""
+    tx = signed_tx_b64()
+    stale = rpc_error(-32002, "Transaction simulation failed: Blockhash not found",
+                      {"err": "BlockhashNotFound", "logs": []})  # fmt: skip
+    calls = iter([_json({}, 503), _json(stale)])
+    rpc, _ = _rpc(lambda _b: next(calls))
+
+    with pytest.raises(SendUncertainError) as first:
+        rpc.send_transaction(tx)
+    with pytest.raises(SendRejectedError) as second:
+        rpc.send_transaction(tx)
+
+    assert first.value.safe_to_rebuild is False
+    assert second.value.reason == "blockhash_not_found"
+    assert second.value.safe_to_rebuild is False
+    assert second.value.signature == signature_of(tx)

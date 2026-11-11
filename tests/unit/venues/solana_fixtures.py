@@ -8,7 +8,7 @@ tidak muncul di token balances) dan ATA USDC baru (sewa 2.039.280 lamport).
 """
 
 import base64
-import copy
+from typing import cast
 
 OWNER = "BS5QyQcsFbrep8mNrCh5DtnTaihB2C2HUZEW8UJbY2xM"
 POOL = "HS8qau2Mbg6pGDmGuYrz7dmmCE7mUXLCgjDve5p8UvTJ"
@@ -54,63 +54,143 @@ def _key(pubkey: str, *, signer: bool = False) -> Json:
     return {"pubkey": pubkey, "signer": signer, "source": "transaction", "writable": True}
 
 
-def swap_tx() -> Json:
-    keys = [
-        _key(OWNER, signer=True),
-        _key("TempWsoL1111111111111111111111111111111111"),  # WSOL sementara
-        _key("OwnerUsdcAta11111111111111111111111111111111"),  # ATA USDC baru
-        _key("PoolWsolVau1t111111111111111111111111111111"),
-        _key("PoolUsdcVau1t111111111111111111111111111111"),
-        _key("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"),
-    ]
-    pre_balances = [2_000_000_000, 0, 0, 100_002_039_280, RENT, 1]
-    post_balances = [2_000_000_000 - 500_000_000 - FEE - RENT, 0, RENT, 100_502_039_280, RENT, 1]
-    pre_tokens = [
-        token_balance(3, WSOL, POOL, "100000000000", 9, 100.0),
-        token_balance(4, USDC, POOL, "5000000000000", 6, 5000000.0),
-    ]
-    post_tokens = [
-        token_balance(2, USDC, OWNER, "81234567", 6, 81.2),
-        token_balance(3, WSOL, POOL, "100500000000", 9, 100.5),
-        token_balance(4, USDC, POOL, "4999918765433", 6, 4999918.7),
-    ]
-    meta: Json = {
-        "computeUnitsConsumed": 120000, "err": None, "fee": FEE, "innerInstructions": [],
-        "logMessages": [], "preBalances": pre_balances, "postBalances": post_balances,
-        "preTokenBalances": pre_tokens, "postTokenBalances": post_tokens, "rewards": [],
-        "status": {"Ok": None},
+ATA = "OwnerUsdcAta11111111111111111111111111111111"
+PAYER = "ThirdPartyPayer1111111111111111111111111111"
+BLOCKHASH_BYTES = bytes(range(100, 132))
+
+
+def create_account(source: str, new_account: str, lamports: int) -> Json:
+    """Instruksi inner `system.createAccount` ter-parse (seperti dari program ATA)."""
+    return {
+        "parsed": {"info": {"lamports": lamports, "newAccount": new_account, "owner":
+                            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "source": source,
+                            "space": 165}, "type": "createAccount"},
+        "program": "system", "programId": "11111111111111111111111111111111", "stackHeight": 2,
     }  # fmt: skip
+
+
+def close_account(account: str, destination: str) -> Json:
+    return {
+        "parsed": {"info": {"account": account, "destination": destination, "owner": OWNER},
+                   "type": "closeAccount"},
+        "program": "spl-token", "programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+        "stackHeight": None,
+    }  # fmt: skip
+
+
+def _tx(keys: list[Json], meta: Json, instructions: list[Json]) -> Json:
     return {
         "blockTime": 1794377477,
         "meta": meta,
         "slot": 521008446,
         "transaction": {
-            "message": {"accountKeys": keys, "instructions": [], "recentBlockhash": "x"},
+            "message": {"accountKeys": keys, "instructions": instructions,
+                        "recentBlockhash": "x"},
             "signatures": [SIG],
         },
         "transactionIndex": 15,
         "version": 0,
-    }
+    }  # fmt: skip
+
+
+def _meta(pre: list[int], post: list[int], pre_tok: list[Json], post_tok: list[Json],
+          inner: list[Json]) -> Json:  # fmt: skip
+    return {
+        "computeUnitsConsumed": 120000, "err": None, "fee": FEE,
+        "innerInstructions": [{"index": 1, "instructions": inner}] if inner else [],
+        "logMessages": [], "preBalances": pre, "postBalances": post, "preTokenBalances": pre_tok,
+        "postTokenBalances": post_tok, "rewards": [], "status": {"Ok": None},
+    }  # fmt: skip
+
+
+def _keys(payer: str | None = None) -> list[Json]:
+    keys = [
+        _key(OWNER, signer=True),
+        _key("TempWsoL1111111111111111111111111111111111"),  # WSOL sementara
+        _key(ATA),  # ATA USDC owner
+        _key("PoolWsolVau1t111111111111111111111111111111"),
+        _key("PoolUsdcVau1t111111111111111111111111111111"),
+        _key("JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"),
+    ]
+    return [_key(payer, signer=True), *keys] if payer else keys
+
+
+def _swap_tokens() -> tuple[list[Json], list[Json]]:
+    pre = [
+        token_balance(3, WSOL, POOL, "100000000000", 9, 100.0),
+        token_balance(4, USDC, POOL, "5000000000000", 6, 5000000.0),
+    ]
+    post = [
+        token_balance(2, USDC, OWNER, "81234567", 6, 81.2),
+        token_balance(3, WSOL, POOL, "100500000000", 9, 100.5),
+        token_balance(4, USDC, POOL, "4999918765433", 6, 4999918.7),
+    ]
+    return pre, post
+
+
+def swap_tx() -> Json:
+    """OWNER (fee payer) menjual 0,5 SOL ke USDC dan membiayai sewa ATA USDC baru."""
+    pre_tok, post_tok = _swap_tokens()
+    pre = [2_000_000_000, 0, 0, 100_002_039_280, RENT, 1]
+    post = [2_000_000_000 - 500_000_000 - FEE - RENT, 0, RENT, 100_502_039_280, RENT, 1]
+    inner = [create_account(OWNER, ATA, RENT)]
+    return _tx(_keys(), _meta(pre, post, pre_tok, post_tok, inner), [])
+
+
+def third_party_swap_tx() -> Json:
+    """Swap sama, tetapi PAYER (indeks 0) membayar fee DAN sewa ATA USDC milik OWNER."""
+    pre_tok, post_tok = _swap_tokens()
+    shift = [{**t, "accountIndex": cast("int", t["accountIndex"]) + 1} for t in pre_tok], [
+        {**t, "accountIndex": cast("int", t["accountIndex"]) + 1} for t in post_tok]  # fmt: skip
+    pre = [10_000_000, 2_000_000_000, 0, 0, 100_002_039_280, RENT, 1]
+    post = [10_000_000 - FEE - RENT, 1_500_000_000, 0, RENT, 100_502_039_280, RENT, 1]
+    inner = [create_account(PAYER, ATA, RENT)]
+    return _tx(_keys(PAYER), _meta(pre, post, shift[0], shift[1], inner), [])
 
 
 def reverse_swap_tx() -> Json:
     """OWNER menjual 81,234567 USDC dengan ATA yang sudah ada dan menerima 0,49 SOL (unwrap)."""
-    tx = copy.deepcopy(swap_tx())
-    meta = tx["meta"]
-    assert isinstance(meta, dict)
-    meta["preBalances"] = [1_000_000_000, 0, RENT, 100_502_039_280, RENT, 1]
-    meta["postBalances"] = [1_000_000_000 + 490_000_000 - FEE, 0, RENT, 100_012_039_280, RENT, 1]
-    meta["preTokenBalances"] = [
+    pre = [1_000_000_000, 0, RENT, 100_502_039_280, RENT, 1]
+    post = [1_000_000_000 + 490_000_000 - FEE, 0, RENT, 100_012_039_280, RENT, 1]
+    pre_tok = [
         token_balance(2, USDC, OWNER, "81234567", 6, 81.2),
         token_balance(3, WSOL, POOL, "100500000000", 9, 100.5),
     ]
-    meta["postTokenBalances"] = [
+    post_tok = [
         token_balance(2, USDC, OWNER, "0", 6, None),
         token_balance(3, WSOL, POOL, "100010000000", 9, 100.0),
     ]
+    return _tx(_keys(), _meta(pre, post, pre_tok, post_tok, []), [])
+
+
+def reverse_swap_closing_ata_tx() -> Json:
+    """Seperti `reverse_swap_tx`, lalu ATA USDC kosong ditutup dan sewanya kembali ke OWNER."""
+    tx = reverse_swap_tx()
+    meta = cast("Json", tx["meta"])
+    meta["postBalances"] = [1_000_000_000 + 490_000_000 - FEE + RENT, 0, 0, 100_012_039_280,
+                            RENT, 1]  # fmt: skip
+    meta["postTokenBalances"] = [token_balance(3, WSOL, POOL, "100010000000", 9, 100.0)]
+    message = cast("Json", cast("Json", tx["transaction"])["message"])
+    message["instructions"] = [close_account(ATA, OWNER)]
     return tx
 
 
-def signed_tx_b64(signature: bytes = bytes(range(1, 65))) -> str:
-    """Transaksi minimal: compact-u16 jumlah tanda tangan (1), 64 byte tanda tangan, pesan."""
-    return base64.b64encode(bytes([1]) + signature + b"\x80message").decode()
+def failed_tx() -> Json:
+    """Swap gagal (slippage) yang SEMPAT mencatat createAccount sebelum dibatalkan."""
+    tx = swap_tx()
+    meta = cast("Json", tx["meta"])
+    meta["err"] = {"InstructionError": [3, {"Custom": 6001}]}
+    meta["preTokenBalances"] = meta["postTokenBalances"] = []
+    meta["postBalances"] = [2_000_000_000 - FEE, 0, 0, 100_002_039_280, RENT, 1]
+    return tx
+
+
+def message_bytes(*, versioned: bool, blockhash: bytes = BLOCKHASH_BYTES) -> bytes:
+    """Pesan transaksi: [prefiks v0] header(3) + compact-u16 jumlah key + key + blockhash."""
+    body = bytes([1, 0, 1]) + bytes([2]) + bytes(range(64)) + blockhash + b"\x01instr"
+    return (b"\x80" + body) if versioned else body
+
+
+def signed_tx_b64(signature: bytes = bytes(range(1, 65)), *, versioned: bool = True) -> str:
+    """Transaksi: compact-u16 jumlah tanda tangan (1), 64 byte tanda tangan, pesan."""
+    return base64.b64encode(bytes([1]) + signature + message_bytes(versioned=versioned)).decode()

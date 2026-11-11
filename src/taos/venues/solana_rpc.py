@@ -3,25 +3,30 @@
 Idempotensi (docs/specs/F7-dex-solana.md §F7-3): signature transaksi = id order venue dan sudah
 diketahui sebelum dikirim (`signature_of`). `send_transaction` tidak pernah mencoba ulang sendiri
 (`maxRetries=0`, satu request HTTP) dan melaporkan hasil sebagai salah satu dari:
-signature (terkirim/sudah diproses), `SendRejectedError` (pasti tidak disiarkan panggilan ini),
-atau `SendUncertainError` (mungkin terkirim). Setelah kirim, `await_confirmation` memutuskan:
-CONFIRMED / FAILED / EXPIRED / UNKNOWN. Swap baru hanya boleh dibangun setelah FAILED, EXPIRED,
-atau penolakan pasti; UNKNOWN berarti cek signature lagi, jangan kirim ulang swap baru.
+signature (terkirim/sudah diproses), `SendRejectedError` (panggilan ini tidak menyiarkan; lihat
+`safe_to_rebuild`), atau `SendUncertainError` (mungkin terkirim). Nasib akhir diputuskan
+`solana_confirm.await_confirmation`; swap baru hanya boleh dibangun setelah EXPIRED/FAILED atau
+penolakan dengan `safe_to_rebuild=True`.
 
-JSON dibaca dengan `parse_float=Decimal` sehingga tidak ada nilai yang lewat float (aturan #3);
-lamport dan jumlah token dibaca sebagai bilangan bulat. Klasifikasi error: `solana_codec`.
+`url` harus SATU endpoint yang konsisten (satu node atau penyedia dengan sesi lengket), bukan
+load balancer bebas: keputusan EXPIRED membandingkan tinggi blok dan status signature, dan dua
+node dengan ketertinggalan berbeda bisa memberi gambaran yang salah. Commitment `processed`
+ditolak: `getTransaction` tidak mendukungnya, dan blockhash, preflight, serta pembacaan harus
+memakai commitment yang sama.
+
+JSON dibaca dengan `parse_float=Decimal` dan NaN/Infinity ditolak, sehingga tidak ada nilai yang
+lewat float (aturan #3); lamport dan jumlah token dibaca sebagai bilangan bulat. Klasifikasi
+error: `solana_codec`.
 """
 
 import json
-import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import StrEnum
 from http import HTTPStatus
-from typing import Literal, Protocol, cast
+from typing import Literal, cast
 
 import httpx
 
@@ -41,16 +46,11 @@ from taos.venues.solana_codec import (
 Commitment = Literal["processed", "confirmed", "finalized"]
 Json = dict[str, object]
 
-_log = logging.getLogger("taos.venues.solana")
 _RANK: dict[str, int] = {"processed": 0, "confirmed": 1, "finalized": 2}
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF = timedelta(milliseconds=500)
 MAX_BACKOFF = timedelta(seconds=5)
-DEFAULT_POLL = timedelta(seconds=2)
 REQUEST_TIMEOUT_SECONDS = 15
-# Kedaluwarsa diukur pada block height finalized: kalau tinggi finalized sudah melewati
-# lastValidBlockHeight dan signature belum terlihat, transaksi tidak akan pernah mendarat.
-EXPIRY_COMMITMENT: Commitment = "finalized"
 
 
 def _utcnow() -> datetime:
@@ -77,20 +77,6 @@ class SignatureStatus:
         return self.commitment is not None and _RANK[self.commitment] >= _RANK[target]
 
 
-class ConfirmationKind(StrEnum):
-    CONFIRMED = "confirmed"
-    FAILED = "failed"  # mendarat dengan error: fee terbayar, swap tidak terjadi
-    EXPIRED = "expired"  # tidak mendarat dan tidak akan pernah: aman membangun swap baru
-    UNKNOWN = "unknown"  # timeout: cek signature lagi, JANGAN kirim swap baru
-
-
-@dataclass(frozen=True)
-class Confirmation:
-    kind: ConfirmationKind
-    reason: str | None = None
-    slot: int | None = None
-
-
 class SolanaRpc:
     def __init__(  # noqa: PLR0913 - semua keyword-only selain url, injeksi test
         self,
@@ -105,6 +91,8 @@ class SolanaRpc:
     ) -> None:
         if attempts < 1:
             raise ValueError("attempts must be >= 1")
+        if commitment == "processed":
+            raise ValueError("commitment 'processed' is not allowed; use confirmed or finalized")
         self._url = url
         self._client = client or httpx.Client(timeout=REQUEST_TIMEOUT_SECONDS)
         self.clock = clock
@@ -149,14 +137,23 @@ class SolanaRpc:
         entry = cast("list[object]", value)[0]
         return None if entry is None else _status(entry)
 
-    def get_transaction(self, signature: str) -> Json | None:
+    def get_transaction(self, signature: str, commitment: Commitment | None = None) -> Json | None:
         """Transaksi jsonParsed (v0) atau None bila belum/tidak ditemukan."""
-        config = {"encoding": "jsonParsed", "commitment": self._commitment,
+        level = commitment or self._commitment
+        if level == "processed":
+            level = "confirmed"  # getTransaction tidak mendukung processed
+        config = {"encoding": "jsonParsed", "commitment": level,
                   "maxSupportedTransactionVersion": 0}  # fmt: skip
         result = self._call("getTransaction", [signature, config])
         if result is None:
             return None
         return _obj(result, "getTransaction")
+
+    def is_blockhash_valid(self, blockhash: str) -> bool:
+        value = self._value("isBlockhashValid", [blockhash, {"commitment": self._commitment}])
+        if not isinstance(value, bool):
+            raise malformed("isBlockhashValid value is not a boolean")
+        return value
 
     # --- kirim -----------------------------------------------------------------------------
 
@@ -214,7 +211,9 @@ class SolanaRpc:
             transient = status == HTTPStatus.TOO_MANY_REQUESTS or status >= 500
             raise SolanaRpcError(f"{method} HTTP {status}", transient=transient)
         try:
-            body: object = json.loads(response.content, parse_float=Decimal)
+            body: object = json.loads(
+                response.content, parse_float=Decimal, parse_constant=_reject_constant
+            )
         except ValueError:
             raise malformed(f"{method} body is not JSON") from None
         return _obj(body, method)
@@ -260,71 +259,16 @@ def _token_account(item: object) -> TokenAccount:
         raise malformed(f"token account: {type(exc).__name__} {exc}") from None
 
 
-# --- konfirmasi ----------------------------------------------------------------------------
-
-
-class ConfirmationRpc(Protocol):
-    clock: Callable[[], datetime]
-    sleep: Callable[[timedelta], None]
-
-    def block_height(self, commitment: Commitment | None = None) -> int: ...
-
-    def signature_status(self, signature: str) -> SignatureStatus | None: ...
-
-
-def await_confirmation(  # noqa: PLR0913 - keyword-only selain rpc/signature/batas
-    rpc: ConfirmationRpc,
-    signature: str,
-    last_valid_block_height: int,
-    *,
-    commitment: Commitment = "confirmed",
-    timeout: timedelta,
-    poll_interval: timedelta = DEFAULT_POLL,
-) -> Confirmation:
-    """Tunggu nasib `signature`. EXPIRED hanya bila tinggi blok finalized > lastValid dan
-    signature tetap tidak terlihat; timeout = UNKNOWN (pemanggil cek ulang, tidak kirim ulang)."""
-    deadline = rpc.clock() + timeout
-    while True:
-        try:
-            outcome = _poll_once(rpc, signature, last_valid_block_height, commitment)
-        except SolanaRpcError as error:
-            if not error.transient:
-                raise
-            _log.warning("solana confirmation poll failed (transient): %s", error)
-            outcome = None
-        if outcome is not None:
-            return outcome
-        if rpc.clock() >= deadline:
-            return Confirmation(ConfirmationKind.UNKNOWN)
-        rpc.sleep(poll_interval)
-
-
-def _poll_once(
-    rpc: ConfirmationRpc, signature: str, last_valid: int, commitment: Commitment
-) -> Confirmation | None:
-    # Tinggi blok dibaca SEBELUM status: kalau status kosong sesudahnya, transaksi belum
-    # mendarat di blok mana pun sampai tinggi itu, sehingga EXPIRED tidak salah karena balapan.
-    height = rpc.block_height(EXPIRY_COMMITMENT)
-    status = rpc.signature_status(signature)
-    if status is None:
-        return Confirmation(ConfirmationKind.EXPIRED) if height > last_valid else None
-    if not status.reached(commitment):
-        return None  # error pada `processed` bisa saja di fork; tunggu sampai target
-    if status.err is not None:
-        return Confirmation(ConfirmationKind.FAILED, reason=status.err, slot=status.slot)
-    return Confirmation(ConfirmationKind.CONFIRMED, slot=status.slot)
+def _reject_constant(name: str) -> object:
+    raise ValueError(f"non-finite JSON number {name}")
 
 
 __all__ = [
     "Blockhash",
     "Commitment",
-    "Confirmation",
-    "ConfirmationKind",
-    "ConfirmationRpc",
     "SendRejectedError",
     "SendUncertainError",
     "SignatureStatus",
     "SolanaRpc",
     "SolanaRpcError",
-    "await_confirmation",
 ]
