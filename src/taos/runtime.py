@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import cast
 
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
@@ -73,6 +74,13 @@ class LiveMarket:
 
     def quote(self, symbol: str) -> PriceQuote | None:
         return self._feed.latest(symbol)
+
+    def funding_rate(self, symbol: str) -> Decimal:
+        """Perps (F6): rate funding per jam dari sumber data; spot tidak punya funding."""
+        source = getattr(self._source, "funding_rate", None)
+        if not callable(source):
+            raise ValueError("funding rates exist only on perpetual-futures venues")
+        return cast("Decimal", source(symbol))
 
     def book(self, symbol: str) -> OrderBook | None:
         try:

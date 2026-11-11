@@ -1,6 +1,7 @@
 """Toolset `market` (read-only): harga, order book ringkas, candle ringkas, indikator."""
 
 from decimal import Decimal
+from typing import cast
 
 from taos.domain.types import Candle
 from taos.marketdata import indicators as ind
@@ -72,7 +73,25 @@ def register_market_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
         ]
         return {"symbol": symbol, "timeframe": timeframe, **_indicator(name, period, candles)}
 
+    def get_funding(symbol: str) -> dict[str, object]:
+        source = getattr(ctx.market, "funding_rate", None)
+        if not callable(source):
+            raise ValueError("funding rates exist only on perpetual-futures venues")
+        rate = cast("Decimal", source(ctx.require_symbol(symbol)))
+        return {
+            "symbol": symbol,
+            "funding_rate_per_hour": text(rate),
+            "meaning": "positive: longs pay shorts every hour; negative: shorts pay longs",
+        }
+
     entries = (
+        (
+            "get_funding",
+            "Current hourly funding rate of a perpetual futures symbol.",
+            {"symbol": _SYMBOL},
+            ["symbol"],
+            get_funding,
+        ),
         (
             "get_price",
             "Best bid/ask, mid, spread and age of the latest price.",
