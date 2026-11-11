@@ -151,19 +151,22 @@ def test_failed_swap_records_its_network_fee(rig: Rig, caplog: pytest.LogCapture
     assert row.status == "failed"
     assert row.fill is None
     assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")
-    assert rig.venue.unbooked_fees() == {"SOL": D("0.000025000")}
+    assert row.fee_lamports == 25_000  # dari meta transaksi (B56)
+    assert rig.venue.unbooked_fees() == {"SOL": D("0.000025000")}  # OMS belum membukukan
     assert _fills(rig) == 0  # tidak ada fill palsu untuk OMS
-    assert any("not booked" in r.getMessage() and "c1" in r.getMessage() for r in caplog.records)
+    assert any("burned" in r.getMessage() and "c1" in r.getMessage() for r in caplog.records)
 
 
-def test_failed_swap_fee_is_converted_to_the_quote_token_like_fills(rig: Rig) -> None:
+def test_failed_swap_fee_is_stored_in_sol_and_valued_when_reported(rig: Rig) -> None:
     rig.chain.next_effect = FAILED
 
     rig.venue.place(_buy(symbol="JUP/USDC"))
 
     row = rig.store.get("c1")
     assert row is not None
-    assert row.failed_fee == SwapFee(D("0.002000"), "USDC")  # 25000 lamport x 80, ke atas
+    assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")  # nilai ke quote saat dilaporkan
+    (event,) = rig.venue.fetch_tx_fees(rig.since())  # type: ignore[arg-type]
+    assert event.amount == D("0.002000")  # 25000 lamport x 80, ke atas
 
 
 def test_failed_swap_fee_without_sol_price_stays_in_sol(rig: Rig) -> None:
@@ -188,6 +191,7 @@ def test_failed_swap_with_unreadable_transaction_still_ends(rig: Rig) -> None:
     assert row is not None
     assert row.status == "failed"
     assert row.failed_fee is None
+    assert row.fee_lamports is None  # dibaca ulang tiap sinkron (B56)
     assert "fee unread" in row.reason
 
 

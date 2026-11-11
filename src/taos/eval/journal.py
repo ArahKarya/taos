@@ -55,6 +55,13 @@ _FEES = (
     " WHERE f.at >= ?"
     " AND (? IS NULL OR i.strategy_id IN (SELECT id FROM strategies WHERE name = ?))"
 )
+# B56: fee jaringan transaksi on-chain gagal yang sudah dibukukan (dalam quote simbolnya).
+_TX_FEES = (
+    "SELECT t.amount FROM tx_fees t LEFT JOIN orders o ON o.id = t.order_id"
+    " LEFT JOIN order_intents i ON i.id = o.intent_id"
+    " WHERE t.booked_at IS NOT NULL AND t.at >= ?"
+    " AND (? IS NULL OR i.strategy_id IN (SELECT id FROM strategies WHERE name = ?))"
+)
 _LLM_COSTS = (
     "SELECT cost_usd, priced FROM llm_costs WHERE at >= ?"
     " AND (? IS NULL OR strategy_id IN (SELECT id FROM strategies WHERE name = ?))"
@@ -78,13 +85,15 @@ def open_trade_count(conn: sqlite3.Connection, *, strategy: str | None = None) -
 
 
 def fees(conn: sqlite3.Connection, *, since: datetime, strategy: str | None = None) -> Decimal:
-    """Fee dalam quote; fee beli spot dalam base asset dinilai di harga fill-nya."""
+    """Fee dalam quote; fee beli spot dalam base asset dinilai di harga fill-nya. Termasuk fee
+    transaksi on-chain gagal yang sudah dibukukan OMS (B56)."""
     rows = conn.execute(_FEES, (since.isoformat(), *_scope(strategy))).fetchall()
     total = _ZERO
     for symbol, fee, asset, price in rows:
         base = str(symbol).split("/", 1)[0]
         total += from_db(fee) * from_db(price) if asset == base else from_db(fee)
-    return total
+    rows = conn.execute(_TX_FEES, (since.isoformat(), *_scope(strategy))).fetchall()
+    return total + sum((from_db(r[0]) for r in rows), _ZERO)
 
 
 def llm_cost(

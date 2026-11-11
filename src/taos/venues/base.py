@@ -132,6 +132,35 @@ class PerpVenue(Protocol):
     def fetch_perp_events(self, since: datetime) -> tuple[PerpEvent, ...]: ...
 
 
+@dataclass(frozen=True)
+class TxFeeEvent:
+    """Fee jaringan transaksi on-chain yang MENDARAT tetapi GAGAL (B56): terbayar walau order
+    tidak terisi. Transaksi yang tidak pernah mendarat tidak pernah dilaporkan.
+
+    `native_units` = fee dari meta transaksi (lamport), None = belum terbaca. `amount` = nilai
+    fee dalam token quote `symbol`, None = belum bisa dinilai. OMS mencatat event tanpa nilai
+    sebagai TERTUNDA (bukan nol) dan membukukannya sekali begitu venue melaporkannya bernilai."""
+
+    venue: str
+    tx_id: str  # signature: kunci idempotensi
+    client_order_id: str
+    symbol: str
+    native_units: int | None
+    native_asset: str
+    amount: Decimal | None
+    at: datetime
+
+
+@runtime_checkable
+class TxFeeVenue(Protocol):
+    """Venue on-chain: fee transaksi gagal yang tidak datang lewat fill (B56).
+
+    Wajib melaporkan ulang setiap transaksi gagal yang `at`-nya >= `since` (event yang sama boleh
+    dilaporkan berkali-kali; OMS membukukannya sekali)."""
+
+    def fetch_tx_fees(self, since: datetime) -> tuple[TxFeeEvent, ...]: ...
+
+
 @runtime_checkable
 class ServerClock(Protocol):
     """Kemampuan opsional: jam server venue (PRD 8.3 butir 5, pemeriksaan pergeseran jam).

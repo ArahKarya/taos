@@ -163,7 +163,9 @@ def test_cli_lists_unbooked_failed_fees_and_suspect_fills(chain: FakeChain) -> N
     listed = CliRunner().invoke(app, ["dex", "swaps", "--profile", PROFILE])
 
     assert listed.exit_code == 0
-    assert "not booked in journal PnL): 0.000025 SOL" in listed.output
+    assert "burned by failed swaps (booked in journal PnL by `taos run`, B56): 0.000025 SOL" in (
+        listed.output
+    )
     assert "[SUSPECT at finalized]" in listed.output
 
 
@@ -182,6 +184,7 @@ def test_resolve_failed_records_the_fee_when_it_landed_with_an_error(chain: Fake
     assert row is not None
     assert row.status == "failed"
     assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")
+    assert row.fee_lamports == 25_000  # dari meta; dibukukan OMS saat taos run berikutnya (B56)
 
 
 def test_status_shows_unbooked_failed_swap_fees(chain: FakeChain) -> None:
@@ -207,3 +210,40 @@ def test_dex_swaps_warns_about_token_accounts_outside_the_ata(chain: FakeChain) 
 
     assert len(warnings) == 1
     assert "USDC" in warnings[0]
+
+
+def _fail_c1(fee: SwapFee | None) -> None:
+    paths = profile_paths(PROFILE)
+    connection = db.open_database(paths.trades_db, "trades")
+    store = SwapStore(connection, "jup", clock=Clock())
+    pending = store.get("c1")
+    assert pending is not None
+    lamports = None if fee is None else 25_000
+    store.finish(pending, "failed", reason="failed on-chain", fee=fee, fee_lamports=lamports)
+    connection.close()
+
+
+def test_status_hides_fees_the_oms_already_booked(chain: FakeChain) -> None:
+    _fail_c1(SwapFee(D("0.000025"), "SOL"))
+    connection = db.open_database(profile_paths(PROFILE).trades_db, "trades")
+    connection.execute(
+        "INSERT INTO tx_fees (venue, tx_id, symbol, native_units, native_asset, amount, at,"
+        " recorded_at, booked_at) VALUES ('jup', ?, 'SOL/USDC', '25000', 'SOL', '0.002', 't',"
+        " 't', 't')",
+        (sig(1),),
+    )
+    connection.close()
+
+    result = CliRunner().invoke(app, ["status", "--profile", PROFILE])
+
+    assert result.exit_code == 0, result.output
+    assert "not booked" not in result.output
+
+
+def test_status_counts_failed_swap_fees_not_read_yet(chain: FakeChain) -> None:
+    _fail_c1(None)
+
+    result = CliRunner().invoke(app, ["status", "--profile", PROFILE])
+
+    assert result.exit_code == 0, result.output
+    assert "jup: 1 failed swap fee(s) not read yet" in result.output

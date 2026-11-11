@@ -112,11 +112,20 @@ Catatan implementasi F7-3 (#130):
   yang diterima bisa sedikit berbeda dari qty order dan dicatat apa adanya dari saldo transaksi.
 - Sisa review keamanan: saldo = satu `getMultipleAccounts` (wallet + ATA Token/Token-2022 per mint
   terdaftar, wSOL di ATA = SOL; `venues/solana_wallet.py`); fee transaksi FAILED dicatat di baris
-  swap + log, tidak dibukukan OMS (OMS hanya membukukan fee lewat fill; `oms/` tidak diubah);
+  swap (lamport dari meta, kolom `fee_lamports`) dan **dibukukan OMS** (B56, lihat butir di bawah);
   fill dicek ulang di `finalized` (`venues/solana_finality.py`, migrasi 0009 kolom `finality`),
   fill yang hilang/berubah ditandai `suspect` + peringatan operator, journal tidak diubah;
   penolakan kirim `insufficient_funds` = order tetap SUBMITTED tanpa menunggu, peringatan
   operator, EXPIRED setelah blockhash kedaluwarsa.
+- [x] Fee transaksi yang mendarat GAGAL masuk PnL (B56, celah audit): venue melaporkan
+  `TxFeeEvent` (`venues/solana_tx_fees.py`: `meta.fee` lamport, dinilai ke token quote dengan
+  sumber harga fill sukses), OMS membukukannya sekali ke PnL terealisasi posisi simbolnya
+  (`oms/tx_fees.py`, tabel `tx_fees` migrasi trades `0011`) sehingga masuk ekuitas live, R15/R16,
+  `pnl_snapshots`, dan `taos report`. Tanpa harga/meta = tertunda (ekuitas tidak lengkap, order
+  pembuka ditolak), tidak pernah nol. Transaksi yang tidak mendarat tidak dibebani. Paper DEX tidak
+  mensimulasikan fee gagal (penolakannya terjadi sebelum swap). Test:
+  `tests/integration/oms/test_tx_fees.py`, `tests/integration/venues/test_solana_tx_fees.py`,
+  `tests/acceptance/test_s8_failed_tx_fee.py`.
 - Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
   `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
 

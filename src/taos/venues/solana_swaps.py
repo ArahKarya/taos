@@ -5,9 +5,11 @@ sehingga setelah crash/restart venue melanjutkan konfirmasi signature yang sama 
 membangun swap kedua untuk order itu. Penolakan juga dicatat: panggilan ulang dengan id sama
 mendapat jawaban yang sama, bukan swap baru.
 
-Baris `failed` menyimpan fee jaringan yang tetap terbakar (`failed_fee`, kolom fee/fee_asset dengan
-filled_qty NULL): OMS hanya membukukan fee lewat fill, jadi fee ini dilaporkan terpisah
-(`failed_fees`). Kolom `finality` (migrasi 0009) mencatat cek ulang fill di commitment finalized.
+Baris `failed` menyimpan fee jaringan yang tetap terbakar: lamport dari meta transaksi
+(`fee_lamports`, migrasi 0011; NULL = belum terbaca) dan nilainya dalam SOL (`failed_fee`, kolom
+fee/fee_asset dengan filled_qty NULL). Venue melaporkannya ke OMS sebagai `TxFeeEvent` (B56) dan
+OMS membukukannya ke PnL; baris FAILED dari sebelum migrasi 0011 (`fee_tracked` = 0) tidak
+dilaporkan. Kolom `finality` (migrasi 0009) mencatat cek ulang fill di commitment finalized.
 """
 
 import sqlite3
@@ -26,7 +28,7 @@ _COLUMNS = (
     "venue, client_order_id, symbol, side, qty, input_mint, output_mint, in_units,"
     " min_out_units, signature, blockhash, last_valid_block_height, status, reason, filled_qty,"
     " price, fee, fee_asset, slot, created_at, settled_at, finality, finality_misses,"
-    " finality_alerted"
+    " finality_alerted, fee_lamports, fee_tracked"
 )
 
 
@@ -77,6 +79,8 @@ class SwapRow:
     finality: Finality = "unchecked"
     finality_misses: int = 0
     finality_alerted: bool = False
+    fee_lamports: int | None = None  # FAILED: fee dari meta transaksi; None = belum terbaca
+    fee_tracked: bool = True  # False = FAILED sebelum migrasi 0011, tidak dilaporkan ke OMS
 
     @property
     def client_order_id(self) -> str:
@@ -130,8 +134,42 @@ class SwapStore:
         ).fetchall()
         return tuple(_row(r) for r in rows)
 
+    def failed_since(self, since: datetime) -> tuple[SwapRow, ...]:
+        """Swap FAILED yang dilaporkan ke OMS (B56): selesai sejak `since`, terlama dulu."""
+        return tuple(
+            r for r in self.with_status("failed")
+            if r.fee_tracked and r.settled_at is not None and r.settled_at >= since
+        )  # fmt: skip
+
+    def set_fee_lamports(self, row: SwapRow, lamports: int, fee: SwapFee) -> SwapRow:
+        """Fee FAILED yang baru terbaca belakangan; hanya bila belum pernah tercatat."""
+        self._conn.execute(
+            "UPDATE solana_swaps SET fee_lamports = ?, fee = ?, fee_asset = ? WHERE venue = ?"
+            " AND client_order_id = ? AND status = 'failed' AND fee_lamports IS NULL",
+            (lamports, to_db(fee.amount), fee.asset, self._venue, row.client_order_id),
+        )
+        return replace(row, fee_lamports=lamports, failed_fee=fee)
+
+    def unbooked_failed_fees(self) -> tuple[dict[str, Decimal], int]:
+        """Fee FAILED yang BELUM dibukukan OMS (tabel `tx_fees`): (total per aset, jumlah yang
+        lamport-nya belum terbaca). Hanya SELECT; termasuk baris sebelum migrasi 0011."""
+        rows = self._conn.execute(
+            "SELECT s.fee, s.fee_asset FROM solana_swaps s LEFT JOIN tx_fees t"
+            " ON t.venue = s.venue AND t.tx_id = s.signature WHERE s.venue = ?"
+            " AND s.status = 'failed' AND t.booked_at IS NULL",
+            (self._venue,),
+        ).fetchall()
+        totals: dict[str, Decimal] = {}
+        unread = 0
+        for fee, asset in rows:
+            if fee is None:
+                unread += 1
+                continue
+            totals[str(asset)] = totals.get(str(asset), Decimal(0)) + from_db(str(fee))
+        return totals, unread
+
     def failed_fees(self) -> dict[str, Decimal]:
-        """Total fee swap FAILED per aset (tidak dibukukan OMS; lihat docstring modul)."""
+        """Total fee swap FAILED per aset (terbakar; dibukukan OMS lewat `TxFeeEvent`, B56)."""
         totals: dict[str, Decimal] = {}
         for row in self.with_status("failed"):
             if row.failed_fee is not None:
@@ -178,7 +216,7 @@ class SwapStore:
         return self._insert(order, "pending", "", signature=signature, blockhash=blockhash,
                             last_valid=last_valid_block_height)  # fmt: skip
 
-    def finish(
+    def finish(  # noqa: PLR0913 - keyword-only, satu argumen per kolom hasil
         self,
         row: SwapRow,
         status: SwapStatus,
@@ -186,23 +224,25 @@ class SwapStore:
         reason: str = "",
         fill: SwapFill | None = None,
         fee: SwapFee | None = None,
+        fee_lamports: int | None = None,
     ) -> SwapRow:
         settled = self._clock()
         if fill is not None:
             fee = SwapFee(fill.fee, fill.fee_asset)
+        lamports = fee_lamports if status == "failed" else None
         self._conn.execute(
             "UPDATE solana_swaps SET status = ?, reason = ?, filled_qty = ?, price = ?, fee = ?,"
-            " fee_asset = ?, slot = ?, settled_at = ? WHERE venue = ? AND client_order_id = ?"
-            " AND status = 'pending'",
+            " fee_asset = ?, slot = ?, settled_at = ?, fee_lamports = ? WHERE venue = ?"
+            " AND client_order_id = ? AND status = 'pending'",
             (status, reason, to_db_optional(fill.qty if fill else None),
              to_db_optional(fill.price if fill else None),
              to_db_optional(fee.amount if fee else None), fee.asset if fee else None,
-             fill.slot if fill else None, settled.isoformat(), self._venue,
+             fill.slot if fill else None, settled.isoformat(), lamports, self._venue,
              row.client_order_id),
         )  # fmt: skip
         failed_fee = fee if fill is None else None
         return replace(row, status=status, reason=reason, fill=fill, settled_at=settled,
-                       failed_fee=failed_fee)  # fmt: skip
+                       failed_fee=failed_fee, fee_lamports=lamports)  # fmt: skip
 
     def _insert(  # noqa: PLR0913 - satu argumen per kolom identitas transaksi
         self,
@@ -231,7 +271,7 @@ class SwapStore:
 def _row(row: tuple[object, ...]) -> SwapRow:
     (venue, cid, symbol, side, qty, input_mint, output_mint, in_units, min_out, signature,
      blockhash, last_valid, status, reason, filled, price, fee, fee_asset, slot, created,
-     settled, finality, misses, alerted) = row  # fmt: skip
+     settled, finality, misses, alerted, lamports, tracked) = row  # fmt: skip
     order = SwapOrder(str(cid), str(symbol), cast("Side", side), from_db(str(qty)),
                       str(input_mint), str(output_mint), int(str(in_units)),
                       int(str(min_out)))  # fmt: skip
@@ -250,4 +290,5 @@ def _row(row: tuple[object, ...]) -> SwapRow:
         settled_at=datetime.fromisoformat(str(settled)) if settled else None,
         failed_fee=failed_fee, finality=cast("Finality", finality),
         finality_misses=int(cast("int", misses)), finality_alerted=bool(alerted),
+        fee_lamports=cast("int | None", lamports), fee_tracked=bool(tracked),
     )  # fmt: skip

@@ -500,13 +500,17 @@ def test_database_newer_than_code_is_rejected(tmp_path: Path) -> None:
 def test_risk_state_migration_tolerates_an_existing_table(tmp_path: Path) -> None:
     """0010 memakai IF NOT EXISTS: journal yang sudah punya tabel itu tetap bisa naik versi."""
     path = tmp_path / "trades.db"
-    db.open_database(path, "trades").close()
     conn = db.connect(path)
-    conn.execute("DELETE FROM schema_version WHERE version = 10")
+    db.apply_migrations(conn, [m for m in db.load_migrations("trades") if m.version < 10])
+    conn.execute(
+        "CREATE TABLE risk_state (scope TEXT NOT NULL, key TEXT NOT NULL, value_json TEXT NOT"
+        " NULL, updated_at TEXT NOT NULL, PRIMARY KEY (scope, key)) STRICT"
+    )
     conn.close()
 
     conn = db.open_database(path, "trades")
     version = db.current_version(conn)
+    latest = db.migration_status(conn, "trades").latest
     conn.close()
 
-    assert version == 10
+    assert version == latest >= 10

@@ -346,7 +346,7 @@ def _echo_transport(daemon: dict[str, object] | None) -> None:
 
 
 def _echo_unbooked_fees(profile: str) -> None:
-    """Fee swap Solana FAILED yang tidak dibukukan OMS (dibaca dari tabel swap, tanpa RPC)."""
+    """Fee swap Solana FAILED yang belum dibukukan OMS (B56; dibaca dari journal, tanpa RPC)."""
     from taos.dex_ops import unbooked_fee_lines  # noqa: PLC0415
 
     try:
@@ -477,7 +477,10 @@ def dex_swaps_command(profile: ProfileOption) -> None:
                    f" {row.signature or '-'} {row.reason}".rstrip())  # fmt: skip
     burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
     if burned:
-        typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
+        typer.echo(
+            "network fees burned by failed swaps (booked in journal PnL by `taos run`,"
+            " B56): " + ", ".join(burned)
+        )
     _echo_token_account_check(profile)
 
 

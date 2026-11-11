@@ -4,7 +4,8 @@ Swap yang belum pasti memblokir semua swap baru (tidak ada swap ganda). Bila nod
 memberi kepastian, atau fill yang sudah mendarat tidak terbaca, operator menyelesaikannya:
 
 - `--as failed`: hanya bila signature TIDAK ada on-chain dan blockhash-nya sudah tidak berlaku
-  (tidak akan pernah mendarat), atau transaksi mendarat dengan error. Baris menjadi `expired`.
+  (tidak akan pernah mendarat; baris `expired`, tanpa fee), atau transaksi mendarat dengan error
+  (baris `failed` + lamport fee dari meta; `taos run` berikutnya membukukannya sekali, B56).
 - `--as confirmed`: hanya bila transaksi mendarat tanpa error; qty BASE dan harga diisi operator
   (dari penjelajah blok) karena saldo transaksi tidak terbaca otomatis.
 
@@ -139,8 +140,9 @@ def _resolve(  # noqa: PLR0913 - konteks profil + permintaan
             fill = SwapFill(qty, price, request.fee, quote, 0)
             store.finish(row, "confirmed", reason=reason, fill=fill)
         elif note.startswith("landed"):  # mendarat dengan error: fee jaringan terbakar
-            fee = _landed_fee(client, row.signature, config, name)
-            store.finish(row, "failed", reason=reason, fee=fee)
+            lamports = _landed_lamports(client, row.signature)
+            fee = None if lamports is None else _sol_fee(lamports, config, name)
+            store.finish(row, "failed", reason=reason, fee=fee, fee_lamports=lamports)
         else:
             store.finish(row, "expired", reason=reason)
         return note
@@ -148,24 +150,29 @@ def _resolve(  # noqa: PLR0913 - konteks profil + permintaan
         connection.close()
 
 
-def _landed_fee(rpc: StatusRpc, signature: str, config: TaosConfig, name: str) -> SwapFee | None:
-    """Fee transaksi FAILED dari meta (dalam SOL: CLI tidak punya harga SOL). Fee payer swap
-    TAOS selalu wallet signer (kebijakan signer). Tak terbaca = None (dicatat tanpa fee)."""
+def _landed_lamports(rpc: StatusRpc, signature: str) -> int | None:
+    """Lamport fee transaksi FAILED dari meta. Fee payer swap TAOS selalu wallet signer
+    (kebijakan signer). Tak terbaca = None: `taos run` membacanya ulang dan OMS membukukannya
+    sekali (B56); CLI tidak menilai fee (tanpa harga SOL di sini)."""
     try:
         tx = rpc.get_transaction(signature)
         meta = tx.get("meta") if tx is not None else None
         if not isinstance(meta, dict):
             return None
-        lamports = strict_int(cast("dict[str, object]", meta).get("fee"), "fee")
+        return strict_int(cast("dict[str, object]", meta).get("fee"), "fee")
     except VenueError:
         return None
+
+
+def _sol_fee(lamports: int, config: TaosConfig, name: str) -> SwapFee:
     sol = next((s for s, t in dex_tokens(config.venues[name]).items()
                 if t.mint == NATIVE_SOL_MINT), "SOL")  # fmt: skip
     return SwapFee(from_units(lamports, SOL_DECIMALS), sol)
 
 
 def unbooked_fee_lines(profile: str) -> tuple[str, ...]:
-    """Untuk `taos status`: total fee swap FAILED per venue Solana (tidak masuk PnL journal)."""
+    """Untuk `taos status`: fee swap FAILED per venue Solana yang BELUM dibukukan OMS (B56):
+    tertunda (tanpa harga/meta), belum disinkronkan, atau dari sebelum migrasi 0011."""
     paths = profile_paths(profile)
     config = load_config(paths.config)
     names = [n for n, v in config.venues.items() if is_solana(v)]
@@ -175,10 +182,13 @@ def unbooked_fee_lines(profile: str) -> tuple[str, ...]:
     try:
         lines: list[str] = []
         for name in names:
-            fees = SwapStore(connection, name, clock=_utcnow).failed_fees()
+            fees, unread = SwapStore(connection, name, clock=_utcnow).unbooked_failed_fees()
             if fees:
                 total = ", ".join(f"{amount} {asset}" for asset, amount in sorted(fees.items()))
                 lines.append(f"{name}: fees of failed swaps not booked in PnL: {total}")
+            if unread:
+                lines.append(f"{name}: {unread} failed swap fee(s) not read yet (not booked;"
+                             " opening orders stay blocked until booked)")  # fmt: skip
         return tuple(lines)
     finally:
         connection.close()

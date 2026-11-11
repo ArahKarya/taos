@@ -24,6 +24,9 @@ Logika bersama di `QuoteDexVenue`, apa pun chain-nya (sumber quote = `QuoteLadde
   EVM: `SwapQuote.network_fee` = gas dari quote (lihat `taos.marketdata.uniswap_v3`).
 - Harga fill dikuantisasi ke 10^-12 (beli ke atas, jual ke bawah) dan saldo bergerak sebesar
   qty x harga itu, sehingga journal dan saldo venue selalu cocok persis (review L2).
+- Tidak ada fee untuk swap yang gagal (B56): paper tidak pernah mensimulasikan transaksi yang
+  mendarat dengan error. Setiap penolakan paper terjadi SEBELUM swap, setara penolakan venue
+  live sebelum kirim (tanpa biaya); jadi paper bukan `TxFeeVenue` dan tidak membukukan apa pun.
 - Short ditolak: jual hanya sampai saldo BASE yang dimiliki. Qty harus kelipatan unit on-chain.
 - Quote diambil DI LUAR transaksi SQLite lewat jalur order sumber yang tidak pernah menunggu;
   kegagalan quote/budget = `VenueBackoffError` (pasti tidak ada swap, tidak dihitung breaker).
