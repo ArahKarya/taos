@@ -42,6 +42,10 @@ dari log ini.
 | B34 | 2026-11-11 | Library Hyperliquid (F6) | **CCXT** untuk koneksi nanti; data publik paper lewat endpoint `info` mentah (string, tanpa float) | Satu pola adapter dengan Binance |
 | B35 | 2026-11-11 | Leverage (F6) | **Maks 3x, margin isolated** | Sesuai B11; rugi satu posisi tidak menyedot margin posisi lain; R12 ≥ 3× ATR harian ke likuidasi |
 | B36 | 2026-11-11 | Short (F6) | **Diizinkan di perps** | Qty posisi bertanda; stop short di atas harga masuk; tutup short = beli reduce_only |
+| B37 | 2026-11-11 | Hyperliquid sungguhan (F6L) | **Testnet dulu** | Order sungguhan di Hyperliquid testnet (uang mainan); mainnet live_micro tahap sesudahnya |
+| B38 | 2026-11-11 | Kunci Hyperliquid (F6L) | **API wallet (agent)**, tanda tangan di dalam proses lewat CCXT | Agent wallet bisa trading tetapi tidak bisa withdraw (FR-VEN-06); kunci hanya di `.env` profil |
+| B39 | 2026-11-11 | Mode testnet (F6L) | **Langsung live_micro di testnet** | Shadow hanya diwajibkan saat pindah ke mainnet |
+| B40 | 2026-11-11 | Dead-man switch (F6L) | **Aktif (`scheduleCancel`), kecuali stop** | FR-VEN-07; bila stop ikut terhapus venue, stop dipasang ulang saat TAOS hidup lagi |
 
 ## Topik terbuka (didiskusikan terpisah)
 
