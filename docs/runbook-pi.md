@@ -124,7 +124,14 @@ laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedan
 | Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
 
 `kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
-Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif.
+Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif. Stop yang
+dikelola **stop guardian** (venue tanpa stop native: DEX, Indodax, Tokocrypto, sebagian paper)
+**tidak aktif** selama TAOS mati: saat shutdown, `taos run` mendaftar posisi seperti itu dan
+memperingatkan (juga lewat Telegram bila notifikasi aktif; pesan ditunggu ≤ 3 detik, bila belum
+terkirim dikirim saat start berikutnya). Pesan "keep their protective stops" hanya muncul bila
+semua posisi punya stop native. Opsi `shutdown.cancel_open_entries: true` (default `false`)
+membatalkan order pembuka yang masih menunggu saat shutdown rapi; stop proteksi tidak pernah
+dibatalkan.
 
 Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
@@ -146,7 +153,7 @@ Token bot di `.env`: `TELEGRAM_BOT_TOKEN=...`. Tingkat notifikasi bertingkat:
 
 | Level | Isi |
 |---|---|
-| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, budget LLM habis |
+| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, harga simbol basi > `marketdata.stale_alert_after_s` (default 120 s) dan pulihnya (sekali per episode per simbol), budget LLM habis |
 | `trades` | `errors` + order terisi, ditolak risk/venue, ringkasan harian |
 | `all` | `trades` + order terkirim, dibatalkan, kedaluwarsa |
 
@@ -154,6 +161,48 @@ Notifikasi dibaca dari journal oleh thread terpisah; Telegram yang tidak terjang
 pesan (digabung dan dicoba lagi), tidak pernah menahan trading. Start pertama tidak mengirim
 riwayat lama. Setiap perintah operator tercatat di `logs/taos.log` sebagai
 `gateway: /status from operator ...` (tanpa isi pesan).
+
+### Dead-man heartbeat ke monitor eksternal (FR-SCH-06)
+
+Stop guardian mati bersama TAOS; Telegram dari TAOS juga ikut mati. Karena itu TAOS bisa mem-ping
+sebuah URL di luar Pi, dan **monitor di sana** yang memberi tahu Anda saat ping berhenti. Fitur
+ini berbeda dari dead-man switch Hyperliquid (`scheduleCancel`, B40) di bawah.
+
+1. Buat check gratis di layanan monitor bergaya *healthchecks* (mis. akun gratis healthchecks.io,
+   atau instans [Healthchecks](https://github.com/healthchecks/healthchecks) open-source yang Anda
+   jalankan sendiri **di luar Pi**, mis. di VPS yang sudah ada). Tidak perlu layanan berbayar;
+   monitor apa pun yang menerima HTTP GET ke URL unik dan memberi alarm bila ping tidak datang
+   sudah cukup. Atur *period* = interval TAOS (60 s) dan *grace* mis. 3–5 menit, lalu sambungkan
+   notifikasinya ke email/Telegram Anda (di sisi monitor, bukan bot TAOS).
+2. URL ping memuat token: simpan di `.env` profil (izin 600), bukan di `config.yaml`:
+
+   ```bash
+   sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
+   #   HEARTBEAT_URL=https://hc-ping.com/<uuid-anda>
+   ```
+
+   `heartbeat.url` di config tetap didukung, tetapi `HEARTBEAT_URL` di `.env` menang. Hanya
+   `https://`. Log hanya menyebut host-nya, tidak pernah URL lengkap.
+3. Opsional di `config.yaml`:
+
+   ```yaml
+   heartbeat:
+     interval_s: 60   # 30..3600
+     timeout_s: 10    # 1..25, batas waktu satu ping
+   ```
+
+4. Restart layanan; saat start tercetak `Dead-man heartbeat on: <host> every 60 s`.
+
+TAOS hanya mem-ping selama loop trading **sehat**: feed harga tidak basi, thread stop guardian
+menyelesaikan tick dalam 15 detik terakhir, dan rekonsiliasi terakhir bukan `error`/`mismatch`
+serta tidak lebih tua dari 180 detik (tenggat sama setelah start). Bila tidak sehat, ping berhenti
+dengan sengaja sehingga monitor membunyikan alarm, dan `logs/errors.log` mencatat alasannya
+sekali (`dead-man heartbeat ... paused ...: <alasan>`). Ping yang gagal (jaringan, HTTP ≥ 400)
+dicatat sekali per episode dan tidak pernah menghambat trading.
+
+Shutdown yang disengaja (`systemctl stop`, upgrade) juga menghentikan ping: jeda (*pause*) check
+di monitor dulu, atau abaikan satu alarm. Di mode `shadow`/`live_micro` tanpa URL, `taos run`
+mencetak `Dead-man heartbeat off: set HEARTBEAT_URL ...`.
 
 ### Scheduler, laporan, dan mode monitor (F4)
 
