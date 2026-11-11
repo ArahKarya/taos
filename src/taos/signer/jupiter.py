@@ -1,0 +1,139 @@
+"""Dekoder penuh data instruksi route Jupiter v6 (IDL jup-ag/jupiter-cpi).
+
+Program Anchor tidak menolak byte berlebih di belakang argumen, jadi membaca "ekor tetap" saja
+bisa ditipu (review #133 C1). Di sini setiap byte dibaca berurutan sesuai IDL dan sisa byte
+berarti tolak. Varian `Swap` dipin: hanya AMM yang tata letaknya terverifikasi dari transaksi
+Jupiter nyata (`tests/fixtures/jupiter_swaps.json`); varian lain = tolak.
+"""
+
+import struct
+from collections import defaultdict
+from dataclasses import dataclass
+from typing import Final
+
+from taos.signer import programs as p
+from taos.signer.txview import PolicyViolation
+
+_BPS: Final = 10_000
+_MAX_STEPS: Final = 16
+_FLAG: Final = frozenset({0, 1})  # bool (a_to_b) atau enum Side tanpa data (Bid/Ask)
+
+
+@dataclass(frozen=True)
+class SwapVariant:
+    name: str
+    payload: int  # byte payload setelah tag; semua payload dipin berupa flag 0/1
+
+
+# Tag = indeks varian `Swap` di IDL; dicocokkan dengan transaksi nyata (fixture).
+SWAP_VARIANTS: Final[dict[int, SwapVariant]] = {
+    17: SwapVariant("Whirlpool", 1),
+    26: SwapVariant("RaydiumClmm", 0),
+    38: SwapVariant("MeteoraDlmm", 0),
+}
+
+
+@dataclass(frozen=True)
+class RouteStep:
+    variant: int
+    percent: int
+    input_index: int
+    output_index: int
+
+
+@dataclass(frozen=True)
+class JupiterRoute:
+    shared: bool
+    steps: tuple[RouteStep, ...]
+    in_amount: int
+    quoted_out: int
+    slippage_bps: int
+    platform_fee_bps: int
+
+    @property
+    def min_out(self) -> int:
+        # Dibulatkan ke atas seperti `otherAmountThreshold` quote Jupiter (selisih <= 1 unit
+        # terkecil dari pembulatan ke bawah).
+        return -(-self.quoted_out * (_BPS - self.slippage_bps) // _BPS)
+
+
+class _Reader:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+        self._pos = 0
+
+    def take(self, size: int) -> bytes:
+        end = self._pos + size
+        if end > len(self._data):
+            raise PolicyViolation("Jupiter instruction data too short")
+        chunk = self._data[self._pos : end]
+        self._pos = end
+        return chunk
+
+    def u8(self) -> int:
+        return self.take(1)[0]
+
+    def unpack(self, fmt: str) -> tuple[int, ...]:
+        return struct.unpack(fmt, self.take(struct.calcsize(fmt)))
+
+    def finish(self) -> None:
+        if self._pos != len(self._data):
+            raise PolicyViolation("Jupiter instruction has trailing bytes")
+
+
+def decode_route(data: bytes) -> JupiterRoute:
+    reader = _Reader(data)
+    head = reader.take(8)
+    if head == p.JUPITER_SHARED_ROUTE:
+        shared = True
+        reader.u8()  # id: indeks akun program bersama, tidak mempengaruhi nilai
+    elif head == p.JUPITER_ROUTE:
+        shared = False
+    else:
+        raise PolicyViolation("Jupiter instruction variant not allowed (exact-in route only)")
+    steps = _route_plan(reader)
+    in_amount, quoted_out, slippage_bps, fee_bps = reader.unpack("<QQHB")
+    reader.finish()
+    if fee_bps != 0:
+        raise PolicyViolation("Jupiter platform fee is not allowed")
+    if slippage_bps > _BPS:
+        raise PolicyViolation("Jupiter slippage is out of range")
+    return JupiterRoute(shared, steps, in_amount, quoted_out, slippage_bps, fee_bps)
+
+
+def _route_plan(reader: _Reader) -> tuple[RouteStep, ...]:
+    (count,) = reader.unpack("<I")
+    if count == 0:
+        raise PolicyViolation("Jupiter route plan is empty")
+    if count > _MAX_STEPS:
+        raise PolicyViolation("Jupiter instruction data too short")  # mustahil muat di 1232 byte
+    steps = tuple(_step(reader) for _ in range(count))
+    _check_plan(steps)
+    return steps
+
+
+def _step(reader: _Reader) -> RouteStep:
+    tag = reader.u8()
+    variant = SWAP_VARIANTS.get(tag)
+    if variant is None:
+        raise PolicyViolation(f"Jupiter swap variant {tag} is not allowed")
+    for byte in reader.take(variant.payload):
+        if byte not in _FLAG:
+            raise PolicyViolation(f"Jupiter {variant.name} payload is invalid")
+    percent, input_index, output_index = reader.take(3)
+    return RouteStep(tag, percent, input_index, output_index)
+
+
+def _check_plan(steps: tuple[RouteStep, ...]) -> None:
+    """Indeks token di rentang [0, n], maju (input < output), dan persen per input = 100."""
+    shares: defaultdict[int, int] = defaultdict(int)
+    for step in steps:
+        if not 1 <= step.percent <= 100:
+            raise PolicyViolation("Jupiter route step percent is out of range")
+        if not step.input_index < step.output_index <= len(steps):
+            raise PolicyViolation("Jupiter route step index is out of range")
+        shares[step.input_index] += step.percent
+    if any(total != 100 for total in shares.values()):
+        raise PolicyViolation("Jupiter route step percents must sum to 100 per input")
+    if 0 not in shares:
+        raise PolicyViolation("Jupiter route step index must start at the input token")

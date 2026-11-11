@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 
+from taos.config.signer_schema import SignerConfig
 from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
@@ -529,4 +530,8 @@ class TaosConfig(BaseModel):
     )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
+    )
+    signer: SignerConfig = Field(
+        default_factory=SignerConfig,
+        description="kebijakan signer Solana (hanya dibaca proses taos signer, F7-2)",
     )

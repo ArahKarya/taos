@@ -36,6 +36,17 @@ RULES = (
     ("taos.research", "taos.risk"),
     ("taos.research", "taos.llm"),
     ("taos.research", "taos.tools"),
+    # Signer (F7-2, FR-SEC-04) berdiri sendiri: tidak memuat agent, LLM, OMS, venue, atau risk,
+    # sehingga proses `taos signer` tidak pernah menjalankan kode jalur agent.
+    ("taos.signer", "taos.llm"),
+    ("taos.signer", "taos.core"),
+    ("taos.signer", "taos.tools"),
+    ("taos.signer", "taos.agents"),
+    ("taos.signer", "taos.oms"),
+    ("taos.signer", "taos.venues"),
+    ("taos.signer", "taos.risk"),
+    ("taos.signer", "taos.gateway"),
+    ("taos.signer", "taos.runtime"),
 )
 
 
