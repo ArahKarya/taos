@@ -30,12 +30,23 @@ diselesaikan dengan `taos dex resolve` (review M2). lastValidBlockHeight dari Ju
 Fee (review M3): fee jaringan + sewa akun token yang dibiayai wallet. Base SOL: dicatat dalam SOL
 (OMS mengurangkannya dari posisi beli dan menilainya di harga fill). Base lain: dikonversi ke
 token quote dengan harga SOL acuan (`sol_price`), dibulatkan ke atas; tanpa harga, fill ditunda.
-Batas yang diketahui: fee transaksi FAILED tidak dibukukan; fee jual base SOL keluar dari SOL di
-luar posisi (dibayar cadangan `sol_fee_reserve`) dan tampil sebagai dust di rekonsiliasi; saldo
-wSOL di ATA tidak dihitung sebagai SOL. Konfirmasi memakai commitment `confirmed` (bukan
-`finalized`): fork yang membatalkan blok confirmed sangat jarang, dan rekonsiliasi saldo berkala
-akan menandai selisihnya. Pemeriksaan "swap pending" hanya per proses + tabel swap; dua proses
-yang memakai profil sama dicegah lock profil (`run.lock`), bukan oleh venue.
+Fee transaksi FAILED (terbakar walau swap tidak terjadi) dinilai dengan cara yang sama dan
+disimpan di baris swap (`failed_fee`; tanpa harga SOL: dalam SOL). OMS hanya membukukan fee lewat
+fill, jadi fee ini TIDAK masuk PnL journal: venue mencatat log WARNING per kejadian dan totalnya
+tersedia di `unbooked_fees()` / `taos dex swaps`; saldo wallet (rekonsiliasi, nilai akun) tetap
+melihatnya. Fee jual base SOL keluar dari SOL di luar posisi (dibayar cadangan `sol_fee_reserve`)
+dan tampil sebagai dust di rekonsiliasi.
+
+Saldo (`solana_wallet`): satu `getMultipleAccounts` untuk wallet + ATA semua mint terdaftar; wSOL
+di ATA dihitung sebagai SOL. Konfirmasi memakai commitment `confirmed`; setiap `fetch_fills`
+memeriksa ulang fill yang belum dicek di `finalized` (`solana_finality`): fill yang hilang karena
+fork ditandai `suspect` dan operator diberi tahu, posisi journal tidak diubah otomatis.
+
+Penolakan kirim yang tidak membuktikan apa pun (mis. `insufficient_funds`, #142): order tetap
+SUBMITTED tanpa menunggu `confirm_timeout`, alasannya dicatat di baris, dan baru EXPIRED setelah
+blockhash-nya kedaluwarsa; tidak ada swap kedua sebelum itu. `insufficient_funds` juga memicu
+peringatan operator (isi SOL wallet). Pemeriksaan "swap pending" hanya per proses + tabel swap;
+dua proses yang memakai profil sama dicegah lock profil (`run.lock`), bukan oleh venue.
 """
 
 import logging
@@ -64,7 +75,6 @@ from taos.venues.solana_codec import (
     SOL_DECIMALS,
     SendRejectedError,
     SendUncertainError,
-    TokenAccount,
     blockhash_of,
     signature_of,
 )
@@ -75,9 +85,11 @@ from taos.venues.solana_confirm import (
     ExpiryPolicy,
     await_confirmation,
 )
-from taos.venues.solana_fills import fills_from_transaction
+from taos.venues.solana_fills import TxBalanceChanges, fills_from_transaction
+from taos.venues.solana_finality import DEFAULT_MARGIN_SLOTS, FinalityRpc, check_finality
 from taos.venues.solana_jupiter import PINNED_DEXES, BuiltSwap
-from taos.venues.solana_swaps import SwapFill, SwapOrder, SwapRow, SwapStore
+from taos.venues.solana_swaps import SwapFee, SwapFill, SwapOrder, SwapRow, SwapStore
+from taos.venues.solana_wallet import AccountsRpc, read_balances
 
 _log = logging.getLogger("taos.venues.solana")
 _ZERO = Decimal(0)
@@ -122,12 +134,8 @@ class TxSigner(Protocol):
     def sign(self, unsigned_tx_b64: str, context: SignContext) -> str: ...
 
 
-class DexRpc(ConfirmationRpc, Protocol):
+class DexRpc(ConfirmationRpc, AccountsRpc, FinalityRpc, Protocol):
     def send_transaction(self, signed_tx_b64: str) -> str: ...
-
-    def balance(self, pubkey: str) -> int: ...
-
-    def token_balances(self, owner: str, mint: str) -> tuple[TokenAccount, ...]: ...
 
 
 @dataclass(frozen=True)
@@ -142,6 +150,8 @@ class LiveDexSettings:
     stuck_alert_after: timedelta = timedelta(minutes=10)
     # Blockhash Solana berlaku ~150 blok; lastValid dari Jupiter di luar jendela ini = tolak.
     max_valid_blocks: int = 300
+    # Fill yang tidak terlihat di finalized sejauh ini di atas slot-nya = dicurigai (fork).
+    finality_margin_slots: int = DEFAULT_MARGIN_SLOTS
 
 
 @dataclass(frozen=True)
@@ -210,16 +220,12 @@ class SolanaDexVenue:
         return self._wallet
 
     def balances(self) -> Mapping[str, Balance]:
-        """Saldo wallet untuk mint terdaftar: SOL native (lamport) + akun token SPL."""
-        wallet = self.wallet
-        result: dict[str, Balance] = {}
-        for symbol, token in self._source.tokens.items():
-            if token.mint == NATIVE_SOL_MINT:
-                amount = from_units(self._rpc.balance(wallet), SOL_DECIMALS)
-            else:
-                amount = _token_total(self._rpc.token_balances(wallet, token.mint), token)
-            result[symbol] = Balance(symbol, amount)
-        return result
+        """Saldo wallet untuk mint terdaftar dalam satu panggilan RPC (`solana_wallet`)."""
+        return read_balances(self._rpc, self.wallet, self._source.tokens)
+
+    def unbooked_fees(self) -> Mapping[str, Decimal]:
+        """Fee jaringan swap FAILED per aset yang tidak dibukukan OMS (lihat docstring modul)."""
+        return self._store.failed_fees()
 
     def open_orders(self) -> tuple[VenueOrder, ...]:
         return tuple(_venue_order(r) for r in self._store.with_status("pending"))
@@ -231,7 +237,30 @@ class SolanaDexVenue:
     def fetch_fills(self, since: datetime) -> tuple[Fill, ...]:
         for row in self._store.with_status("pending"):
             self._settle_quick(row)
+        self._check_finality()
         return tuple(self._fill(row) for row in self._store.confirmed_since(since))
+
+    def _check_finality(self) -> None:
+        """Fill confirmed yang hilang/berubah di finalized: tandai + peringatan, posisi tetap."""
+        margin = self._settings.finality_margin_slots
+        for row in self._store.unchecked_fills():
+            signature = row.signature or ""
+            slot = row.fill.slot if row.fill is not None else 0
+            try:
+                verdict = check_finality(self._rpc, signature, slot, margin_slots=margin)
+            except Exception as exc:
+                _log.warning("finality of swap %s unavailable: %s", signature, exc)
+                continue
+            if verdict is None:
+                continue
+            self._store.mark_finality(row, verdict.finality, verdict.note)
+            if verdict.finality == "suspect":
+                self._alert(f"finality:{signature}", (
+                    f"{self.name}: swap {row.client_order_id} ({signature}) was recorded as filled"
+                    f" at confirmed but is suspect at finalized: {verdict.note}. The journal"
+                    " position was NOT changed; check the wallet and reconciliation, then"
+                    " `taos baseline` if the balance really differs"
+                ))  # fmt: skip
 
     def cancel(self, client_order_id: str) -> VenueAck:
         row = self._store.get(client_order_id)
@@ -412,11 +441,27 @@ class SolanaDexVenue:
         except SendRejectedError as exc:
             if exc.safe_to_rebuild:
                 return self._store.finish(row, "rejected", reason=str(exc))
-            _log.warning("send of %s rejected without proof it never lands: %s", row.signature,
-                         exc.reason)  # fmt: skip
+            # Node menolak di preflight: menunggu confirm_timeout tidak berguna. Satu pengamatan,
+            # lalu tetap pending sampai blockhash kedaluwarsa (tidak ada swap kedua).
+            return self._confirm(self._rejected_send(row, exc), timedelta(0))
         except SendUncertainError as exc:
             _log.warning("send of %s uncertain: %s", row.signature, exc)
         return self._confirm(row, self._settings.confirm_timeout)
+
+    def _rejected_send(self, row: SwapRow, exc: SendRejectedError) -> SwapRow:
+        _log.warning("send of %s rejected without proof it never lands: %s", row.signature,
+                     exc.reason)  # fmt: skip
+        noted = self._store.note(row, f"send rejected ({exc.reason}); no new swap until its"
+                                      " blockhash expires")  # fmt: skip
+        if exc.reason == "insufficient_funds":
+            self._alert(f"funds:{row.signature}", (
+                f"{self.name}: swap {row.client_order_id} ({row.signature}) was refused by the RPC"
+                " preflight: insufficient_funds (not enough SOL for the network fee/rent, or not"
+                " enough of the input token). Nothing was broadcast; the order stays pending"
+                " until its blockhash expires (~1-2 min) and then ends EXPIRED, with no second"
+                " swap meanwhile. Check balances and fund the wallet before trading again"
+            ))  # fmt: skip
+        return noted
 
     def _confirm(self, row: SwapRow, timeout: timedelta) -> SwapRow:
         signature, blockhash, last_valid = _identity(row)
@@ -429,9 +474,10 @@ class SolanaDexVenue:
 
     def _apply(self, row: SwapRow, outcome: Confirmation) -> SwapRow:
         if outcome.kind is ConfirmationKind.EXPIRED:
-            return self._store.finish(row, "expired", reason="blockhash expired; never landed")
+            reason = "blockhash expired; never landed"
+            return self._store.finish(row, "expired", reason=f"{row.reason}; {reason}".lstrip("; "))
         if outcome.kind is ConfirmationKind.FAILED:
-            return self._store.finish(row, "failed", reason=f"failed on-chain: {outcome.reason}")
+            return self._finish_failed(row, str(outcome.reason))
         if outcome.kind is ConfirmationKind.CONFIRMED:
             return self._record_fill(row)
         return row  # UNKNOWN: tetap pending, ditanyakan lagi lewat get_order
@@ -478,7 +524,7 @@ class SolanaDexVenue:
             mints = (order.input_mint, order.output_mint)
             changes = fills_from_transaction(tx, self.wallet, mints, signature=signature)
             if changes.failed:
-                return self._store.finish(row, "failed", reason=f"failed on-chain: {changes.err}")
+                return self._finish_failed(row, str(changes.err), changes)
             amounts = changes.swap(order.input_mint, order.output_mint)
         except (VenueError, ValueError) as exc:
             # Transaksi sudah mendarat tetapi saldonya tidak terbaca sebagai swap: jangan pernah
@@ -499,6 +545,46 @@ class SolanaDexVenue:
             return row  # fee tak bisa dinilai: fill ditunda (fail-closed), dicoba lagi nanti
         fill = SwapFill(qty, price, fee[0], fee[1], changes.slot)
         return self._store.finish(row, "confirmed", fill=fill)
+
+    def _finish_failed(
+        self, row: SwapRow, err: str, changes: TxBalanceChanges | None = None
+    ) -> SwapRow:
+        """FAILED: swap tidak terjadi, tetapi fee jaringan terbakar. Fee dicatat di baris (OMS
+        tidak punya jalur fee tanpa fill) dan dilaporkan di log; gagal membacanya tidak menahan
+        status gagal (transaksi ini sudah mendarat dengan error, tidak akan mendarat lagi)."""
+        fee = self._failed_fee(row, changes)
+        note = "" if fee is not None else "; fee unread (not booked)"
+        done = self._store.finish(row, "failed", reason=f"failed on-chain: {err}{note}", fee=fee)
+        if fee is not None:
+            _log.warning("swap %s (%s) failed on-chain; network fee %s %s burned and not booked in"
+                         " the journal PnL (see `taos dex swaps`)", row.client_order_id,
+                         row.signature, fee.amount, fee.asset)  # fmt: skip
+        return done
+
+    def _failed_fee(self, row: SwapRow, changes: TxBalanceChanges | None) -> SwapFee | None:
+        try:
+            if changes is None:
+                signature = _identity(row)[0]
+                tx = self._rpc.get_transaction(signature)
+                if tx is None:
+                    raise VenueError("transaction not readable yet", transient=True)
+                mints = (row.order.input_mint, row.order.output_mint)
+                changes = fills_from_transaction(tx, self.wallet, mints, signature=signature)
+            lamports = changes.fee_lamports if changes.fee_payer_is_owner else 0
+            fee = self._fee(row.order.symbol, lamports)
+        except Exception as exc:
+            _log.warning("fee of failed swap %s (%s) unread and not booked: %s",
+                         row.client_order_id, row.signature, exc)  # fmt: skip
+            return None
+        if fee is None:  # tanpa harga SOL: tetap dicatat, dalam SOL
+            return SwapFee(from_units(lamports, SOL_DECIMALS), self._sol_symbol())
+        return SwapFee(fee[0], fee[1])
+
+    def _sol_symbol(self) -> str:
+        for symbol, token in self._source.tokens.items():
+            if token.mint == NATIVE_SOL_MINT:
+                return symbol
+        return "SOL"
 
     def _fee(self, symbol: str, lamports: int) -> tuple[Decimal, str] | None:
         """Fee jaringan + sewa. Base SOL: dalam SOL (OMS mengurangkannya dari posisi beli dan
@@ -527,16 +613,6 @@ class SolanaDexVenue:
 
 
 # --- fungsi bantu --------------------------------------------------------------------------
-
-
-def _token_total(accounts: tuple[TokenAccount, ...], token: Token) -> Decimal:
-    total = _ZERO
-    for account in accounts:
-        if account.mint != token.mint or account.decimals != token.decimals:
-            raise VenueError(f"token account for {token.symbol} does not match the registry",
-                             transient=False)  # fmt: skip
-        total += account.value
-    return total
 
 
 def _identity(row: SwapRow) -> tuple[str, str, int]:

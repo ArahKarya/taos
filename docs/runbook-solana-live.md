@@ -100,8 +100,18 @@ Bila suatu saat aktif, yang dijamin kode:
   untuk pasangan base SOL, dan dikonversi ke token quote untuk base lain;
 - jual SOL tidak pernah menghabiskan `sol_fee_reserve` (default 0.01 SOL) di wallet;
 - swap yang gagal/kedaluwarsa membuat simbol itu menunggu 2, 4, 8 ... maks 30 detik;
-- konfirmasi di commitment `confirmed`; rekonsiliasi berkala menandai selisih bila fork langka
-  membatalkannya.
+- konfirmasi di commitment `confirmed`; setiap sinkron fill memeriksa ulang fill yang belum dicek
+  di `finalized`. Fill yang tidak ada di finalized >= 150 slot setelah slot-nya (fork), mendarat
+  dengan error, atau di slot lain ditandai `finality = suspect` dan operator mendapat peringatan
+  Telegram; posisi journal **tidak** diubah otomatis (periksa wallet + rekonsiliasi, lalu
+  `taos baseline` bila saldo memang berbeda);
+- swap yang mendarat FAILED tetap membayar fee jaringan: fee itu dicatat di baris swap (dinilai
+  seperti fee fill) dan di log WARNING, tetapi **tidak** masuk PnL journal (OMS hanya membukukan
+  fee lewat fill). Totalnya tampil di `taos dex swaps`;
+- penolakan kirim `insufficient_funds` (wallet kurang SOL untuk fee/sewa, atau kurang token
+  input; termasuk wallet yang belum pernah didanai, #142): tidak ada yang disiarkan, order tetap
+  SUBMITTED sampai blockhash kedaluwarsa (~1-2 menit) lalu EXPIRED, tanpa swap kedua; operator
+  mendapat peringatan untuk mengisi wallet.
 
 ## 4a. Swap macet (`taos dex`)
 
@@ -147,7 +157,9 @@ hanya menyebut skema + host.
 
 ## 6. Rekonsiliasi
 
-Saldo wallet (SOL native dalam lamport + akun token SPL untuk mint terdaftar, `Decimal` eksak)
-dibandingkan dengan posisi journal seperti venue live lain (baseline operator B22). Selisih kecil
-SOL dari fee transaksi FAILED atau fee jual tampil sebagai `dust_only`. Saldo wSOL di ATA tidak
-dihitung sebagai SOL.
+Saldo wallet dibaca dalam SATU `getMultipleAccounts`: akun wallet + ATA wallet untuk setiap mint
+terdaftar (program Token dan Token-2022), `Decimal` eksak; ATA yang belum ada = 0. SOL = lamport
+native + wSOL di ATA wSOL wallet (definisi yang sama dengan fill). Token di akun token BUKAN ATA
+tidak terbaca dan tampil sebagai selisih. Saldo dibandingkan dengan posisi journal seperti venue
+live lain (baseline operator B22). Selisih kecil SOL dari fee transaksi FAILED atau fee jual
+tampil sebagai `dust_only`.

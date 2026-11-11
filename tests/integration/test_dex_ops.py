@@ -10,7 +10,7 @@ from taos.cli import app
 from taos.config.profile import init_profile, profile_paths
 from taos.dex_ops import DexOpsError, list_swaps, resolve_swap
 from taos.journal import db
-from taos.venues.solana_swaps import SwapOrder, SwapStore
+from taos.venues.solana_swaps import SwapFee, SwapFill, SwapOrder, SwapStore
 from tests.acceptance.test_s8_dex import REGISTRY, RISK
 from tests.integration.venues.solana_live_fakes import (
     LAST_VALID,
@@ -144,3 +144,23 @@ def test_cli_lists_and_refuses_without_yes(chain: FakeChain) -> None:
     assert "pending" in listed.output
     assert refused.exit_code == 1
     assert "--yes" in refused.output
+
+
+def test_cli_lists_unbooked_failed_fees_and_suspect_fills(chain: FakeChain) -> None:
+    paths = profile_paths(PROFILE)
+    connection = db.open_database(paths.trades_db, "trades")
+    store = SwapStore(connection, "jup", clock=Clock())
+    pending = store.get("c1")
+    assert pending is not None
+    store.finish(pending, "failed", reason="failed on-chain", fee=SwapFee(D("0.000025"), "SOL"))
+    order = SwapOrder("c2", "SOL/USDC", "buy", D("0.1"), USDC_MINT, SOL_MINT, 8_330_000, 1)
+    row = store.insert_pending(order, signature=sig(2), blockhash="bh", last_valid_block_height=9)
+    filled = store.finish(row, "confirmed", fill=SwapFill(D("0.1"), D(83), D(0), "SOL", 501))
+    store.mark_finality(filled, "suspect", "not found at finalized")
+    connection.close()
+
+    listed = CliRunner().invoke(app, ["dex", "swaps", "--profile", PROFILE])
+
+    assert listed.exit_code == 0
+    assert "not booked in journal PnL): 0.000025 SOL" in listed.output
+    assert "[SUSPECT at finalized]" in listed.output

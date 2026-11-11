@@ -445,9 +445,13 @@ def dex_swaps_command(profile: ProfileOption) -> None:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
     for row in rows:
+        flag = " [SUSPECT at finalized]" if row.finality == "suspect" else ""
         typer.echo(f"{row.created_at:%Y-%m-%d %H:%M:%S} {row.client_order_id} {row.order.side}"
-                   f" {row.order.qty} {row.order.symbol} {row.status} {row.signature or '-'}"
-                   f" {row.reason}".rstrip())  # fmt: skip
+                   f" {row.order.qty} {row.order.symbol} {row.status}{flag}"
+                   f" {row.signature or '-'} {row.reason}".rstrip())  # fmt: skip
+    burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
+    if burned:
+        typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
 
 
 @dex_app.command("resolve")

@@ -21,7 +21,7 @@ error: `solana_codec`.
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -31,6 +31,7 @@ from typing import Literal, cast
 import httpx
 
 from taos.venues.solana_codec import (
+    AccountState,
     SendRejectedError,
     SendUncertainError,
     SolanaRpcError,
@@ -47,6 +48,8 @@ Commitment = Literal["processed", "confirmed", "finalized"]
 Json = dict[str, object]
 
 _RANK: dict[str, int] = {"processed": 0, "confirmed": 1, "finalized": 2}
+_TOKEN_PARSERS = frozenset({"spl-token", "spl-token-2022"})
+MAX_ACCOUNTS_PER_CALL = 100  # batas getMultipleAccounts
 DEFAULT_ATTEMPTS = 3
 DEFAULT_BACKOFF = timedelta(milliseconds=500)
 MAX_BACKOFF = timedelta(seconds=5)
@@ -124,6 +127,25 @@ class SolanaRpc:
         """Saldo native dalam lamport."""
         value = self._value("getBalance", [pubkey, {"commitment": self._commitment}])
         return strict_int(value, "balance")
+
+    def slot(self, commitment: Commitment | None = None) -> int:
+        result = self._call("getSlot", [{"commitment": commitment or self._commitment}])
+        return strict_int(result, "slot")
+
+    def accounts(self, pubkeys: Sequence[str]) -> tuple[AccountState | None, ...]:
+        """`getMultipleAccounts` jsonParsed: None = akun tidak ada. Dipotong per 100 alamat
+        (batas RPC), jadi saldo wallet + semua ATA biasanya SATU panggilan."""
+        found: list[AccountState | None] = []
+        config = {"encoding": "jsonParsed", "commitment": self._commitment}
+        for start in range(0, len(pubkeys), MAX_ACCOUNTS_PER_CALL):
+            chunk = list(pubkeys[start : start + MAX_ACCOUNTS_PER_CALL])
+            value = self._value("getMultipleAccounts", [chunk, config])
+            if not isinstance(value, list) or len(cast("list[object]", value)) != len(chunk):
+                raise malformed("getMultipleAccounts value must hold one entry per address")
+            entries = cast("list[object]", value)
+            pairs = zip(chunk, entries, strict=True)
+            found += [None if e is None else _account(a, e) for a, e in pairs]
+        return tuple(found)
 
     def token_balances(self, owner: str, mint: str) -> tuple[TokenAccount, ...]:
         config = {"encoding": "jsonParsed", "commitment": self._commitment}
@@ -261,6 +283,27 @@ def _token_account(item: object) -> TokenAccount:
         )  # fmt: skip
     except (KeyError, TypeError) as exc:
         raise malformed(f"token account: {type(exc).__name__} {exc}") from None
+
+
+def _account(address: str, entry: object) -> AccountState:
+    try:
+        body = _obj(entry, "account")
+        program = _str(body["owner"], "account owner")
+        lamports = strict_int(body["lamports"], "lamports")
+        data = body.get("data")
+        if not isinstance(data, dict) or cast("Json", data).get("program") not in _TOKEN_PARSERS:
+            return AccountState(address, lamports, program, None, None)
+        parsed = cast("Json", cast("Json", data)["parsed"])
+        if parsed.get("type") != "account":
+            return AccountState(address, lamports, program, None, None)  # mis. akun mint
+        info = cast("Json", parsed["info"])
+        amount = cast("Json", info["tokenAmount"])
+        token = TokenAccount(address=address, mint=_str(info["mint"], "mint"),
+                             amount=raw_amount(amount["amount"], "tokenAmount"),
+                             decimals=strict_int(amount["decimals"], "decimals"))  # fmt: skip
+        return AccountState(address, lamports, program, token, _str(info["owner"], "owner"))
+    except (KeyError, TypeError) as exc:
+        raise malformed(f"account {address}: {type(exc).__name__} {exc}") from None
 
 
 def _reject_constant(name: str) -> object:

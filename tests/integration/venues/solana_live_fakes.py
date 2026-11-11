@@ -5,14 +5,16 @@ transaksi "mendarat", sehingga fill dari saldo transaksi dan rekonsiliasi bisa d
 jaringan. Tidak ada kunci di sini: "tanda tangan" adalah byte unik per transaksi.
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+from taos.config import signer_schema
 from taos.signer.client import SignerRejectedError, SignerUnavailableError
 from taos.signer.protocol import SignContext
 from taos.venues.solana_codec import (
     NATIVE_MINT,
+    AccountState,
     SendRejectedError,
     SendUncertainError,
     TokenAccount,
@@ -21,6 +23,7 @@ from taos.venues.solana_codec import (
 )
 from taos.venues.solana_jupiter import BuiltSwap
 from taos.venues.solana_rpc import Commitment, SignatureStatus
+from taos.venues.solana_wallet import ata_address
 from tests.unit.venues.solana_fixtures import signed_tx_b64, token_balance
 
 T0 = datetime(2026, 11, 11, 6, 0, tzinfo=UTC)
@@ -31,6 +34,7 @@ JUP_MINT = "JUPyiwrYJFskUPiHa7hkeR8VUtAeFoSYbKedZNsDvCN"
 JUP_ATA = "OwnerJupAta111111111111111111111111111111111"
 LAST_VALID = 1000
 TX_FEE = 5000 + 20_000
+SYSTEM_PROGRAM = "11111111111111111111111111111111"
 
 Json = dict[str, object]
 
@@ -100,7 +104,8 @@ class Effect:
 
 @dataclass
 class FakeChain:
-    """RPC Solana palsu. `send_mode`: ok | uncertain | rejected_safe | rejected_unsafe."""
+    """RPC Solana palsu. `send_mode`: ok | uncertain | rejected_safe | rejected_unsafe |
+    rejected_funds (preflight `insufficient_funds`, tidak diteruskan node)."""
 
     clock: Clock
     lamports: int = 2_000_000_000
@@ -117,6 +122,11 @@ class FakeChain:
     owners: set[str] = field(default_factory=set[str])
     jup_units: int = 0
     tx_error: Exception | None = None  # getTransaction gagal (mis. -32602 non-transient)
+    wsol_units: int = 0  # wSOL di ATA wSOL wallet (0 = ATA tidak ada)
+    current_slot: int = 600  # slot finalized saat ini
+    unfinalized: set[str] = field(default_factory=set[str])  # belum/tidak terlihat di finalized
+    account_calls: list[list[str]] = field(default_factory=list[list[str]])
+    bad_ata: AccountState | None = None  # pengganti ATA USDC (mis. pemilik salah)
 
     def __post_init__(self) -> None:
         self.sleep = self.clock.sleep
@@ -138,7 +148,12 @@ class FakeChain:
     def get_transaction(self, signature: str, commitment: Commitment | None = None) -> Json | None:
         if self.tx_error is not None:
             raise self.tx_error
+        if commitment == "finalized" and signature in self.unfinalized:
+            return None
         return self.landed.get(signature)
+
+    def slot(self, commitment: Commitment | None = None) -> int:
+        return self.current_slot
 
     def is_blockhash_valid(self, blockhash: str) -> bool:
         return self.height <= LAST_VALID
@@ -154,6 +169,10 @@ class FakeChain:
         if self.send_mode == "rejected_safe":
             raise SendRejectedError("signature_invalid", "bad", transient=False, code=-32003,
                                     signature=signature, safe_to_rebuild=True)  # fmt: skip
+        if self.send_mode == "rejected_funds":
+            raise SendRejectedError("insufficient_funds", "AccountNotFound", transient=False,
+                                    code=-32002, signature=signature,
+                                    safe_to_rebuild=False)  # fmt: skip
         if self.send_mode == "rejected_unsafe":
             self.held[signature] = effect
             raise SendRejectedError("blockhash_not_found", "x", transient=True, code=-32002,
@@ -189,8 +208,37 @@ class FakeChain:
             return ()
         return (TokenAccount(USDC_ATA, USDC_MINT, self.usdc_units, 6),)
 
+    def accounts(self, pubkeys: Sequence[str]) -> tuple[AccountState | None, ...]:
+        """getMultipleAccounts palsu; alamat pertama = wallet (urutan yang dipakai venue).
+        ATA USDC selalu ada; ATA JUP/wSOL hanya bila saldonya > 0."""
+        self.account_calls.append(list(pubkeys))
+        wallet = pubkeys[0]
+        token = signer_schema.TOKEN
+        usdc_ata = ata_address(wallet, USDC_MINT, token)
+        atas = {
+            ata_address(wallet, JUP_MINT, token): (JUP_MINT, self.jup_units, 6),
+            ata_address(wallet, NATIVE_MINT, token): (NATIVE_MINT, self.wsol_units, 9),
+        }
+        found: list[AccountState | None] = []
+        for address in pubkeys:
+            if address == wallet:
+                found.append(AccountState(wallet, self.lamports, SYSTEM_PROGRAM, None, None))
+            elif address == usdc_ata:
+                found.append(self.bad_ata or _ata(address, (USDC_MINT, self.usdc_units, 6), wallet))
+            elif address in atas and atas[address][1] > 0:
+                found.append(_ata(address, atas[address], wallet))
+            else:
+                found.append(None)
+        return tuple(found)
+
     def genesis_hash(self) -> str:
         return self.genesis
+
+
+def _ata(address: str, holding: tuple[str, int, int], wallet: str) -> AccountState:
+    mint, units, decimals = holding
+    account = TokenAccount(address, mint, units, decimals)
+    return AccountState(address, 2_039_280, signer_schema.TOKEN, account, wallet)
 
 
 def swap_tx(
