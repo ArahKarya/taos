@@ -26,6 +26,7 @@ from taos.eval.metrics import (
     EquityPoint,
     Metrics,
     compute_metrics,
+    daily_returns,
     filled_daily_returns,
     sharpe_ratio,
 )
@@ -232,3 +233,23 @@ def test_window_without_candles_is_skipped_with_a_warning(tmp_path: Path) -> Non
     assert any("window 1: skipped" in w for w in result.warnings)
     assert result.windows[2].out_of_sample is not None
     assert result.buy_and_hold_pct is not None
+
+
+def test_gaps_between_out_of_sample_windows_count_as_zero_return_days() -> None:
+    t0 = sc.T0
+    first = _window(1, t0, _fake([(t0, "1000"), (t0 + DAY, "1010"), (t0 + 2 * DAY, "1005"),
+                                  (t0 + 3 * DAY, "1020")]))  # fmt: skip
+    later = t0 + 5 * DAY  # --step 5d, --test 3d: dua hari celah tanpa titik
+    points = [(later, "1000"), (later + DAY, "1012"), (later + 2 * DAY, "1001"),
+              (later + 3 * DAY, "1015")]  # fmt: skip
+    second = _window(2, later, _fake(points))
+
+    curve, pnls, fees = stitch([first, second], D(1000))
+    metrics = oos_metrics(curve, pnls, fees)
+
+    sparse = daily_returns(curve)
+    filled = filled_daily_returns(curve)
+    assert len(filled) == len(sparse) + 2
+    assert filled[3:5] == [D(0), D(0)]
+    assert metrics.sharpe == sharpe_ratio(filled)
+    assert metrics.sharpe != sharpe_ratio(sparse)
