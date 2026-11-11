@@ -25,12 +25,21 @@ KNOWN_SECRETS: Final = (
     # Opsional untuk toolset research (#24): batas laju GitHub lebih tinggi, pencarian web.
     "GITHUB_TOKEN",
     "BRAVE_API_KEY",
+    # Hyperliquid (F6L, B38): alamat akun utama + private key API wallet (agent) akun itu.
+    "HYPERLIQUID_ACCOUNT_ADDRESS",
+    "HYPERLIQUID_API_WALLET_KEY",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),
     "openai_compat": ("OPENAI_API_KEY",),
 }
-_EXCHANGE_SECRETS: Final = {"binance": ("BINANCE_API_KEY", "BINANCE_API_SECRET")}
+_EXCHANGE_SECRETS: Final = {
+    "binance": ("BINANCE_API_KEY", "BINANCE_API_SECRET"),
+    "hyperliquid": ("HYPERLIQUID_ACCOUNT_ADDRESS", "HYPERLIQUID_API_WALLET_KEY"),
+}
+# Private key hex bisa tercetak tanpa `0x` atau dengan huruf lain (mis. oleh pustaka tanda
+# tangan); semua bentuk itu didaftarkan agar redaksi tidak bergantung pada pola umum saja.
+_HEX_KEY_SECRETS: Final = frozenset({"HYPERLIQUID_API_WALLET_KEY"})
 
 
 class SecretsError(Exception):
@@ -103,9 +112,17 @@ def load_secrets(path: Path) -> Secrets:
         _register_rejected(rejected)
         raise SecretsError(_rejected_message(rejected))
     values = {key: value for key, value in raw.items() if value}
-    for value in values.values():
-        register_secret(value)
+    for name, value in values.items():
+        for variant in _redaction_variants(name, value):
+            register_secret(variant)
     return Secrets(values)
+
+
+def _redaction_variants(name: str, value: str) -> frozenset[str]:
+    if name not in _HEX_KEY_SECRETS:
+        return frozenset({value})
+    bare = value.strip().removeprefix("0x").removeprefix("0X")
+    return frozenset({value, bare, bare.lower(), bare.upper()})
 
 
 def _register_rejected(rejected: dict[str, str | None]) -> None:

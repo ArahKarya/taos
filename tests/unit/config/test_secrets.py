@@ -34,6 +34,8 @@ def test_known_secret_names() -> None:
         "TELEGRAM_BOT_TOKEN",
         "GITHUB_TOKEN",
         "BRAVE_API_KEY",
+        "HYPERLIQUID_ACCOUNT_ADDRESS",
+        "HYPERLIQUID_API_WALLET_KEY",
     }
 
 
@@ -137,6 +139,27 @@ def test_required_secrets_follow_config() -> None:
     assert required_secrets(config) == frozenset(
         {"ANTHROPIC_API_KEY", "BINANCE_API_KEY", "BINANCE_API_SECRET", "TELEGRAM_BOT_TOKEN"}
     )
+
+
+def test_required_secrets_for_hyperliquid() -> None:
+    venue = {"type": "ccxt", "exchange": "hyperliquid", "market": "perp", "testnet": True}
+    config = TaosConfig.model_validate({"base_currency": "USDC", "venues": {"hl": venue}})
+
+    assert required_secrets(config) == frozenset(
+        {"ANTHROPIC_API_KEY", "HYPERLIQUID_ACCOUNT_ADDRESS", "HYPERLIQUID_API_WALLET_KEY"}
+    )
+
+
+def test_hyperliquid_key_registered_without_prefix_and_in_any_case(tmp_path: Path) -> None:
+    key = "0x" + "ab12" * 16  # bentuk kunci, bukan kunci sungguhan
+    bare = key.removeprefix("0x")
+    secrets = load_secrets(_env(tmp_path, f"HYPERLIQUID_API_WALLET_KEY={key}\n"))
+
+    assert bare not in f"{secrets!r} {secrets!s}"
+    # Registri (bukan hanya pola umum) mengenali bentuk tanpa 0x dan huruf besar.
+    assert obs_logging.registered_secret_count() >= 3
+    assert bare not in obs_logging.redact(f"k={bare}-x")
+    assert bare.upper() not in obs_logging.redact(f"k={bare.upper()}-x")
 
 
 # --- perbaikan review: nama kunci asing bisa berupa rahasia yang ditempel ------------------

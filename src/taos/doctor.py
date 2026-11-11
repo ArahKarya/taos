@@ -24,6 +24,12 @@ from taos.config.secrets import (
     load_secrets,
     required_secrets,
 )
+from taos.doctor_hyperliquid import (
+    InfoFactory,
+    check_hyperliquid_live,
+    check_hyperliquid_offline,
+    hyperliquid_venues,
+)
 from taos.doctor_llm import check_llm_live
 from taos.doctor_types import CheckResult
 from taos.journal import db
@@ -31,6 +37,7 @@ from taos.research.health import channel_statuses
 from taos.skills.loader import load_strategies
 from taos.venues.binance import BinanceVenue, RawBinance
 from taos.venues.binance_setup import API_KEY, API_SECRET, build_client, live_checks
+from taos.venues.hyperliquid_setup import info_poster
 
 MIN_PYTHON = (3, 12)
 
@@ -48,13 +55,14 @@ class DoctorReport:
 ClientFactory = Callable[[VenueConfig, Secrets], RawBinance]
 
 
-def run_doctor(
+def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
     profile: str,
     *,
     python_version: tuple[int, int, int] | None = None,
     live: bool = False,
     client_factory: ClientFactory = build_client,
     llm_http: httpx.Client | None = None,
+    hl_info_factory: InfoFactory = info_poster,
 ) -> DoctorReport:
     try:
         paths = profile_paths(profile)
@@ -72,9 +80,11 @@ def run_doctor(
         _check_databases(paths),
         _check_logs(paths),
         _check_research(paths, config),
+        *check_hyperliquid_offline(paths, config),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))
+        checks = (*checks, *check_hyperliquid_live(paths, config, hl_info_factory))
         checks = (*checks, _llm_live(paths, config, llm_http))
     return DoctorReport(profile, checks)
 
@@ -95,6 +105,8 @@ def _check_venues_live(
         n: v for n, v in config.venues.items() if v.type == "ccxt" and v.exchange == "binance"
     }
     if not venues:
+        if hyperliquid_venues(config):
+            return ()  # dilaporkan check_hyperliquid_live
         return (CheckResult("venue_live", "ok", "no live venue configured (paper only)"),)
     try:
         secrets = load_secrets(paths.env)
