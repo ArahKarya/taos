@@ -35,6 +35,7 @@ from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
 from taos.memory.review import BackgroundReviewer
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.pipeline.wiring import serve_board
 from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
@@ -165,6 +166,8 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
         paths, config, runtime, stack, write=write, desk=desk,
         on_status_change=runner.update_status,
     )  # fmt: skip
+    # Papan pipeline (F8, B49): hanya analisis/usulan; gagal start tidak menghentikan trading.
+    serve_board(paths, config, runtime, stack, write=write, model=model)
     write(_summary(report, active))
     return runner
 

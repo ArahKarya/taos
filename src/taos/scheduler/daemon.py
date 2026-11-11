@@ -14,6 +14,7 @@ from taos.config.schema import MonitorConfig, TaosConfig
 from taos.gateway.agent_chat import AGENT_BUSY
 from taos.gateway.notices import Notice, wanted
 from taos.gateway.outbox import queue_texts
+from taos.pipeline.jobs import pipeline_jobs
 from taos.runtime import TradingRuntime
 from taos.scheduler.jobs import (
     MonitorJob,
@@ -79,6 +80,7 @@ def build_jobs(
             continue
         wake = _waker(paths, config, monitor, desk)
         jobs.append(MonitorJob(paths, monitor, runtime.market.quote, wake).job)
+    jobs.extend(pipeline_jobs(paths, config, write))  # F8 (B49): run baru di papan pipeline
     return jobs
 
 
