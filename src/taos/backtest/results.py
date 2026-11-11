@@ -9,7 +9,8 @@ from typing import Literal
 from taos.domain.types import Candle, MarketRules
 from taos.eval.metrics import EquityPoint, Metrics
 
-TradeExit = str  # "stop", "signal", "forced" (kill/panic), atau "open" (masih terbuka)
+TradeExit = str  # "stop", "signal", "forced" (kill/panic), "window_end", atau "open"
+WINDOW_END: TradeExit = "window_end"  # ditutup paksa harness di akhir periode
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,9 @@ class BacktestOptions:
     end: datetime
     fee_bps: Decimal = Decimal(10)
     slippage_bps: Decimal = Decimal(5)
+    # Harness (F8): posisi yang masih terbuka ditutup di close candle terakhir dengan fee dan
+    # slippage, agar periode yang dinilai tidak memamerkan untung yang belum pernah dibayar.
+    close_at_end: bool = False
 
 
 @dataclass(frozen=True)

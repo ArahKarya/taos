@@ -10,7 +10,13 @@ from decimal import Decimal
 from typing import Literal
 
 from taos.backtest.grid import ParamSet, format_params
-from taos.backtest.results import BacktestOptions, BacktestResult, decimal_str, metrics_dict
+from taos.backtest.results import (
+    WINDOW_END,
+    BacktestOptions,
+    BacktestResult,
+    decimal_str,
+    metrics_dict,
+)
 from taos.eval.metrics import EquityPoint, Metrics
 
 ObjectiveName = Literal["return", "sharpe", "expectancy"]
@@ -32,6 +38,7 @@ class SweepResult:
     options: BacktestOptions
     objective: ObjectiveName
     max_drawdown_pct: Decimal
+    min_trades: int
     rows: tuple[SweepRow, ...]  # urutan grid
     best: int | None
     skipped: tuple[str, ...]
@@ -58,6 +65,7 @@ class SweepResult:
             "to": self.options.end.isoformat(),
             "objective": self.objective,
             "max_drawdown_pct": decimal_str(self.max_drawdown_pct),
+            "min_trades": self.min_trades,
             "combinations": len(self.rows),
             "skipped": list(self.skipped),
             "best": None if best is None else _params(best.params),
@@ -129,6 +137,13 @@ class WindowResult:
     in_sample: Metrics | None  # DIAGNOSTIK: metrik set terpilih di periode train
     out_of_sample: BacktestResult | None
     buy_and_hold_pct: Decimal | None  # baseline di periode test yang sama
+    skipped_reason: str | None = None  # jendela tanpa candle: dilewati, dihitung flat
+
+    @property
+    def window_end_closes(self) -> int:
+        """Posisi yang ditutup paksa di akhir periode test (fee dan slippage dibayar)."""
+        trades = self.out_of_sample.trades if self.out_of_sample else ()
+        return sum(1 for t in trades if t.exit_reason == WINDOW_END)
 
     def in_sample_per_day(self) -> Decimal | None:
         w = self.window
@@ -157,6 +172,8 @@ class WindowResult:
             "candidates": self.candidates,
             "eligible": self.eligible,
             "chosen": None if self.chosen is None else _params(self.chosen),
+            "skipped_reason": self.skipped_reason,
+            "window_end_closes": self.window_end_closes,
             "out_of_sample": None if oos is None else metrics_dict(oos.metrics),
             "buy_and_hold_pct": decimal_str(self.buy_and_hold_pct),
             "diagnostic": self.diagnostic(),
@@ -179,6 +196,7 @@ class WalkForwardResult:
     options: BacktestOptions
     objective: ObjectiveName
     max_drawdown_pct: Decimal
+    min_trades: int
     combinations: int
     windows: tuple[WindowResult, ...]
     out_of_sample: Metrics  # HEADLINE: hanya periode test yang dijahit
@@ -201,6 +219,7 @@ class WalkForwardResult:
             "slippage_bps": decimal_str(self.options.slippage_bps),
             "objective": self.objective,
             "max_drawdown_pct": decimal_str(self.max_drawdown_pct),
+            "min_trades": self.min_trades,
             "combinations": self.combinations,
             "out_of_sample": metrics_dict(self.out_of_sample),
             "baselines": {

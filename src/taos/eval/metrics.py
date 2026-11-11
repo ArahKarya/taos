@@ -7,7 +7,7 @@ yang sama, tanpa galat float.
 import statistics
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 _ZERO = Decimal(0)
@@ -64,6 +64,27 @@ def daily_returns(curve: Sequence[EquityPoint]) -> list[Decimal]:
         if previous > 0:
             returns.append(equity / previous - 1)
         previous = equity
+    return returns
+
+
+def filled_daily_returns(curve: Sequence[EquityPoint]) -> list[Decimal]:
+    """Seperti `daily_returns`, tetapi setiap hari UTC tanpa titik ikut dihitung dengan ekuitas
+    hari sebelumnya (return nol). Hari tanpa titik (jendela flat, celah) tidak boleh hilang dari
+    sampel: membuangnya membuat Sharpe tampak lebih tinggi dari yang dialami modal."""
+    closes: dict[date, Decimal] = {}
+    for point in curve[1:]:
+        closes[(point.at - _TICK).date()] = point.equity
+    if not closes:
+        return []
+    returns: list[Decimal] = []
+    previous = curve[0].equity
+    day, last = min(closes), max(closes)
+    while day <= last:
+        equity = closes.get(day, previous)
+        if previous > 0:
+            returns.append(equity / previous - 1)
+        previous = equity
+        day += timedelta(days=1)
     return returns
 
 

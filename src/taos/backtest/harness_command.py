@@ -20,6 +20,7 @@ from taos.backtest.grid import GridError, Variant, expand, parse_grid
 from taos.backtest.harness import (
     DEFAULT_MAX_DRAWDOWN,
     MAX_JOBS,
+    MIN_TRADES,
     HarnessError,
     Objective,
     WalkForwardPlan,
@@ -46,6 +47,7 @@ class HarnessRequest:
     grid: tuple[str, ...] = ()
     objective: str = "return"
     max_drawdown_pct: Decimal = DEFAULT_MAX_DRAWDOWN
+    min_trades: int = MIN_TRADES
     jobs: int = 1
 
 
@@ -144,10 +146,23 @@ def _setup(request: HarnessRequest, *, require_grid: bool) -> _Setup:
         raise GridError("sweep needs at least one --grid path=v1,v2,...")
     if not 1 <= request.jobs <= MAX_JOBS:
         raise HarnessError(f"--jobs must be between 1 and {MAX_JOBS}")
-    objective = parse_objective(request.objective, request.max_drawdown_pct)
+    objective = parse_objective(request.objective, request.max_drawdown_pct, request.min_trades)
     paths, config, strategy = command.prepare(request.base)
+    _check_aligned(request.base.start, strategy.spec.timeframe)
     variants, skipped = expand(strategy, parse_grid(request.grid, strategy.spec))
     return _Setup(paths, config, variants, skipped, objective)
+
+
+def _check_aligned(start: datetime, timeframe: str) -> None:
+    """Awal yang tidak sejajar candle membuat batas jendela jatuh di tengah candle."""
+    span = timeframe_delta(timeframe)
+    epoch = datetime.fromtimestamp(0, tz=UTC)
+    aligned = epoch + (start - epoch) // span * span
+    if aligned != start:
+        raise HarnessError(
+            f"--from {start.isoformat()} is not aligned to the strategy timeframe ({timeframe});"
+            f" use {aligned.isoformat()}"
+        )
 
 
 def _check_plan(plan: WalkForwardPlan, timeframe: str) -> None:

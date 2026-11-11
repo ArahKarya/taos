@@ -34,6 +34,7 @@ H = sc.HOUR
 # Dua siklus untung di train [20, 68), dua siklus rugi besar di test [68, 92).
 PEEK_PLAN = [("win", 22), ("win", 40), ("loss", 70), ("loss", 80)]
 SIZES = "sizing.pct=1,1.5,2"
+ANY = Objective(min_trades=0)  # data berskrip kecil: batas trade minimum diuji di test_harness_bias
 
 
 def _at(index: int) -> datetime:
@@ -94,8 +95,8 @@ def test_sweep_picks_the_best_parameter_set(tmp_path: Path) -> None:
     winning = walk.data(walk.script(PEEK_PLAN[:2], total=68))
     losing = walk.data(walk.script(PEEK_PLAN, total=92))
 
-    up = run_sweep(variants, sc.config(), winning, _options(20, 68), Objective())
-    down = run_sweep(variants, sc.config(), losing, _options(68, 92), Objective())
+    up = run_sweep(variants, sc.config(), winning, _options(20, 68), ANY)
+    down = run_sweep(variants, sc.config(), losing, _options(68, 92), ANY)
 
     assert up.best is not None
     assert down.best is not None
@@ -110,7 +111,7 @@ def test_sweep_warns_about_multiple_testing(tmp_path: Path) -> None:
     variants = _variants(tmp_path, f"stop.pct={pcts}")
     data = walk.data(walk.script(PEEK_PLAN[:1], total=30))
 
-    result = run_sweep(variants, sc.config(), data, _options(20, 30), Objective())
+    result = run_sweep(variants, sc.config(), data, _options(20, 30), ANY)
 
     assert any("multiple-testing" in w for w in result.warnings)
     assert any(f"fewer than {MIN_TRADES} trades" in w for w in result.warnings)
@@ -120,8 +121,8 @@ def test_parallel_sweep_is_identical_to_sequential(tmp_path: Path) -> None:
     variants = _variants(tmp_path, SIZES)
     data = walk.data(walk.script(PEEK_PLAN, total=92))
 
-    one = run_sweep(variants, sc.config(), data, _options(20, 92), Objective(), jobs=1)
-    two = run_sweep(variants, sc.config(), data, _options(20, 92), Objective(), jobs=2)
+    one = run_sweep(variants, sc.config(), data, _options(20, 92), ANY, jobs=1)
+    two = run_sweep(variants, sc.config(), data, _options(20, 92), ANY, jobs=2)
 
     assert one.to_dict() == two.to_dict()
 
@@ -181,9 +182,9 @@ def test_selection_never_uses_the_test_slice(tmp_path: Path) -> None:
     calls: list[tuple[BacktestOptions, datetime]] = []
 
     result = run_walkforward(
-        variants, sc.config(), data, _options(20, 92), plan, Objective(), run=_spy(calls)
+        variants, sc.config(), data, _options(20, 92), plan, ANY, run=_spy(calls)
     )
-    peeking = run_sweep(variants, sc.config(), data, _options(20, 92), Objective())
+    peeking = run_sweep(variants, sc.config(), data, _options(20, 92), ANY)
 
     [window] = result.windows
     assert window.chosen is not None
@@ -203,10 +204,14 @@ def test_out_of_sample_curves_are_stitched_and_compounded(tmp_path: Path) -> Non
     [base] = _variants(tmp_path)
     plan = WalkForwardPlan(train=H * 24, test=H * 24, step=H * 24)
 
-    result = run_walkforward((base,), sc.config(), data, _options(20, 92), plan, Objective())
+    result = run_walkforward((base,), sc.config(), data, _options(20, 92), plan, ANY)
 
-    first = run_backtest(base.strategy, sc.config(), data, _options(44, 68))
-    second = run_backtest(base.strategy, sc.config(), data, _options(68, 92))
+    first = run_backtest(
+        base.strategy, sc.config(), data, replace(_options(44, 68), close_at_end=True)
+    )
+    second = run_backtest(
+        base.strategy, sc.config(), data, replace(_options(68, 92), close_at_end=True)
+    )
     oos = result.out_of_sample
     assert len(result.windows) == 2
     assert oos.end_equity == second.metrics.end_equity * (first.metrics.end_equity / 1000)
@@ -223,7 +228,7 @@ def test_window_without_eligible_parameters_stays_flat(tmp_path: Path) -> None:
     variants = _variants(tmp_path, SIZES)
     data = walk.data(walk.script(PEEK_PLAN, total=92))
     plan = WalkForwardPlan(train=H * 48, test=H * 24, step=H * 24)
-    strict = Objective(max_drawdown_pct=D("0.0001"))
+    strict = Objective(max_drawdown_pct=D("0.0001"), min_trades=0)
 
     result = run_walkforward(variants, sc.config(), data, _options(20, 92), plan, strict)
 
@@ -239,7 +244,7 @@ def test_walkforward_reports_diagnostics_and_small_sample_warnings(tmp_path: Pat
     data = walk.data(walk.script(PEEK_PLAN, total=92))
     plan = WalkForwardPlan(train=H * 48, test=H * 24, step=H * 24)
 
-    result = run_walkforward(variants, sc.config(), data, _options(20, 92), plan, Objective())
+    result = run_walkforward(variants, sc.config(), data, _options(20, 92), plan, ANY)
 
     [window] = result.windows
     assert window.in_sample is not None
@@ -252,7 +257,7 @@ def test_llm_strategy_is_evaluated_as_its_script_version(tmp_path: Path) -> None
     data = walk.data(walk.script(PEEK_PLAN, total=92))
     plan = WalkForwardPlan(train=H * 48, test=H * 24, step=H * 24)
 
-    result = run_walkforward(variants, sc.config(), data, _options(20, 92), plan, Objective())
+    result = run_walkforward(variants, sc.config(), data, _options(20, 92), plan, ANY)
 
     assert result.decision_mode == "llm_filter"
     baselines = result.to_dict()["baselines"]
@@ -284,7 +289,7 @@ def test_multi_symbol_portfolio_is_aggregated(tmp_path: Path) -> None:
     )
     plan = WalkForwardPlan(train=H * 24, test=H * 24, step=H * 24)
 
-    result = run_walkforward(expand(base, ())[0], config, data, _options(20, 92), plan, Objective())
+    result = run_walkforward(expand(base, ())[0], config, data, _options(20, 92), plan, ANY)
 
     symbols = {t.symbol for w in result.windows if w.out_of_sample for t in w.out_of_sample.trades}
     assert symbols == {sc.SYMBOL, eth}

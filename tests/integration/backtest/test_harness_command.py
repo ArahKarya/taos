@@ -65,7 +65,7 @@ def _request(*grid: str, **kw: object) -> HarnessRequest:
         profile="demo", strategy="tiny-breakout", start=sc.START, end=sc.T0 + H * 92,
         slippage_bps=D(0),
     )  # fmt: skip
-    return HarnessRequest(base=base, grid=grid, **kw)  # type: ignore[arg-type]
+    return HarnessRequest(base=base, grid=grid, **{"min_trades": 0, **kw})  # type: ignore[arg-type]
 
 
 def _sweep(source: WalkSource, request: HarnessRequest, **kw: object) -> tuple[int, str]:
@@ -207,12 +207,26 @@ def test_walkforward_span_must_fit_the_timeframe() -> None:
     assert "multiple of the strategy timeframe" in "\n".join(lines)
 
 
+def test_from_must_be_aligned_to_the_timeframe() -> None:
+    _profile()
+    request = _request("sizing.pct=1,2")
+    misaligned = replace(
+        request, base=replace(request.base, start=sc.START + timedelta(minutes=30))
+    )
+
+    code, out = _sweep(WalkSource(walk.script(PLAN, total=92)), misaligned)
+
+    assert code == 1
+    assert "not aligned to the strategy timeframe (1h)" in out
+    assert "2026-01-01T20:00:00+00:00" in out
+
+
 def test_cli_sweep_and_walkforward(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _profile()
     source = WalkSource(walk.script(PLAN, total=92))
     monkeypatch.setattr(command, "public_source", lambda *_a, **_kw: source)
     common = ["--profile", "demo", "--from", "2026-01-01T20:00", "--to", "2026-01-04T20:00",
-              "--slippage-bps", "0", "--grid", "sizing.pct=1,2"]  # fmt: skip
+              "--slippage-bps", "0", "--grid", "sizing.pct=1,2", "--min-trades", "0"]  # fmt: skip
 
     swept = cli.invoke(app, ["backtest", "sweep", "tiny-breakout", *common, "--json",
                              "--csv", str(tmp_path / "s.csv")])  # fmt: skip

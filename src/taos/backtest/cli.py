@@ -13,7 +13,7 @@ import typer
 from typer import core
 
 from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
-from taos.backtest.harness import DEFAULT_MAX_DRAWDOWN, WalkForwardPlan
+from taos.backtest.harness import DEFAULT_MAX_DRAWDOWN, MIN_TRADES, WalkForwardPlan
 from taos.backtest.harness_command import (
     HarnessRequest,
     parse_span,
@@ -56,6 +56,12 @@ ObjectiveOpt = Annotated[
 ]
 MaxDd = Annotated[
     str, typer.Option("--max-dd", help="Set dengan max drawdown di atas ini (%) tidak dipilih.")
+]
+MinTrades = Annotated[
+    int,
+    typer.Option(
+        "--min-trades", help="Set dengan trade train lebih sedikit tidak dipilih (0=mati)."
+    ),
 ]
 Jobs = Annotated[int, typer.Option("--jobs", help="Proses paralel (hasil tetap sama).")]
 
@@ -109,15 +115,20 @@ def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
 
 
 def _harness(
-    base: BacktestRequest, grid: list[str] | None, objective: str, max_dd: str, jobs: int
+    base: BacktestRequest,
+    grid: list[str] | None,
+    objective: str,
+    limits: tuple[str, int],
+    jobs: int,
 ) -> HarnessRequest:
+    max_dd, min_trades = limits
     try:
         drawdown = Decimal(max_dd)
     except InvalidOperation:
         raise ValueError("--max-dd must be a number") from None
     return HarnessRequest(
         base=base, grid=tuple(grid or ()), objective=objective, max_drawdown_pct=drawdown,
-        jobs=jobs,
+        min_trades=min_trades, jobs=jobs,
     )  # fmt: skip
 
 
@@ -130,6 +141,7 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     grid: Grid = None,
     objective: ObjectiveOpt = "return",
     max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
+    min_trades: MinTrades = MIN_TRADES,
     jobs: Jobs = 1,
     csv_path: Annotated[
         Path | None, typer.Option("--csv", help="Tulis tabel sweep ke file CSV.")
@@ -141,7 +153,7 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     """Semua kombinasi grid atas SATU periode. In-sample: bukan perkiraan kinerja."""
     try:
         base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
-        request = _harness(base, grid, objective, max_dd, jobs)
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
     except ValueError as exc:
         raise _fail(exc) from None
     code = sweep_profile(request, write=typer.echo, as_json=as_json, csv_path=csv_path)
@@ -162,6 +174,7 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     grid: Grid = None,
     objective: ObjectiveOpt = "return",
     max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
+    min_trades: MinTrades = MIN_TRADES,
     jobs: Jobs = 1,
     fee_bps: FeeBps = "10",
     slippage_bps: SlipBps = "5",
@@ -170,7 +183,7 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
     try:
         base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
-        request = _harness(base, grid, objective, max_dd, jobs)
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
         plan = WalkForwardPlan(
             train=parse_span(train),
             test=parse_span(test),

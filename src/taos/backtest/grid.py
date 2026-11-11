@@ -108,8 +108,9 @@ def _check_value(base: StrategySpec, path: str, value: str) -> None:
     try:
         apply_params(base, ((path, value),))
     except GridError as exc:
-        if exc.args[1:] == ("field",):
-            raise GridError(f"--grid {path}={value}: {exc.args[0]}") from None
+        if exc.args[1:] == ("model",):
+            return  # lintas-field: diputuskan per kombinasi
+        raise GridError(f"--grid {path}={value}: {exc.args[0]}") from None
 
 
 def apply_params(base: StrategySpec, params: ParamSet) -> StrategySpec:

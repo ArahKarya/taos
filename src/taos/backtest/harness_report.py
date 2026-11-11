@@ -27,7 +27,7 @@ def render_sweep(result: SweepResult, quote: str) -> list[str]:
     lines = [
         f"Sweep {result.strategy} · {_when(o.start)} → {_when(o.end)} · "
         f"{len(result.rows)} combinations · objective {result.objective}"
-        f" (max drawdown <= {result.max_drawdown_pct}%)",
+        f" (max drawdown <= {result.max_drawdown_pct}%, min {result.min_trades} trades)",
         "IN-SAMPLE table: chosen and scored on the same period — not a performance estimate",
     ]
     best = result.rows[result.best] if result.best is not None else None
@@ -54,7 +54,7 @@ def render_walkforward(result: WalkForwardResult, quote: str) -> list[str]:
         f"Walk-forward {result.strategy} · {', '.join(result.symbols)} · "
         f"{_when(o.start)} → {_when(o.end)} · {len(result.windows)} windows · "
         f"{result.combinations} combinations · objective {result.objective}"
-        f" (max drawdown <= {result.max_drawdown_pct}%)",
+        f" (max drawdown <= {result.max_drawdown_pct}%, min {result.min_trades} train trades)",
         f"OUT-OF-SAMPLE return {_pct(m.net_return_pct)} · max drawdown"
         f" {_pct(m.max_drawdown_pct)} · Sharpe {_num(m.sharpe)} · trades {m.trades}"
         f" · expectancy {_num(m.expectancy)} {quote}/trade",
@@ -74,12 +74,15 @@ def render_walkforward(result: WalkForwardResult, quote: str) -> list[str]:
 
 def _window_line(w: WindowResult) -> str:
     span = f"{_when(w.window.train_end)} → {_when(w.window.test_end)}"
+    if w.skipped_reason is not None:
+        return f"  {w.index}. {span} · skipped: {w.skipped_reason}"
     if w.chosen is None or w.out_of_sample is None:
         return f"  {w.index}. {span} · flat (no set met the objective, {w.eligible} eligible)"
     m = w.out_of_sample.metrics
     return (
         f"  {w.index}. {span} · {format_params(w.chosen)} · OOS {_pct(m.net_return_pct)}"
-        f" · trades {m.trades} · buy & hold {_pct(w.buy_and_hold_pct)}"
+        f" · trades {m.trades} ({w.window_end_closes} closed at window end)"
+        f" · buy & hold {_pct(w.buy_and_hold_pct)}"
     )
 
 
