@@ -388,6 +388,28 @@ class MonitorConfig(BaseModel):
         return self
 
 
+class PipelineScheduleConfig(BaseModel):
+    """Pipeline papan terjadwal (F8, B49): tepat satu dari `every` (durasi) atau `cron`."""
+
+    model_config = _FROZEN
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="nama template pipeline")
+    every: str | None = Field(default=None, description="interval durasi, mis. 4h")
+    cron: str | None = Field(default=None, description="cron 5-field di zona waktu scheduler")
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if (self.every is None) == (self.cron is None):
+            raise ValueError("pipeline schedule needs exactly one of 'every' or 'cron'")
+        if self.every is not None and not _is_duration(self.every):
+            raise ValueError("pipeline 'every' must be a duration such as 30m or 4h")
+        return self
+
+    @property
+    def schedule(self) -> str:
+        return self.every or self.cron or ""
+
+
 class SchedulerConfig(BaseModel):
     model_config = _FROZEN
 
@@ -399,6 +421,9 @@ class SchedulerConfig(BaseModel):
     curator: str | None = Field(
         default="30 8 * * 1", description="cron kurator strategi (FR-SKL-04); null = mati"
     )
+    pipelines: tuple[PipelineScheduleConfig, ...] = Field(
+        default=(), max_length=20, description="pipeline papan terjadwal (F8, B49)"
+    )
 
     @model_validator(mode="after")
     def _valid(self) -> Self:
@@ -406,7 +431,7 @@ class SchedulerConfig(BaseModel):
 
         try:
             Schedule.parse("1m", timezone=self.timezone)
-            for cron in (self.weekly_report, self.curator):
+            for cron in (self.weekly_report, self.curator, *(p.cron for p in self.pipelines)):
                 if cron is not None:
                     Schedule.parse(cron, timezone=self.timezone)
         except ScheduleError as exc:
@@ -414,6 +439,9 @@ class SchedulerConfig(BaseModel):
         names = [m.name for m in self.monitors]
         if len(names) != len(set(names)):
             raise ValueError("monitor names must be unique")
+        pipelines = [p.name for p in self.pipelines]
+        if len(pipelines) != len(set(pipelines)):
+            raise ValueError("scheduled pipeline names must be unique")
         return self
 
 
@@ -425,6 +453,25 @@ def _is_duration(text: str) -> bool:
         return Schedule.parse(text).kind == "every"
     except ScheduleError:
         return False
+
+
+class PipelineConfig(BaseModel):
+    """Papan pipeline multi-agent (F8, B49): hanya analisis/usulan, tidak pernah order."""
+
+    model_config = _FROZEN
+
+    enabled: bool = Field(default=True, description="jalankan pekerja papan di taos run")
+    workers: int = Field(default=2, ge=1, le=4, description="tugas papan bersamaan")
+    lease_s: int = Field(default=600, ge=60, le=3600, description="lease klaim tugas, detik")
+    breaker_failures: int = Field(
+        default=3, ge=1, le=20, description="kegagalan beruntun yang membuka pemutus per jenis"
+    )
+    breaker_window_s: int = Field(
+        default=900, ge=60, le=86400, description="jendela penghitungan kegagalan, detik"
+    )
+    breaker_cooldown_s: int = Field(
+        default=600, ge=30, le=86400, description="lama pemutus terbuka sebelum percobaan, detik"
+    )
 
 
 class HeartbeatConfig(BaseModel):
@@ -562,6 +609,9 @@ class TaosConfig(BaseModel):
     gateway: GatewayConfig = Field(default_factory=GatewayConfig, description="gateway operator")
     scheduler: SchedulerConfig = Field(
         default_factory=SchedulerConfig, description="penjadwal job (F4-5)"
+    )
+    pipeline: PipelineConfig = Field(
+        default_factory=PipelineConfig, description="papan pipeline multi-agent (F8)"
     )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"

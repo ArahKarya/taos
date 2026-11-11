@@ -17,6 +17,7 @@ from typing import Any, Protocol, cast
 from taos.config.profile import ProfilePaths
 from taos.gateway.base import IncomingMessage
 from taos.gateway.memory_command import memory_command
+from taos.pipeline.views import board_summary
 from taos.rpc.handlers import DaemonControl
 from taos.skills.loader import load_strategies
 
@@ -29,6 +30,7 @@ STRANGER_LOG_EVERY_S = 3600
 HELP = (
     "TAOS commands:\n"
     "/status · /positions · /pnl [today|7d|30d|all] · /strategies · /why <order id>\n"
+    "/board (pipeline runs; proposals only, never orders)\n"
     "/kill [venue] · /panic [venue] (confirm) · /resume [venue] (confirm)\n"
     "/confirm <code> · /memory [accept|reject <id>] · /new (fresh chat) · /help\n"
     "Any other text goes to the agent (if an LLM is configured)."
@@ -127,6 +129,7 @@ class CommandRouter:
             "new": lambda _a: self._new(message.chat_id),
             "start": lambda _a: HELP,
             "memory": lambda _a: memory_command(self._paths.state_db, args),
+            "board": lambda _a: board_summary(self._paths.state_db),
         }
         if name in simple:
             return simple[name](arg)

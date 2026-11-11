@@ -51,6 +51,7 @@ scripts/ci.sh <ref> --pr <N> # CI lokal = gerbang merge selama GitHub Actions ta
 | `risk/ oms/ venues/ marketdata/ eval/` | Risk Engine R1–R19, OMS + stop guardian, venue, data, evaluasi | F2–F3 |
 | `scheduler/ gateway/` | penjadwal, Telegram | F4 |
 | `memory/ skills/ agents/` | memori, strategi komposabel, sub-agent | F5 |
+| `pipeline/` | papan tugas multi-agent (DAG, lease, pemutus sirkuit), hanya usulan | F8 |
 
 ## Gaya
 

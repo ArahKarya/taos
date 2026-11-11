@@ -39,6 +39,10 @@ class DelegationError(RuntimeError):
     """Delegasi ditolak atau child gagal; pesannya aman untuk parent."""
 
 
+class DelegationBusy(DelegationError):  # noqa: N818 - sinyal "coba lagi nanti"
+    """Ditolak sementara (budget LLM, kolam iterasi, slot child): coba lagi nanti, bukan gagal."""
+
+
 @dataclass(frozen=True)
 class DelegationLimits:
     max_children: int = MAX_CHILDREN
@@ -79,6 +83,11 @@ class Delegator:
         self._window_start = clock()
 
     @property
+    def toolsets(self) -> frozenset[str]:
+        """Toolset yang bisa dirakit untuk child (diperiksa papan pipeline, B49)."""
+        return frozenset(self._registrars)
+
+    @property
     def remaining_iterations(self) -> int:
         with self._lock:
             return self._remaining
@@ -96,11 +105,11 @@ class Delegator:
             raise DelegationError(f"unknown role {role!r}; use one of {', '.join(ROLES)}")
         task = self._task(spec, symbol, topic, question, context)
         if self._budget is not None and (reason := self._budget()):
-            raise DelegationError(f"not now: {reason}")
+            raise DelegationBusy(f"not now: {reason}")
         iterations = self._reserve()
         if not self._slots.acquire(blocking=False):
             self._refund(iterations)
-            raise DelegationError(f"at most {self._limits.max_children} analysts at once")
+            raise DelegationBusy(f"at most {self._limits.max_children} analysts at once")
         used = [0]
         try:
             brief = self._run_child(spec, task, iterations, used)
@@ -139,7 +148,7 @@ class Delegator:
                 self._window_start, self._remaining = now, self._limits.iteration_pool
             take = min(self._limits.child_iterations, self._remaining)
             if take <= 0:
-                raise DelegationError("delegation iteration budget is used up; try again later")
+                raise DelegationBusy("delegation iteration budget is used up; try again later")
             self._remaining -= take
             return take
 

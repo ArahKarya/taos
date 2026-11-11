@@ -26,6 +26,7 @@ from taos.eval.compare import (
     render_comparison,
     signal_decisions,
 )
+from taos.pipeline import command as pipeline_command
 from taos.promote import promote
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
@@ -506,6 +507,40 @@ def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     except OSError as exc:
         typer.echo(f"Error: cannot listen on {plan.host}:{plan.port}: {exc}", err=True)
         raise typer.Exit(1) from None
+
+
+board_app = typer.Typer(help="Papan pipeline multi-agent (F8): analisis dan usulan, bukan order.")
+app.add_typer(board_app, name="board")
+RunIdArgument = Annotated[str, typer.Argument(help="ID run, mis. p-1a2b3c4d.")]
+
+
+@board_app.command("list")
+def board_list_command(
+    profile: ProfileOption, limit: Annotated[int, typer.Option(min=1, max=200)] = 10
+) -> None:
+    """Run pipeline terbaru dan pemutus sirkuit yang terbuka."""
+    raise typer.Exit(pipeline_command.board_list(profile, limit, typer.echo))
+
+
+@board_app.command("show")
+def board_show_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
+    """Tugas satu run: status, percobaan, dependensi, hasil (usulan sintesis)."""
+    raise typer.Exit(pipeline_command.board_show(profile, run_id, typer.echo))
+
+
+@board_app.command("cancel")
+def board_cancel_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
+    """Batalkan tugas yang belum selesai di run ini (idempoten)."""
+    raise typer.Exit(pipeline_command.board_cancel(profile, run_id, typer.echo))
+
+
+@board_app.command("run")
+def board_run_command(
+    pipeline: Annotated[str, typer.Argument(help="Nama template di <profil>/pipelines/.")],
+    profile: ProfileOption,
+) -> None:
+    """Antrikan satu run pipeline; dikerjakan oleh daemon `taos run`."""
+    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo))
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")

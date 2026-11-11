@@ -507,6 +507,46 @@ Berkas `dashboard.token` dibuat milik `taos-dash` (600). Ganti `User=`/`Group=` 
 profil tampil sebagai kotak error `unable to open database file`. DB utama tetap tidak bisa
 ditulis lewat koneksi `mode=ro`.
 
+### Papan pipeline multi-agent (F8, B49)
+
+Papan tugas di `state.db` (migrasi `0010_pipeline`) menjalankan DAG kecil: pindaian pasar
+deterministik → beberapa analis sub-agent → sintesis LLM. **Hasilnya hanya analisis dan teks
+usulan ("usulan, bukan order")**; tidak ada yang dieksekusi, order tetap hanya lewat Risk Engine →
+OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditolak saat start).
+
+- Pekerja berjalan di dalam `taos run` (`pipeline.enabled: true`, default). Tanpa kunci LLM hanya
+  `market_scan` yang dikerjakan; analis/sintesis menunggu di status `ready`.
+- Template: `<profil>/pipelines/<nama>.yaml` (atau `.yml`/`.json`). Bawaan: `scan-brief` (scan →
+  2 analis teknikal → sintesis). Format:
+
+  ```yaml
+  description: Pindai mayor lalu ringkas
+  tasks:
+    - {key: scan, kind: market_scan, payload: {timeframe: 1h, lookback: 24, top: 2}}
+    - {key: ta1, kind: analyst_brief, after: [scan], payload: {role: technical_scanner, pick: 1}}
+    - {key: news, kind: analyst_brief, payload: {role: macro_news, symbol: BTC/USDT, topic: regulation}}
+    - {key: final, kind: synthesis, after: [ta1, news], tolerate_failed: true}
+  ```
+
+  `pick: N` = simbol peringkat ke-N dari pindaian; `tolerate_failed: true` = sintesis tetap jalan
+  bila sebagian analis gagal. Siklus, dependensi asing, jenis/role/topik tak dikenal, dan angka
+  pecahan ditolak saat dimuat.
+- Jadwal: `scheduler.pipelines: [{name: scan-brief, every: 4h}]` atau `{name: x, cron: "0 8 * * *"}`
+  (zona `scheduler.timezone`). Satu slot = paling banyak satu run (`taos jobs` menampilkan
+  `pipeline-<nama>`).
+- CLI: `taos board run <nama> -p <profil>` (antrikan; daemon yang mengerjakan),
+  `taos board list -p <profil>`, `taos board show <run-id> -p <profil>`,
+  `taos board cancel <run-id> -p <profil>` (idempoten).
+- Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
+  `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
+- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s); lease yang lewat dihitung
+  sebagai percobaan gagal dan tugas kembali `ready` (sampai `max_attempts`, default 3, dengan
+  backoff). Hasil hanya tercatat sekali (token lease). Pemutus sirkuit per jenis tugas:
+  `pipeline.breaker_failures` kegagalan beruntun dalam `breaker_window_s` → tidak ada klaim baru
+  selama `breaker_cooldown_s`, lalu satu tugas percobaan (half-open). Budget LLM harian habis →
+  tugas LLM menunggu (tidak dihitung gagal). Biaya LLM tercatat di `llm_costs` (sesi `pipeline`)
+  dan ikut budget R17 yang sama.
+
 ## 7. Upgrade
 
 ```bash
