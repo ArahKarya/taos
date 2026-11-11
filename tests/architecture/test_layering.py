@@ -36,6 +36,26 @@ RULES = (
     ("taos.research", "taos.risk"),
     ("taos.research", "taos.llm"),
     ("taos.research", "taos.tools"),
+    # Signer (F7-2, FR-SEC-04) berdiri sendiri: tidak memuat agent, LLM, OMS, venue, atau risk,
+    # sehingga proses `taos signer` tidak pernah menjalankan kode jalur agent.
+    ("taos.signer", "taos.llm"),
+    ("taos.signer", "taos.core"),
+    ("taos.signer", "taos.tools"),
+    ("taos.signer", "taos.agents"),
+    ("taos.signer", "taos.oms"),
+    ("taos.signer", "taos.venues"),
+    ("taos.signer", "taos.risk"),
+    ("taos.signer", "taos.gateway"),
+    ("taos.signer", "taos.runtime"),
+    # Dashboard hanya-baca (#135, B46): tidak menyentuh pasar, LLM, tool, atau RPC daemon.
+    ("taos.dashboard", "taos.venues"),
+    ("taos.dashboard", "taos.llm"),
+    ("taos.dashboard", "taos.tools"),
+    ("taos.dashboard", "taos.rpc"),
+    ("taos.dashboard", "taos.oms.oms"),
+    ("taos.dashboard", "taos.operator"),
+    # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
+    ("taos.dashboard", "taos.config.secrets"),
 )
 
 

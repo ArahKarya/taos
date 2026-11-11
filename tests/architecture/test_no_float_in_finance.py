@@ -32,6 +32,9 @@ FINANCE_MODULES = (
     "src/taos/oms/guardian.py",
     "src/taos/oms/panic.py",
     "src/taos/operator.py",
+    "src/taos/dashboard/fmt.py",
+    "src/taos/dashboard/queries.py",
+    "src/taos/dashboard/render.py",
     "src/taos/runtime.py",
     "src/taos/eval/metrics.py",
     "src/taos/backtest/market.py",
@@ -48,6 +51,16 @@ FINANCE_MODULES = (
     "src/taos/venues/binance_setup.py",
     "src/taos/venues/hyperliquid.py",
     "src/taos/venues/hyperliquid_codec.py",
+    "src/taos/config/signer_schema.py",
+    "src/taos/signer/policy.py",
+    "src/taos/signer/rules.py",
+    "src/taos/signer/ledger.py",
+    "src/taos/signer/protocol.py",
+    "src/taos/signer/service.py",
+    "src/taos/venues/solana_codec.py",
+    "src/taos/venues/solana_rpc.py",
+    "src/taos/venues/solana_fills.py",
+    "src/taos/venues/solana_confirm.py",
 )
 
 

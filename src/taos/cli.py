@@ -17,6 +17,7 @@ from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
+from taos.dashboard import command as dashboard
 from taos.doctor import render_table, report_to_dict, run_doctor
 from taos.eval.compare import (
     SignalDecision,
@@ -417,6 +418,17 @@ def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -
         )
 
 
+@app.command("signer")
+def signer_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+) -> None:
+    """Jalankan signer Solana terpisah (kunci di signer/solana.key, izin 600; Ctrl-C berhenti)."""
+    # Impor di sini: proses agent yang memuat CLI tidak ikut memuat modul signer.
+    from taos.signer.app import run_signer  # noqa: PLC0415
+
+    raise typer.Exit(run_signer(profile, write=typer.echo))
+
+
 skill_app = typer.Typer(help="Kelola strategi (skill).")
 app.add_typer(skill_app, name="skill")
 
@@ -453,6 +465,47 @@ def skill_activate_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"Activated {name} (reviewed sha256 {digest[:12]}). Restart taos run to load it.")
+
+
+@app.command("dashboard")
+def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
+    profile: Annotated[
+        list[str] | None, typer.Option("--profile", "-p", help="Profil ditampilkan (bisa diulang).")
+    ] = None,
+    all_profiles: Annotated[bool, typer.Option("--all", help="Semua profil di TAOS_HOME.")] = False,
+    bind: Annotated[
+        str | None,
+        typer.Option("--bind", help="Alamat IP bind (default dari config, 127.0.0.1)."),
+    ] = None,
+    port: Annotated[int | None, typer.Option("--port", min=1, max=65535, help="Port HTTP.")] = None,
+    refresh: Annotated[int, typer.Option("--refresh", min=5, help="Auto-refresh, detik.")] = 15,
+    allow_wildcard: Annotated[
+        bool, typer.Option("--allow-wildcard", help="Izinkan --bind 0.0.0.0 / ::.")
+    ] = False,
+) -> None:
+    """Dashboard web hanya-baca (token wajib di <profil>/dashboard.token, izin 600)."""
+    options = dashboard.DashboardOptions(
+        profiles=tuple(profile or ()), all_profiles=all_profiles, bind=bind, port=port,
+        refresh_s=refresh, allow_wildcard=allow_wildcard,
+    )  # fmt: skip
+    try:
+        plan = dashboard.prepare(options)
+    except dashboard.DashboardError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not plan.loopback:
+        typer.echo(
+            f"WARNING: listening on {plan.host}, not loopback. Use this only on a Tailscale address"
+            " or a trusted network; prefer an SSH tunnel.",
+            err=True,
+        )
+    typer.echo(f"Read-only dashboard for {', '.join(plan.app.profiles)} at {plan.url}")
+    typer.echo("Open it once with ?token=<dashboard.token>, or send 'Authorization: Bearer'.")
+    try:
+        dashboard.serve(plan)
+    except OSError as exc:
+        typer.echo(f"Error: cannot listen on {plan.host}:{plan.port}: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")

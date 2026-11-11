@@ -11,7 +11,13 @@ import pytest
 
 OWN_PACKAGE = "taos"
 # nama paket (huruf kecil) -> lisensi hasil pemeriksaan manual
-REVIEWED: dict[str, str] = {}
+REVIEWED: dict[str, str] = {
+    # Wheel tanpa metadata lisensi; berkas LICENSE di dist-info = Apache License 2.0
+    # (repo kevinheavey/solders). Dipakai signer Solana (F7-2).
+    "solders": "Apache-2.0",
+    # Dependensi solders, tanpa metadata lisensi; repo kevinheavey/jsonalias berlisensi MIT.
+    "jsonalias": "MIT",
+}
 COPYLEFT = re.compile(
     r"\b(A|L)?GPL|GNU\s+(Affero\s+|Lesser\s+|Library\s+)?General\s+Public", re.IGNORECASE
 )
