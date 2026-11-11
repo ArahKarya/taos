@@ -149,9 +149,14 @@ class Position:
     stop_mode: StopMode | None = None
     realized_pnl: Decimal = Decimal(0)
     strategy_id: str | None = None
+    # Perps (F6): leverage pembuka dan harga likuidasi isolated; None untuk spot.
+    leverage: Decimal | None = None
+    liquidation_price: Decimal | None = None
 
     def __post_init__(self) -> None:
-        _require_decimals(self, "qty", "avg_entry", "stop_price", "realized_pnl")
+        _require_decimals(
+            self, "qty", "avg_entry", "stop_price", "realized_pnl", "leverage", "liquidation_price"
+        )
 
     @property
     def side(self) -> Literal["long", "short", "flat"]:

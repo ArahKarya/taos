@@ -322,10 +322,12 @@ class OmsJournal:
     ) -> None:
         conn.execute(
             "INSERT INTO positions (id, venue, symbol, strategy_id, qty, dust_qty, avg_entry,"
-            " stop_price, stop_mode, stop_order_id, realized_pnl, unrealized_pnl, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, '0', ?)"
+            " stop_price, stop_mode, stop_order_id, realized_pnl, unrealized_pnl, leverage,"
+            " liquidation_price, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, '0', ?, ?, ?, ?, ?, '0', ?, ?, ?)"
             " ON CONFLICT (id) DO UPDATE SET qty = excluded.qty, avg_entry = excluded.avg_entry,"
-            " strategy_id = excluded.strategy_id,"
+            " strategy_id = excluded.strategy_id, leverage = excluded.leverage,"
+            " liquidation_price = excluded.liquidation_price,"
             " stop_price = excluded.stop_price, stop_mode = excluded.stop_mode,"
             " stop_order_id = excluded.stop_order_id, realized_pnl = excluded.realized_pnl,"
             " updated_at = excluded.updated_at",
@@ -340,6 +342,8 @@ class OmsJournal:
                 position.stop_mode,
                 stop_order_id,
                 to_db(position.realized_pnl),
+                to_db_optional(position.leverage),
+                to_db_optional(position.liquidation_price),
                 self._now(),
             ),
         )
@@ -653,6 +657,8 @@ class OmsJournal:
                 stop_mode=cast("StopMode | None", row[5]),
                 realized_pnl=from_db(row[6]),
                 strategy_id=row[7],
+                leverage=from_db_optional(row[8]),
+                liquidation_price=from_db_optional(row[9]),
             )
             for row in rows
         ]
@@ -678,8 +684,8 @@ _ORDER_QUERIES = {
     )
 }
 _POSITION_SELECT = (
-    "SELECT venue, symbol, qty, avg_entry, stop_price, stop_mode, realized_pnl, strategy_id"
-    " FROM positions WHERE "
+    "SELECT venue, symbol, qty, avg_entry, stop_price, stop_mode, realized_pnl, strategy_id,"
+    " leverage, liquidation_price FROM positions WHERE "
 )
 _POSITION_QUERIES = {
     cond: _POSITION_SELECT + cond + " ORDER BY id"
