@@ -2,6 +2,7 @@
 
 Setiap pemeriksa mengembalikan `Effect` (apa yang dilakukan instruksi itu terhadap nilai),
 dijumlahkan oleh `policy`. Akun yang menentukan ke mana nilai pergi wajib statis (bukan ALT).
+Aturan Jupiter v6 ada di `jupiter_rules`.
 """
 
 import struct
@@ -12,7 +13,6 @@ from typing import Literal
 from solders.instruction import CompiledInstruction
 from solders.pubkey import Pubkey
 
-from taos.signer import jupiter
 from taos.signer import programs as p
 from taos.signer.protocol import Purpose
 from taos.signer.txview import PolicyViolation, TxView
@@ -33,7 +33,8 @@ class Scope:
 
     `token_accounts` per program token: ATA wallet untuk mint terdaftar (Token-2022 hanya untuk
     mint bertanda `token_2022`). `foreign_accounts`: ATA wallet untuk mint lain yang terlihat
-    (terdaftar atau di kunci statis) — tidak boleh disentuh route Jupiter.
+    (terdaftar, kunci statis, atau kunci dari ALT yang sudah dibaca) — tidak boleh disentuh route
+    Jupiter. `input_program`/`output_program`: program token mint input/output.
     """
 
     wallet: Pubkey
@@ -42,6 +43,8 @@ class Scope:
     output_mint: Pubkey
     input_ata: Pubkey
     output_ata: Pubkey
+    input_program: Pubkey
+    output_program: Pubkey
     token_accounts: dict[Pubkey, frozenset[Pubkey]]
     ata_mints: dict[Pubkey, Pubkey]
     foreign_accounts: frozenset[Pubkey]
@@ -50,8 +53,7 @@ class Scope:
 
 
 def ata_address(wallet: Pubkey, mint: Pubkey, token_program: Pubkey) -> Pubkey:
-    seeds = [bytes(wallet), bytes(token_program), bytes(mint)]
-    return Pubkey.find_program_address(seeds, p.ASSOCIATED_TOKEN)[0]
+    return p.ata_address(wallet, mint, token_program)
 
 
 def wallet_atas(wallet: Pubkey, mint: Pubkey) -> frozenset[Pubkey]:
@@ -120,7 +122,9 @@ def check_ata(view: TxView, ix: CompiledInstruction, scope: Scope) -> Effect:
     )
     _require(view.static_account(ix, 0) == scope.wallet, "ATA payer is not the signer wallet")
     _require(view.static_account(ix, 2) == scope.wallet, "ATA owner is not the signer wallet")
-    program = view.static_account(ix, 5)
+    # Program token boleh dari ALT (transaksi Jupiter nyata begitu); nilainya sudah di-resolve dan
+    # menentukan di program mana ATA itu sah.
+    program = view.account(ix, 5)
     _require(
         view.static_account(ix, 1) in scope.token_accounts.get(program, frozenset()),
         "ATA is not the wallet's account for an allowed mint",
@@ -175,82 +179,4 @@ def _check_token_transfer(
         _require(
             view.static_account(ix, 1) == scope.ata_mints[source],
             "token transfer mint does not match the source account",
-        )
-
-
-# --- Jupiter v6 ----------------------------------------------------------------------------
-
-
-def check_jupiter(view: TxView, ix: CompiledInstruction, scope: Scope) -> Effect:
-    _require(scope.purpose == "swap", "Jupiter instruction in a non-swap transaction")
-    route = jupiter.decode_route(_data(ix))
-    if route.shared:
-        _check_shared_route_accounts(view, ix, scope)
-    else:
-        _check_route_accounts(view, ix, scope)
-    _check_no_foreign_accounts(view, ix, scope)
-    return Effect("swap", route.in_amount, route.min_out)
-
-
-def _check_route_accounts(view: TxView, ix: CompiledInstruction, scope: Scope) -> None:
-    _require(view.static_account(ix, p.ROUTE_AUTHORITY) == scope.wallet, "swap authority mismatch")
-    _require(
-        view.static_account(ix, p.ROUTE_SOURCE) == scope.input_ata,
-        "swap source is not the wallet's account for input_mint",
-    )
-    _require(
-        view.static_account(ix, p.ROUTE_USER_DEST) == scope.output_ata,
-        "swap destination is not the wallet's account for output_mint",
-    )
-    # Akun opsional Anchor yang kosong diisi alamat program itu sendiri.
-    dest = view.static_account(ix, p.ROUTE_DEST)
-    _require(
-        dest in (p.JUPITER_V6, scope.output_ata),
-        "swap destination is not the wallet's account for output_mint",
-    )
-    _check_optional_mint(view, ix, p.ROUTE_DEST_MINT, scope.output_mint)
-    _check_no_fee_account(view, ix, p.ROUTE_PLATFORM_FEE)
-
-
-def _check_shared_route_accounts(view: TxView, ix: CompiledInstruction, scope: Scope) -> None:
-    _require(view.static_account(ix, p.SHARED_AUTHORITY) == scope.wallet, "swap authority mismatch")
-    _require(
-        view.static_account(ix, p.SHARED_SOURCE) == scope.input_ata,
-        "swap source is not the wallet's account for input_mint",
-    )
-    _require(
-        view.static_account(ix, p.SHARED_DEST) == scope.output_ata,
-        "swap destination is not the wallet's account for output_mint",
-    )
-    _check_optional_mint(view, ix, p.SHARED_SOURCE_MINT, scope.input_mint)
-    _check_optional_mint(view, ix, p.SHARED_DEST_MINT, scope.output_mint)
-    _check_no_fee_account(view, ix, p.SHARED_PLATFORM_FEE)
-
-
-def _check_no_fee_account(view: TxView, ix: CompiledInstruction, position: int) -> None:
-    _require(
-        view.static_account(ix, position) == p.JUPITER_V6,
-        "Jupiter platform fee account must be empty",
-    )
-
-
-def _check_optional_mint(
-    view: TxView, ix: CompiledInstruction, position: int, expected: Pubkey
-) -> None:
-    # Mint boleh dari ALT: sumber/tujuan statis adalah ATA yang diturunkan dari mint yang
-    # dinyatakan, jadi mint sudah terikat lewat alamat ATA itu.
-    mint = view.optional_static_account(ix, position)
-    _require(mint is None or mint == expected, "declared mint does not match the transaction")
-
-
-def _check_no_foreign_accounts(view: TxView, ix: CompiledInstruction, scope: Scope) -> None:
-    """Wallet sebagai authority boleh mendebit akun tokennya; hanya ATA input/output yang boleh.
-
-    Wallet sendiri boleh muncul (AMM seperti Whirlpool memakainya sebagai authority leg).
-    """
-    for position in range(view.account_count(ix)):
-        account = view.optional_static_account(ix, position)
-        _require(
-            account not in scope.foreign_accounts,
-            "Jupiter route touches another token account of the wallet",
         )

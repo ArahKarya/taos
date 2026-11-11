@@ -82,6 +82,24 @@ def test_reference_quote_failure_rejects(make_service: ServiceFactory, keypair: 
     assert "reference quote unavailable" in reply["rejected"]
 
 
+def test_reference_quote_fetched_outside_the_lock(
+    make_service: ServiceFactory, keypair: Keypair
+) -> None:
+    # Review #133 LOW-2: API yang lambat tidak boleh menahan lock global signer.
+    held: list[bool] = []
+
+    class _Probe(tb.FakeQuotes):
+        def reference_out(self, input_mint: str, output_mint: str, in_amount: int) -> int:
+            held.append(service._lock.locked())
+            return super().reference_out(input_mint, output_mint, in_amount)
+
+    service = make_service(quotes=_Probe(15_000_000))
+    reply = _sign(service, _swap_tx(keypair.pubkey()), tb.swap_context())
+
+    assert "signed_tx" in reply
+    assert held == [False]
+
+
 def test_transfer_self_needs_no_quote(make_service: ServiceFactory, keypair: Keypair) -> None:
     w = keypair.pubkey()
     quotes = tb.FakeQuotes(fail=True)
@@ -162,7 +180,9 @@ def test_token_2022_allowed_for_marked_mint(make_service: ServiceFactory, keypai
     }
     config = tb.signer_config(mints=mints)
     t22_ata = tb.ata(w, mint, p.TOKEN_2022)
-    route = tb.Route(w, tb.WSOL, mint, 100_000_000, 15_000_000, destination=t22_ata)
+    route = tb.Route(
+        w, tb.WSOL, mint, 100_000_000, 15_000_000, destination=t22_ata, output_program=p.TOKEN_2022
+    )
     ixs = [*tb.sol_to_usdc(w)[:5], route.instruction()]
     ctx = tb.swap_context(output_mint=str(mint))
 

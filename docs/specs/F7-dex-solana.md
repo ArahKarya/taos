@@ -97,6 +97,49 @@ dana), short/leverage di DEX (spot long saja, B44).
 - Runbook: profil `jup-paper`, `taos signer`, batas signer, catatan bahwa stop DEX hanya bekerja
   selama Pi hidup.
 
+Catatan implementasi F7-3 (#130):
+- Config: `type: solana` + `chain: solana` (hanya `live_micro`), `cluster` devnet default (mainnet
+  harus ditulis eksplisit; genesis hash RPC dicek saat start), `rpc_url`/`rpc_url_env` opsional (field `rpc_url` dipakai bersama venue EVM), URL Jupiter =
+  `base_url` (sama dengan paper DEX), `priority_fee_lamports` = batas atas fee prioritas,
+  `confirm_timeout_s`, `live_swaps_acknowledged`.
+- Swap live hanya bila `signer.allow_swap` DAN `live_swaps_acknowledged` (B45); selama mati, venue
+  menolak setiap order tanpa jaringan dan panic melaporkan bahwa posisi DEX ditutup manual.
+- Idempotensi: tabel `solana_swaps` (migrasi 0008) per `client_order_id`, signature/blockhash/
+  lastValidBlockHeight ditulis SEBELUM kirim. Selama ada swap yang belum pasti, order lain ditolak
+  `VenueBackoffError`; swap baru hanya setelah EXPIRED/FAILED (atau penolakan kirim yang
+  `safe_to_rebuild`).
+- Beli = ExactIn token quote sebesar `qty x ask ter-cache` (signer hanya menerima exact-in); qty
+  yang diterima bisa sedikit berbeda dari qty order dan dicatat apa adanya dari saldo transaksi.
+- Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
+  `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
+
+## F7-4 — Paper DEX EVM: Base + Uniswap v3 (B47, #136)
+
+- `chain: base`; registry token memakai `address` (kontrak ERC-20, EIP-55) sebagai ganti `mint`.
+  ETH native = WETH (`0x4200…0006`) untuk quote, dan WETH wajib terdaftar (gas dibayar ETH).
+  Field venue EVM: `rpc_url` (default `https://mainnet.base.org`), `quoter_address` (default
+  QuoterV2 resmi Base `0x3d4e44Eb1374240CE5F1B871ab261CD16335B76a`), `fee_tiers`
+  (default 500/3000; 100/10000 opsional). Field chain lain ditolak (`priority_fee_lamports` /
+  `base_url` di Base; `rpc_url` / `quoter_address` / `fee_tiers` di venue non-EVM).
+  Saat runtime membuat venue: tiap token harus punya kode kontrak dan `decimals()` = config.
+- `marketdata/uniswap_v3.py`: `eth_call` QuoterV2 `quoteExact{Input,Output}Single` untuk semua
+  tier + `eth_gasPrice` dalam satu batch JSON-RPC read-only (`eth_chainId` di batch pertama); ABI statis
+  di-encode/decode tangan (keccak-256 sendiri, tanpa dependensi). Tier terbaik dipilih per quote.
+  Impact = quote order vs quote acuan 1/100 ukuran di tier yang sama. Gas = (`gasEstimate` +
+  21000) x `eth_gasPrice` dalam ETH (di bawah biaya nyata: overhead router dan fee L1 tidak
+  termasuk).
+- Logika bersama dengan Solana (termasuk semua perbaikan review #132): `marketdata/dex_budget.py`
+  (budget dua jalur per penyedia), `marketdata/dex_quotes.py` (`QuoteLadderSource`: quote feed,
+  `cached_quote`, book, candle acuan, stempel leg tertua), `venues/paper_dex.py` (`QuoteDexVenue`:
+  potongan exit, jeda exit, gerbang impact, L1-L4; `PaperDexVenue` Solana = subkelas dengan fee
+  lamport tetap), `config/validate_dex.py` (aturan per chain). Runtime/backtest: `runtime_dex.py`.
+- Budget RPC publik Base (diukur review #136): penyedia membatasi ~25 ITEM JSON-RPC/s per IP, tiap
+  item batch dihitung (`-32007` per item atau HTTP 429 objek tunggal). Budget klien 20 item/s =
+  feed 10 + order 10, jalur berbobot jumlah item. Batas laju di item mana pun menggagalkan seluruh
+  quote. Default Base `quote_ttl_s` 5, `fee_tiers` [500, 3000] (5 item/quote), book 1 level,
+  `quote_notional` 500. Satu profil Base per IP (proses lain berbagi batas penyedia).
+- Signer EVM dan venue live: tahap sesudahnya (butuh dana; tidak ada saran deposit).
+
 ## Kriteria penerimaan F7
 
 - [ ] Paper DEX dengan quote Jupiter nyata berjalan end-to-end; guardian menutup posisi DEX saat

@@ -4,6 +4,7 @@ import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+from taos.domain.money_format import amount, signed_amount
 from taos.journal.decimal_codec import from_db
 from taos.oms.journal import WIB
 from taos.risk.killswitch import KillSwitchStore
@@ -25,7 +26,7 @@ def build_digest(conn: sqlite3.Connection, day: date, *, currency: str) -> str:
     start, end = day_bounds(day)
     lines = [f"📊 Daily summary {day.isoformat()} (WIB)", _equity_line(conn, start, end, currency)]
     closed, realized = _closed_trades(conn, start, end)
-    lines.append(f"Closed trades: {closed} (realized {_signed(realized)} {currency})")
+    lines.append(f"Closed trades: {closed} (realized {_signed(realized, currency)} {currency})")
     fills = _count(conn, "SELECT COUNT(*) FROM fills WHERE at >= ? AND at < ?", start, end)
     rejected = _count(
         conn,
@@ -53,9 +54,12 @@ def _equity_line(conn: sqlite3.Connection, start: str, end: str, currency: str) 
         return "Equity: no snapshot yet"
     closing = from_db(last[0])
     if not first:
-        return f"Equity: {closing} {currency}"
+        return f"Equity: {_money(closing, currency)} {currency}"
     opening = from_db(first[0])
-    return f"Equity: {opening} → {closing} {currency} ({_signed(closing - opening)})"
+    change = _signed(closing - opening, currency)
+    return (
+        f"Equity: {_money(opening, currency)} → {_money(closing, currency)} {currency} ({change})"
+    )
 
 
 def _closed_trades(conn: sqlite3.Connection, start: str, end: str) -> tuple[int, Decimal]:
@@ -90,5 +94,13 @@ def _count(conn: sqlite3.Connection, sql: str, start: str, end: str) -> int:
     return int(conn.execute(sql, (start, end)).fetchone()[0])
 
 
-def _signed(value: Decimal) -> str:
+def _money(value: Decimal, currency: str) -> str:
+    # IDR: bulat dengan pemisah ribuan; mata uang lain tetap seperti sebelumnya.
+    return amount(value, currency) or str(value)
+
+
+def _signed(value: Decimal, currency: str = "") -> str:
+    text = signed_amount(value, currency)
+    if text is not None:
+        return text
     return f"+{value}" if value > 0 else str(value)

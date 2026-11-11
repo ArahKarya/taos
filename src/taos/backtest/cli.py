@@ -1,0 +1,194 @@
+"""Subcommand `taos backtest`: `run` (bawaan, satu periode), `sweep`, dan `walkforward` (F8, B48).
+
+`taos backtest <skill> ...` tetap berarti satu run: argumen pertama yang bukan nama subcommand
+diteruskan ke `run`, jadi perilaku dan skrip lama tidak berubah. Strategi yang kebetulan bernama
+`sweep` atau `walkforward` dijalankan dengan `taos backtest run <skill>`.
+"""
+
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Annotated
+
+import typer
+from typer import core
+
+from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
+from taos.backtest.harness import DEFAULT_MAX_DRAWDOWN, MIN_TRADES, WalkForwardPlan
+from taos.backtest.harness_command import (
+    HarnessRequest,
+    parse_span,
+    sweep_profile,
+    walkforward_profile,
+)
+
+MAX_BPS = Decimal(1000)  # 10%: di atas itu hampir pasti salah ketik
+_DEFAULT = "run"
+_HELP = frozenset({"--help", "-h"})
+
+
+class _DefaultRunGroup(core.TyperGroup):
+    # Typer membungkus Context Click dengan tipe sendiri; objek yang diterima sama.
+    def parse_args(self, ctx: typer.Context, args: list[str]) -> list[str]:  # pyright: ignore[reportIncompatibleMethodOverride]
+        if args and args[0] not in self.commands and args[0] not in _HELP:
+            args = [_DEFAULT, *args]
+        return super().parse_args(ctx, args)
+
+
+backtest_app = typer.Typer(
+    cls=_DefaultRunGroup,
+    help="Uji strategi atas data historis (hanya bagian script; Risk Engine yang sama).",
+)
+
+Skill = Annotated[str, typer.Argument(help="Nama strategi (folder di skills/ profil).")]
+Profile = Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")]
+Start = Annotated[str, typer.Option("--from", help="Awal periode, YYYY-MM-DD (UTC).")]
+End = Annotated[str, typer.Option("--to", help="Akhir periode (eksklusif), YYYY-MM-DD.")]
+Timeframe = Annotated[str | None, typer.Option("--timeframe", help="Ganti timeframe strategi.")]
+FeeBps = Annotated[str, typer.Option("--fee-bps", help="Fee per fill, bps.")]
+SlipBps = Annotated[str, typer.Option("--slippage-bps", help="Slippage konstan per fill, bps.")]
+AsJson = Annotated[bool, typer.Option("--json", help="Keluaran JSON (uang sebagai string).")]
+Grid = Annotated[
+    list[str] | None,
+    typer.Option("--grid", help="Jalur=v1,v2 ke spesifikasi strategi, mis. stop.mult=1.5,2,3."),
+]
+ObjectiveOpt = Annotated[
+    str, typer.Option("--objective", help="Kriteria seleksi: return, sharpe, expectancy.")
+]
+MaxDd = Annotated[
+    str, typer.Option("--max-dd", help="Set dengan max drawdown di atas ini (%) tidak dipilih.")
+]
+MinTrades = Annotated[
+    int,
+    typer.Option(
+        "--min-trades", help="Set dengan trade train lebih sedikit tidak dipilih (0=mati)."
+    ),
+]
+Jobs = Annotated[int, typer.Option("--jobs", help="Proses paralel (hasil tetap sama).")]
+
+
+def non_negative(value: str, option: str) -> Decimal:
+    try:
+        number = Decimal(value)
+    except InvalidOperation:
+        raise ValueError(f"{option} must be a number") from None
+    if not number.is_finite() or number < 0 or number >= MAX_BPS:
+        raise ValueError(f"{option} must be between 0 and {MAX_BPS}")
+    return number
+
+
+def _request(  # noqa: PLR0913, PLR0917 - opsi bersama semua subcommand
+    strategy: str, profile: str, start: str, end: str, timeframe: str | None, fees: tuple[str, str]
+) -> BacktestRequest:
+    return BacktestRequest(
+        profile=profile,
+        strategy=strategy,
+        start=parse_day(start),
+        end=parse_day(end),
+        timeframe=timeframe,
+        fee_bps=non_negative(fees[0], "--fee-bps"),
+        slippage_bps=non_negative(fees[1], "--slippage-bps"),
+    )
+
+
+def _fail(exc: Exception) -> typer.Exit:
+    typer.echo(f"Error: {exc}")
+    return typer.Exit(1)
+
+
+@backtest_app.command("run")
+def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
+    strategy: Skill,
+    profile: Profile,
+    start: Start,
+    end: End,
+    timeframe: Timeframe = None,
+    fee_bps: FeeBps = "10",
+    slippage_bps: SlipBps = "5",
+    as_json: AsJson = False,
+) -> None:
+    """Satu backtest atas satu periode (bawaan: `taos backtest <skill>`)."""
+    try:
+        request = _request(strategy, profile, start, end, timeframe, (fee_bps, slippage_bps))
+    except ValueError as exc:
+        raise _fail(exc) from None
+    raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
+
+
+def _harness(
+    base: BacktestRequest,
+    grid: list[str] | None,
+    objective: str,
+    limits: tuple[str, int],
+    jobs: int,
+) -> HarnessRequest:
+    max_dd, min_trades = limits
+    try:
+        drawdown = Decimal(max_dd)
+    except InvalidOperation:
+        raise ValueError("--max-dd must be a number") from None
+    return HarnessRequest(
+        base=base, grid=tuple(grid or ()), objective=objective, max_drawdown_pct=drawdown,
+        min_trades=min_trades, jobs=jobs,
+    )  # fmt: skip
+
+
+@backtest_app.command("sweep")
+def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
+    strategy: Skill,
+    profile: Profile,
+    start: Start,
+    end: End,
+    grid: Grid = None,
+    objective: ObjectiveOpt = "return",
+    max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
+    min_trades: MinTrades = MIN_TRADES,
+    jobs: Jobs = 1,
+    csv_path: Annotated[
+        Path | None, typer.Option("--csv", help="Tulis tabel sweep ke file CSV.")
+    ] = None,
+    fee_bps: FeeBps = "10",
+    slippage_bps: SlipBps = "5",
+    as_json: AsJson = False,
+) -> None:
+    """Semua kombinasi grid atas SATU periode. In-sample: bukan perkiraan kinerja."""
+    try:
+        base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
+    except ValueError as exc:
+        raise _fail(exc) from None
+    code = sweep_profile(request, write=typer.echo, as_json=as_json, csv_path=csv_path)
+    raise typer.Exit(code)
+
+
+@backtest_app.command("walkforward")
+def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
+    strategy: Skill,
+    profile: Profile,
+    start: Start,
+    end: End,
+    train: Annotated[str, typer.Option("--train", help="Panjang periode train, mis. 90d.")],
+    test: Annotated[str, typer.Option("--test", help="Panjang periode test, mis. 30d.")],
+    step: Annotated[
+        str | None, typer.Option("--step", help="Geser jendela (bawaan = --test).")
+    ] = None,
+    grid: Grid = None,
+    objective: ObjectiveOpt = "return",
+    max_dd: MaxDd = str(DEFAULT_MAX_DRAWDOWN),
+    min_trades: MinTrades = MIN_TRADES,
+    jobs: Jobs = 1,
+    fee_bps: FeeBps = "10",
+    slippage_bps: SlipBps = "5",
+    as_json: AsJson = False,
+) -> None:
+    """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
+    try:
+        base = _request(strategy, profile, start, end, None, (fee_bps, slippage_bps))
+        request = _harness(base, grid, objective, (max_dd, min_trades), jobs)
+        plan = WalkForwardPlan(
+            train=parse_span(train),
+            test=parse_span(test),
+            step=parse_span(step) if step else None,
+        )
+    except ValueError as exc:
+        raise _fail(exc) from None
+    raise typer.Exit(walkforward_profile(request, plan, write=typer.echo, as_json=as_json))

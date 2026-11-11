@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
+from taos.config.schema import MICRO_NOTIONAL_FLOOR
 from taos.domain.perps import liquidation_price
 from taos.domain.rounding import validate_order
 from taos.domain.types import OrderIntent, Position, PriceQuote
@@ -24,7 +25,6 @@ _ONE = Decimal(1)
 _HOURS_PER_DAY = Decimal(24)
 _INFINITE = Decimal("Infinity")
 _LIQUIDITY_BAND_PCT = Decimal(1)
-_MICRO_NOTIONAL_FLOOR = Decimal("1.25")
 _NO_NATIVE_STOP_ORDER_PCT = Decimal(1)
 _ROUND_TRIP_FEES = 2
 _CLOCK_SKEW_S = Decimal(2)
@@ -341,9 +341,17 @@ def check_r8_order_size(ctx: CheckContext) -> CheckResult:
     config, snap = ctx.limits.config, ctx.snap
     allowed = snap.equity * config.max_order_pct / _HUNDRED
     if snap.mode == "live_micro":
+        cap = ctx.limits.micro_order_cap()
+        if cap is None:
+            return _fail(
+                "R8",
+                "policy",
+                "live_micro on a non-USD base currency needs risk.max_micro_order_quote"
+                " (no FX rate to convert the USD cap): set it in the base currency",
+            )
         rules = snap.market_rules.get(ctx.intent.symbol)
-        floor = rules.min_notional * _MICRO_NOTIONAL_FLOOR if rules else _ZERO
-        allowed = min(max(allowed, floor), config.max_micro_order_usd)
+        floor = rules.min_notional * MICRO_NOTIONAL_FLOOR if rules else _ZERO
+        allowed = min(max(allowed, floor), cap)
     capabilities = snap.capabilities.get(ctx.intent.venue)
     if capabilities is None or not capabilities.native_stop:
         # Diterapkan terakhir: lantai live_micro tidak boleh menaikkan batas venue tanpa

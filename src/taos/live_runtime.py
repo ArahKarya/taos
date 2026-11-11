@@ -1,5 +1,6 @@
-"""Runtime live: mode `shadow` dan `live_micro` di Binance spot (F3-2) atau Hyperliquid perps
-testnet (F6L-3, hanya `live_micro`).
+"""Runtime live: mode `shadow` dan `live_micro` di Binance spot (F3-2), Hyperliquid perps
+testnet (F6L-3, hanya `live_micro`), atau venue DEX Solana (F7-3, `type: solana`, hanya
+`live_micro`; swap live mati kecuali dua flag, lihat `live_solana.py`).
 
 Perakitan sama dengan paper (`assemble_runtime`): OMS, Risk Engine, stop guardian, monitor kill
 switch, dan pencatat PnL. Bedanya venue-nya adapter sungguhan (live_micro) atau pembungkus shadow
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import cast
 
 from taos.config.loader import load_config
-from taos.config.profile import profile_paths
+from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
 from taos.deadman import cancel_open_entries, dead_man_for
@@ -30,10 +31,26 @@ from taos.live_hyperliquid import (
     connect_hyperliquid,
     hyperliquid_source,
 )
+from taos.live_public import build_public_shadow
+from taos.live_solana import (
+    SolanaFactory,
+    connect_solana,
+    default_solana_parts,
+    is_solana,
+    solana_source,
+)
 from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.exchanges import public_only_exchanges
+from taos.marketdata.jupiter import JupiterQuoteSource
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
-from taos.runtime import AssemblySpec, RuntimeConfigError, TradingRuntime, assemble_runtime
+from taos.runtime import (
+    PAPER_DEX_FEE_BPS,
+    AssemblySpec,
+    RuntimeConfigError,
+    TradingRuntime,
+    assemble_runtime,
+)
 from taos.venues import binance_setup, hyperliquid_setup
 from taos.venues.base import Venue, VenueError
 from taos.venues.binance import BinanceVenue, RawBinance
@@ -64,12 +81,19 @@ def default_client(config: VenueConfig, secrets: Secrets) -> LiveClient:
 
 
 def live_venue_name(config: TaosConfig) -> str:
+    # Bursa data-publik saja (B50) ikut dikenali agar shadow tanpa akun bisa dirakit dan
+    # live_micro ditolak dengan pesan yang jelas, bukan "tidak ada venue". Venue Solana live
+    # (F7-3) dikenali dari `type: solana`.
+    known = LIVE_EXCHANGES | public_only_exchanges()
     names = [
-        n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange in LIVE_EXCHANGES
+        n
+        for n, v in config.venues.items()
+        if (v.type == "ccxt" and v.exchange in known) or is_solana(v)
     ]
     if not names:
         raise RuntimeConfigError(
-            "no live venue configured (venues: {type: ccxt, exchange: binance|hyperliquid, ...})"
+            f"no live venue configured (venues: {{type: ccxt, exchange: {'|'.join(sorted(known))}"
+            ", ...} or {type: solana, chain: solana, ...})"
         )
     return names[0]
 
@@ -92,6 +116,7 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     with_cache: bool = True,
     reconcile_on_start: bool = True,
     info_factory: InfoFactory = info_poster,
+    solana_factory: SolanaFactory = default_solana_parts,
 ) -> tuple[TradingRuntime, str]:
     """Runtime live dan catatan pemeriksaan izin withdraw (untuk ditampilkan ke operator)."""
     paths = profile_paths(profile)
@@ -103,20 +128,27 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         )
     name = live_venue_name(config)
     venue_config = config.venues[name]
-    live = _live_venue(
-        name, config, paths.env, client_factory, info_factory, source=source, clock=clock
-    )
-    deadman = dead_man_for(
-        live.venue, venue_config, clock=clock, notify=_operator_notice(paths.state_db, config)
-    )
-    if deadman is not None and reconcile_on_start:
-        # Tenggat basi dari run yang crash tidak boleh membatalkan stop yang baru dipasang ulang
-        # oleh rekonsiliasi startup (review #124): perbarui dulu. Gagal = hanya log; gerbang
-        # proteksi OMS dan pemasangan ulang stop tetap jaring pengamannya.
-        deadman.beat()
+    if venue_config.exchange in public_only_exchanges():
+        return build_public_shadow(paths, config, name, source=source, clock=clock,
+                                   with_cache=with_cache,
+                                   reconcile_on_start=reconcile_on_start)  # fmt: skip
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     try:
         _refuse_reused_journal(connection, name)
+        if is_solana(venue_config):
+            live = _solana_venue(name, config, paths, connection, source=source,
+                                 factory=solana_factory, clock=clock)  # fmt: skip
+        else:
+            live = _live_venue(
+                name, config, paths.env, client_factory, info_factory, source=source, clock=clock
+            )
+        deadman = dead_man_for(
+            live.venue, venue_config, clock=clock, notify=_operator_notice(paths.state_db, config)
+        )
+        if deadman is not None and reconcile_on_start:
+            # Tenggat basi dari run yang crash tidak boleh membatalkan stop yang baru dipasang
+            # ulang oleh rekonsiliasi startup (review #124): perbarui dulu. Gagal = hanya log.
+            deadman.beat()
         runtime = assemble_runtime(
             paths,
             config,
@@ -156,6 +188,26 @@ def _live_venue(  # noqa: PLR0913 - perakitan per exchange
     venue: Venue = ShadowVenue(real) if config.mode == "shadow" else real
     market = source or BinancePublicSource(base_url=_data_url(config, venue_config), clock=clock)
     return _LiveVenue(venue, note, market, LIVE_FEE_RATE)
+
+
+def _solana_venue(  # noqa: PLR0913 - keyword-only, injeksi test
+    name: str,
+    config: TaosConfig,
+    paths: ProfilePaths,
+    connection: sqlite3.Connection,
+    *,
+    source: MarketDataSource | None,
+    factory: SolanaFactory,
+    clock: Callable[[], datetime],
+) -> _LiveVenue:
+    venue_config = config.venues[name]
+    if source is not None and not isinstance(source, JupiterQuoteSource):
+        raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs Jupiter market data")
+    market = source or solana_source(config, venue_config, clock=clock)
+    venue, note = connect_solana(name, config, paths, connection=connection, source=market,
+                                 factory=factory, clock=clock,
+                                 notify=_operator_notice(paths.state_db, config))  # fmt: skip
+    return _LiveVenue(venue, note, market, PAPER_DEX_FEE_BPS / 10_000)
 
 
 def _operator_notice(state_db: Path, config: TaosConfig) -> Callable[[str], None] | None:

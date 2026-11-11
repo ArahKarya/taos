@@ -120,6 +120,7 @@ laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedan
 | Hidupkan lagi setelah kill/panic | `taos resume --profile binance-live --yes` |
 | Setelah deposit/penarikan manual | `taos baseline --profile binance-live --accept --yes` |
 | Laporan | `taos report --profile binance-live` |
+| Dashboard web hanya-baca | `taos dashboard --profile binance-live` (lihat di bawah) |
 | Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
 
 `kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
@@ -269,6 +270,127 @@ risk:
   (dihitung 0, tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
 
+### Paper dan shadow di Bybit / OKX spot (B50)
+
+Bybit dan OKX (pasangan USDT) baru tersedia sebagai **data publik**: harga, order book, candle,
+dan aturan pasar (tick, lot, qty minimum, notional minimum) dari REST publik tanpa kunci. Adapter
+order live belum ada sampai operator punya akun dan kunci API, jadi profil `live_micro` di bursa
+ini ditolak saat start ("adapter live belum ada; butuh akun & kunci API"). Tidak ada layanan
+berbayar yang dibutuhkan.
+
+Profil paper, misalnya `bybit-paper` (untuk OKX cukup ganti `exchange: okx`, profil `okx-paper`):
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init bybit-paper
+```
+
+`/var/lib/taos/profiles/bybit-paper/config.yaml`:
+
+```yaml
+base_currency: USDT
+equity_allocation: 1000
+venues:
+  paper: {type: paper, exchange: bybit}   # atau exchange: okx
+risk:
+  allowlist:
+    paper: ["BTC/USDT", "ETH/USDT"]
+```
+
+- Harga, candle `taos backtest`, dan stop native paper mengikuti bursa yang dipilih. Bybit dan
+  OKX punya stop native di spot, jadi paper meniru stop native (guardian tetap cadangan).
+- Shadow tanpa akun: `mode: shadow` dengan `venues: {bybit: {type: ccxt, exchange: bybit}}`
+  memakai harga publik bursa itu dan saldo simulasi `equity_allocation`. Order tidak pernah
+  dikirim dan tidak pernah terisi (status `EXPIRED`), jadi yang diuji keputusan strategi dan Risk
+  Engine terhadap pasar nyata, bukan akun. Tidak perlu kunci di `.env`.
+- Cek konektivitas dan simbol allowlist: `taos doctor --profile bybit-paper --live` (cek
+  `paper:public (bybit)` gagal jika endpoint tak terjangkau atau simbol tidak ada di bursa).
+- OKX tidak menerbitkan notional minimum spot; TAOS memakai 0 dan qty minimum (`minSz`)
+  sebagai batas.
+- Batas laju dijaga di klien: Bybit maks 10 permintaan/detik (batas resmi 600 per 5 detik per IP),
+  OKX maks 5/detik (batas resmi data publik 20 per 2 detik). 429/5xx diulang otomatis.
+- **Akses dari Indonesia:** `api.bybit.com` dan `www.okx.com` bisa diblokir DNS oleh ISP (resolve
+  ke `::1`), sama seperti `api.binance.com` (bagian 2). Bybit juga membalas 403 bila IP terkena ban
+  karena terlalu sering (tunggu >= 10 menit). TAOS **tidak** mengakali blokir: error 403/451
+  dilaporkan apa adanya, jalur jaringan dan kepatuhan regulasi tanggung jawab operator (B19).
+  Periksa dulu:
+
+```bash
+getent hosts api.bybit.com www.okx.com   # harus alamat publik, bukan ::1 / 0.0.0.0
+curl -s -m 5 'https://api.bybit.com/v5/market/time'
+curl -s -m 5 'https://www.okx.com/api/v5/public/time'
+```
+
+  Mirror resmi bisa dipasang lewat `base_url` venue (mis. `base_url: https://api.bytick.com`).
+
+### Paper/shadow rupiah: Indodax dan Tokocrypto (B50)
+
+Data pasar **publik** dua bursa Indonesia (tanpa kunci, tanpa biaya), mata uang dasar **IDR**.
+Belum ada adapter order live: `live_micro`/`live` ditolak sampai operator punya akun dan kunci API.
+Ini bursa Indonesia: jalur jaringan dan kepatuhan regulasi tanggung jawab operator; TAOS hanya
+menyediakan `venues.<nama>.base_url` dan cek konektivitas.
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init indodax-idr
+```
+
+`/var/lib/taos/profiles/indodax-idr/config.yaml`:
+
+```yaml
+mode: paper
+base_currency: IDR              # wajib: pasangan ber-quote IDR
+equity_allocation: 100000000    # dalam IDR; default 300 hanya masuk akal untuk USDT
+venues:
+  indodax: {type: paper, exchange: indodax}    # atau tokocrypto: {type: paper, exchange: tokocrypto}
+risk:
+  allowlist:
+    indodax: [BTC/IDR]          # Indodax: satu simbol (batas 180 permintaan/menit per IP)
+  max_price_age_s: 35           # Indodax: ticker/depth lewat cache CDN hingga 30 s
+  stop_attach_timeout_s: 35     # guardian menutup posisi bila feed lebih tua dari ini
+```
+
+Override yang wajib untuk IDR (validasi config menolak profil tanpa ini):
+
+- `equity_allocation` dalam rupiah. Order terbesar `equity_allocation x max_order_pct` harus
+  >= minimum bursa (Indodax 10.000 IDR, Tokocrypto 20.000 IDR untuk BTC/IDR). Indodax tidak punya
+  stop native lewat API, jadi Risk Engine (R8) membatasi order ke **1% ekuitas**: untuk BTC/IDR
+  butuh ekuitas >= 1.000.000 IDR; 100.000.000 memberi ruang.
+- Indodax: `max_price_age_s >= 34` dan `stop_attach_timeout_s >= 33`. Tokocrypto tidak di-cache,
+  default (10 s) cukup.
+- Indodax: satu simbol per profil pada poll default (feed harga + feed guardian 1 s = 90
+  permintaan/menit; batas yang dipakai TAOS 120 dari 180).
+
+Yang tidak dipakai di IDR (dalam USD, tidak ikut terkonversi):
+
+- `risk.max_micro_order_usd` (plafon live_micro dalam USD) tidak dipakai untuk mata uang dasar
+  non-USD. Untuk live_micro IDR wajib `risk.max_micro_order_quote` (plafon dalam rupiah, minimal
+  1,25 × min_notional venue); tanpa itu config ditolak dan R8 menolak setiap order (fail-closed).
+- Mode `live` IDR wajib `llm.live_budget_usd` (anggaran LLM harian eksplisit dalam USD): rasio
+  ekuitas tidak bisa dikonversi tanpa kurs. Tanpa nilai itu anggaran = 0.
+- `llm.research_budget_usd` dan biaya LLM tetap dalam USD (dibandingkan dengan biaya USD, benar).
+
+Detail per bursa:
+
+- **Indodax**: simbol `BTC/IDR` (API `btcidr`), fee paper 0,2% (taker dari `/api/pairs`), stop
+  lewat stop guardian. Candle dari `/tradingview/history_v2` (1m/5m/15m/1h/4h/1d); riwayat 1 menit
+  hanya ~9 hari, jam/hari lebih dari setahun.
+- **Tokocrypto**: hanya pasangan **IDR** MAIN (type 1, mis. `BTC/IDR`, `ETH/IDR`; tidak ada lagi
+  IDRT). Data dari `www.tokocrypto.site/api/v3` (gaya Binance), aturan dari
+  `www.tokocrypto.com/open/v1/common/symbols`. Pasangan NEXT (type 3, mis. `GOAT/IDR`) ditolak.
+  Punya stop native (STOP_LOSS_LIMIT), jadi paper menirunya. Fee tidak ada di API publik: paper
+  memakai 0,2% (konservatif). Riwayat BTC/IDR mulai 2025-11-29; candle pertama berisi lonjakan
+  peluncuran.
+- `taos backtest` dan `taos report` (baseline) memakai sumber bursa yang sama.
+- **Shadow tanpa akun**: sama seperti Bybit/OKX di atas (`{type: ccxt, exchange: indodax}`,
+  `mode: shadow`); fee simulasi mengikuti bursa (0,2%). `live_micro` ditolak saat start dan
+  ditandai gagal oleh `taos doctor` ("adapter live belum ada").
+- Cek konektivitas: `taos doctor --profile indodax-idr --live` (cek `indodax:public (indodax)`:
+  quote, tick, lot, dan minimum order per simbol allowlist).
+- `marketdata.base_url` adalah mirror Binance dan tidak dipakai untuk bursa lain; mirror bursa
+  diatur lewat `venues.<nama>.base_url`.
+- Batas laju dijaga di klien: Indodax maks 3 permintaan/detik (batas resmi 180/menit per IP).
+- Telegram, ringkasan harian, dan dashboard menampilkan IDR bulat dengan pemisah ribuan
+  (`100,250,001 IDR`).
+
 ### Paper DEX Solana lewat Jupiter (F7)
 
 Swap token spot di Solana hanya **paper** sampai venue live F7-3 (B41/B42). Harga eksekusi diambil
@@ -333,6 +455,78 @@ risk:
 - `taos backtest` memakai candle acuan dengan fee/slippage konstan (`--fee-bps`, mis. 30, dan
   `--slippage-bps`); price impact Jupiter historis tidak tersedia (tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@jup-paper`.
+
+### Paper DEX EVM di Base lewat Uniswap v3 (F7-4)
+
+Swap token spot di **Base** hanya **paper** (B47; signer EVM dan live menyusul). Harga eksekusi
+dari kontrak Uniswap v3 **QuoterV2** lewat `eth_call` (simulasi read-only, tanpa wallet, tanpa
+transaksi) ke RPC publik gratis `https://mainnet.base.org`; candle dari pasar acuan Binance publik.
+Profil terpisah, misalnya `uni-paper`:
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init uni-paper
+```
+
+`/var/lib/taos/profiles/uni-paper/config.yaml`:
+
+```yaml
+base_currency: USDC               # = token quote (pasangan X/WETH tidak didukung)
+equity_allocation: 1000
+venues:
+  uni:
+    type: paper
+    chain: base                   # EVM; bagi Risk Engine tetap spot (long saja)
+    slippage_bps: 50              # batas price impact swap pembuka (<= emergency_slippage_pct)
+    quote_notional: 500           # ukuran acuan bid/ask = level pertama book R13, dalam USDC
+    quote_ttl_s: 5                # default Base: 10 item feed / 5 s, segar untuk risk default
+    fee_tiers: [500, 3000]        # default; tiap tier +2 item per quote (100/10000 opsional)
+    # rpc_url: https://...        # opsional; default RPC publik Base
+    # quoter_address: 0x...       # opsional; default QuoterV2 resmi Base
+    tokens:
+      WETH: {address: "0x4200000000000000000000000000000000000006", decimals: 18, reference: ETH/USDT}
+      USDC: {address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6}
+risk:
+  allowlist:
+    uni: [WETH/USDC]
+```
+
+- **Stop di DEX hanya dijaga stop guardian dan hanya bekerja selama Pi (layanan `taos run`)
+  hidup.** Uniswap tidak punya stop native: bila Pi mati, listrik padam, atau jaringan putus,
+  tidak ada yang menutup posisi. Karena itu R8 membatasi order ke 1% ekuitas.
+- Alamat kontrak wajib ber-checksum EIP-55 (salin apa adanya dari sumber resmi; huruf kecil
+  semua ditolak). ETH native = **WETH** untuk quote (pool v3 hanya memegang ERC-20); WETH wajib
+  terdaftar karena gas dibayar dalam ETH.
+- **Budget laju.** RPC publik Base membatasi ~25 **item** JSON-RPC per detik per IP (tiap item di
+  dalam batch dihitung; diukur review #136). Di atas itu jawabannya `-32007 "25/second request
+  limit reached"` per item atau HTTP 429. TAOS memakai 20 item/s (ruang aman 20%): 10 untuk feed
+  harga + guardian (boleh menunggu, di-retry) dan 10 untuk order (quote fill + potongan exit; tidak
+  pernah menunggu: habis/batas laju = order ditahan `VenueBackoffError`, tanpa swap). Satu quote =
+  1 + 2 x jumlah `fee_tiers` item (default 5); chain id dicek sekali. Loader menolak config yang
+  tidak muat (TTL terlalu pendek untuk jumlah simbol x item, book lebih dari 1 level dengan 2 tier,
+  batas basi risk / guardian lebih pendek dari `quote_ttl_s` + poll + 2, +1 s bila beli + jual tidak
+  muat jalur feed sekaligus). Bila memakai `quote_ttl_s: 10`, naikkan `risk.max_price_age_s` dan
+  `risk.stop_attach_timeout_s` ke 15 seperti profil Jupiter.
+- **Satu profil Base per IP.** Budget sisi klien hanya mengatur proses itu sendiri; profil Base
+  lain, `taos doctor`, atau alat lain di IP yang sama berbagi batas 25 item/s penyedia.
+- **Cek token saat start.** `taos run` menolak start bila alamat token tidak punya kontrak
+  (`eth_getCode` kosong), `decimals()` on-chain berbeda dari config, QuoterV2 tidak ada, atau RPC
+  bukan chain 8453. (Untuk Solana, cocokkan mint dan desimal dengan explorer secara manual.)
+- `rpc_url` opsional; **jangan menaruh kunci API di URL** (URL bisa muncul di log dan pesan error).
+- Hanya order market (swap). Fill = quote QuoterV2 untuk ukuran order sebenarnya di tier fee
+  terbaik: beli `quoteExactOutputSingle` (qty WETH pasti), jual `quoteExactInputSingle`.
+  QuoterV2 tidak memberi price impact: impact = selisih rate quote order vs quote acuan 1/100
+  ukuran di tier yang sama (batch yang sama). Order pembuka ditolak bila impact atau deviasi dari
+  mid > `slippage_bps`. Exit hanya dinilai dari impact terhadap `risk.emergency_slippage_pct`;
+  exit kebesaran diisi sebagian, exit yang tetap gagal menunggu 2, 4, 8 ... maks 30 detik per
+  simbol (sama dengan Jupiter). Short dan jual melebihi saldo ditolak.
+- Fee gas = (`gasEstimate` QuoterV2 + 21000) x `eth_gasPrice`, dalam ETH, dikonversi ke USDC
+  (harga dari fill untuk WETH/USDC, selain itu dari acuan `reference` WETH, mis. ETH/USDT) dan
+  dicatat sebagai fee USDC per fill. Angka ini di bawah biaya nyata: overhead router
+  (SwapRouter02) dan fee data L1 Base tidak termasuk. Fee pool ada di quote.
+- RPC yang ternyata bukan chain 8453 ditolak; data basi berarti order ditolak (fail-closed).
+- `taos backtest` memakai candle acuan dengan fee/slippage konstan; impact dan gas historis
+  tidak tersedia (tercatat di catatan hasil).
+- Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@uni-paper`.
 
 ### Hyperliquid testnet live_micro (F6L)
 
@@ -412,6 +606,146 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
 - **Dana testnet:** faucet testnet hanya untuk akun yang sudah pernah deposit di mainnet. Akun
   operator belum punya dana testnet, jadi uji sungguhan F6L-4 (stop native ≤ 10 s, rekonsiliasi,
   dead-man) **ditunda** sampai akun testnet aktif; profil di atas belum dijalankan.
+
+### Dashboard web hanya-baca (F8, B46)
+
+Satu halaman untuk memantau profil: mode, venue, PID daemon, kill switch, ekuitas, PnL hari ini,
+drawdown, posisi (perps: sisi, leverage, harga likuidasi, margin), order aktif termasuk stop,
+sinyal terakhir dengan keputusan/alasan risk, rekonsiliasi terakhir, strategi aktif, biaya LLM
+hari ini vs budget, dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
+
+Dashboard **hanya membaca**: tidak ada tombol kill/panic/order, setiap metode selain GET/HEAD
+dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/panic` atau Telegram.
+Dashboard **tidak membaca `.env`** profil: kunci API venue/LLM tidak pernah dimuat ke prosesnya.
+
+1. Buat token per profil di berkas khusus `dashboard.token` (wajib; tanpa token, token pendek,
+   izin longgar, symlink, atau token yang sama di dua profil, dashboard menolak start):
+
+   ```bash
+   sudo -u taos sh -c "umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' \
+     > /var/lib/taos/profiles/binance-live/dashboard.token"
+   sudo -u taos cat /var/lib/taos/profiles/binance-live/dashboard.token   # salin ke password manager
+   ```
+
+   Berkas harus milik user yang menjalankan dashboard dan berizin 600. Token hanya membuka
+   profilnya sendiri, jadi profil paper boleh dilihat orang lain tanpa membuka profil live.
+   (Versi awal PR ini memakai `DASHBOARD_TOKEN` di `.env`; itu sudah tidak dipakai. Hapus baris
+   itu dari `.env` bila sempat ditambahkan, karena `.env` hanya menerima rahasia yang dikenal.)
+
+2. Jalankan (foreground, Ctrl-C berhenti) atau sebagai layanan:
+
+   ```bash
+   taos dashboard --profile binance-live                 # 127.0.0.1:8787
+   taos dashboard --profile binance-live --profile paper # beberapa profil, token masing-masing
+   taos dashboard --all                                  # semua profil
+   # layanan (satu profil):
+   sudo install -m 644 /opt/taos/deploy/taos-dashboard@.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now taos-dashboard@binance-live
+   ```
+
+3. Buka dari laptop. **Cara utama: SSH tunnel** (dashboard tetap hanya di loopback Pi):
+
+   ```bash
+   ssh -N -L 8787:127.0.0.1:8787 yay@<pi>
+   # browser laptop: http://127.0.0.1:8787/?token=<isi dashboard.token>
+   ```
+
+   `?token=` hanya sekali: server menukarnya dengan cookie sesi acak (HttpOnly, SameSite=Strict,
+   12 jam, hilang saat dashboard restart) lalu mengalihkan ke `/`. Untuk memantau beberapa
+   profil di satu halaman, buka tautan `?token=` tiap profil bergantian di browser yang sama;
+   sesinya digabung. Bila sesi kedaluwarsa, halaman meminta tautan `?token=` dibuka lagi.
+
+   **Lewat Tailscale** (tanpa SSH): set alamat Tailscale Pi di config profil pertama, lalu buka
+   `http://<ip-tailscale-pi>:8787/?token=...` dari perangkat di tailnet yang sama.
+
+   ```yaml
+   dashboard:
+     bind: 100.x.y.z   # `tailscale ip -4` di Pi; config hanya menerima loopback atau 100.64.0.0/10
+     port: 8787
+     allowed_hosts: [pi.tailnet-xxxx.ts.net]   # opsional: nama MagicDNS bila dibuka lewat nama
+   ```
+
+   Header `Host` dibatasi (anti DNS rebinding): hanya loopback, `localhost`, IP bind, atau nama
+   di `allowed_hosts`; selain itu 421. Request yang ditandai browser `Sec-Fetch-Site: cross-site`
+   ditolak 403. Alamat LAN hanya lewat `--bind <ip>` eksplisit (dicetak peringatan); `0.0.0.0`
+   atau `::` butuh tambahan `--allow-wildcard`. Unit systemd hanya mengizinkan koneksi dari
+   loopback dan Tailscale (`IPAddressAllow`); bind LAN butuh override `systemctl edit`.
+
+**Catatan keamanan**
+
+- **HTTP polos, tanpa flag `Secure`** pada cookie: disengaja. Lewat SSH tunnel lalu lintas
+  terenkripsi SSH, lewat Tailscale terenkripsi WireGuard, dan browser menolak cookie `Secure` di
+  `http://`. Jangan pernah membuka dashboard ke internet atau Wi-Fi umum.
+- **Token di URL awal tercatat di riwayat browser.** Setelah login pertama, hapus entri itu dari
+  riwayat (atau pakai jendela privat). Untuk skrip selalu pakai header:
+  `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/summary.json`. Ganti token
+  (tulis ulang `dashboard.token`, restart dashboard) bila riwayat browser mungkin terbaca orang
+  lain.
+- 10 percobaan token gagal dalam 5 menit dari satu alamat (IPv6 per /64) membuat alamat itu
+  ditolak (429) selama 5 menit. Cookie sesi yang kedaluwarsa tidak dihitung gagal.
+- Koneksi lambat: tiap koneksi diberi waktu 10 detik, maksimum 16 koneksi serentak (kelebihan
+  langsung ditutup), baris permintaan maks 8 KiB dan header maks 16 KiB.
+- Profil yang DB-nya terkunci, sedang dimigrasi, atau config-nya rusak tampil sebagai kotak
+  error (kelas error + pesan tanpa path absolut); profil lain tetap tampil. Log akses ke
+  stderr/journalctl tidak memuat token.
+
+**Opsional: dashboard sebagai user terpisah.** Agar proses dashboard bahkan tidak bisa membaca
+`.env`, jalankan sebagai user lain (mis. `taos-dash`) yang tergabung di grup `taos` dan hanya
+diberi baca ke `config.yaml`, `skills/`, `run.lock`, dan journal; `.env` tetap 600 milik `taos`.
+Berkas `dashboard.token` dibuat milik `taos-dash` (600). Ganti `User=`/`Group=` di unit lewat
+`systemctl edit taos-dashboard@<profil>`. **Caveat WAL:** SQLite tetap perlu menulis `trades.db-shm`
+(memori bersama pembaca) dan bisa perlu membuat `-shm`/`-wal` bila belum ada, walaupun DB dibuka
+`mode=ro`; beri grup itu izin tulis pada kedua berkas tersebut (atau folder profil). Tanpa itu
+profil tampil sebagai kotak error `unable to open database file`. DB utama tetap tidak bisa
+ditulis lewat koneksi `mode=ro`.
+
+### Papan pipeline multi-agent (F8, B49)
+
+Papan tugas di `state.db` (migrasi `0010_pipeline`) menjalankan DAG kecil: pindaian pasar
+deterministik → beberapa analis sub-agent → sintesis LLM. **Hasilnya hanya analisis dan teks
+usulan ("usulan, bukan order")**; tidak ada yang dieksekusi, order tetap hanya lewat Risk Engine →
+OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditolak saat start).
+
+- Pekerja berjalan di dalam `taos run` (`pipeline.enabled: true`, default). Tanpa kunci LLM hanya
+  `market_scan` yang dikerjakan; analis/sintesis menunggu di status `ready`.
+- Template: `<profil>/pipelines/<nama>.yaml` (atau `.yml`/`.json`). Bawaan: `scan-brief` (scan →
+  2 analis teknikal → sintesis). Format:
+
+  ```yaml
+  description: Pindai mayor lalu ringkas
+  tasks:
+    - {key: scan, kind: market_scan, payload: {timeframe: 1h, lookback: 24, top: 2}}
+    - {key: ta1, kind: analyst_brief, after: [scan], payload: {role: technical_scanner, pick: 1}}
+    - {key: news, kind: analyst_brief, payload: {role: macro_news, symbol: BTC/USDT, topic: regulation}}
+    - {key: final, kind: synthesis, after: [ta1, news], tolerate_failed: true}
+  ```
+
+  `pick: N` = simbol peringkat ke-N dari pindaian; `tolerate_failed: true` = sintesis tetap jalan
+  bila sebagian analis gagal. Siklus, dependensi asing, jenis/role/topik tak dikenal, dan angka
+  pecahan ditolak saat dimuat.
+- Jadwal: `scheduler.pipelines: [{name: scan-brief, every: 4h}]` atau `{name: x, cron: "0 8 * * *"}`
+  (zona `scheduler.timezone`). Satu slot = paling banyak satu run (`taos jobs` menampilkan
+  `pipeline-<nama>`).
+- CLI: `taos board run <nama> -p <profil>` (antrikan; daemon yang mengerjakan),
+  `taos board list -p <profil>`, `taos board show <run-id> -p <profil>`,
+  `taos board cancel <run-id> -p <profil>` (idempoten).
+- Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
+  `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
+- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Lease tidak
+  diperpanjang selama tugas berjalan, jadi nilainya harus di atas durasi terburuk satu tugas (child
+  analis berhenti sendiri di 240 s). Lease yang lewat dihitung sebagai percobaan gagal dan tugas
+  kembali `ready` (sampai `max_attempts`, default 3, dengan backoff). Hasil hanya tercatat sekali
+  (token lease); usulan sintesis diantrikan ke outbox dalam transaksi yang sama dengan penyelesaian
+  tugasnya. Run yang masih terbuka setelah `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Pemutus sirkuit per jenis tugas: `pipeline.breaker_failures` kegagalan beruntun (bukan kegagalan
+  permanen seperti payload salah) dalam `breaker_window_s` → tidak ada klaim baru selama
+  `breaker_cooldown_s`, lalu satu tugas percobaan (half-open) yang menentukan buka/tutup. Jenis yang
+  pemutusnya terbuka tidak menghalangi jenis lain. Budget LLM harian habis → tugas LLM menunggu
+  (tidak dihitung gagal); slot analis penuh → tunggu 60 s. Biaya LLM tercatat di `llm_costs` (sesi
+  `pipeline`) dan ikut budget R17 yang sama.
+- Putaran pekerja tanpa pekerjaan hanya membaca `state.db` (tidak mengambil kunci tulis); `/board`
+  membuka DB hanya-baca tanpa migrasi.
 
 ## 7. Upgrade
 

@@ -19,7 +19,14 @@ from decimal import Decimal
 from pathlib import Path
 
 from taos.backtest.market import ATR_TIMEFRAME, SimClock, SimMarket
-from taos.backtest.results import BacktestData, BacktestOptions, BacktestResult, Rejection
+from taos.backtest.results import (
+    WINDOW_END,
+    BacktestData,
+    BacktestOptions,
+    BacktestResult,
+    Rejection,
+    Trade,
+)
 from taos.backtest.trades import TradeTracker
 from taos.config.loader import config_hash
 from taos.config.schema import TaosConfig
@@ -111,6 +118,7 @@ class _Simulation:
         self._tracker = TradeTracker(self._oms, self._venue, self._clock, strategy.spec.symbols)
         self._rejections: list[Rejection] = []
         self._signals = 0
+        self._closed_at_end: set[str] = set()
 
     def _build_venue(self, conn: sqlite3.Connection) -> PaperVenue:
         venue = self._config.venues[self._name]
@@ -163,7 +171,23 @@ class _Simulation:
             self._decide()
             self._intrabar(open_time, bars)
             equity.append(self._close_phase(open_time, bars))
+        if self._options.close_at_end:
+            equity = [*equity[:-1], self._close_all()]
         return self._result(timeline, equity, notes)
+
+    def _close_all(self) -> EquityPoint:
+        """Tutup semua posisi di close terakhir lewat OMS: fee dan slippage dibayar seperti exit
+        biasa, dan trade-nya ikut dihitung (bukan dinilai di harga mark tanpa biaya keluar)."""
+        for symbol in self._strategy.spec.symbols:
+            position = self._oms.journal.position(self._name, symbol)
+            if position is not None and position.qty != 0:
+                self._oms.close_position(
+                    self._name, symbol, origin="operator", reason="backtest window end"
+                )
+                self._closed_at_end.add(symbol)
+        self._settle()
+        self._oms.record_pnl()
+        return EquityPoint(self._clock(), self._oms.builder.valuation().equity)
 
     def _timeline(self) -> list[tuple[datetime, dict[str, Candle]]]:
         spec = self._strategy.spec
@@ -248,7 +272,7 @@ class _Simulation:
         notes: list[str],
     ) -> BacktestResult:
         spec = self._strategy.spec
-        trades = self._tracker.trades(self._market.price)
+        trades = tuple(self._label(t) for t in self._tracker.trades(self._market.price))
         # Trade yang masih terbuka tampil di daftar, tetapi tidak dihitung menang/kalah.
         closed = [t.pnl for t in trades if t.exit_reason != "open"]
         metrics = compute_metrics(equity, closed, fees=self._tracker.fees())
@@ -266,6 +290,12 @@ class _Simulation:
             signals=self._signals,
             notes=tuple(notes + self._coverage(timeline) + self._warnings()),
         )
+
+    def _label(self, trade: Trade) -> Trade:
+        forced_now = trade.exit_reason == "forced" and trade.exit_at == self._clock()
+        if forced_now and trade.symbol in self._closed_at_end:
+            return replace(trade, exit_reason=WINDOW_END)
+        return trade
 
     def _buy_and_hold(self, timeline: list[tuple[datetime, dict[str, Candle]]]) -> Decimal | None:
         """Baseline FR-EVAL-01: beli di open pertama, jual di close terakhir, bobot sama."""
@@ -323,9 +353,14 @@ class _Simulation:
                 )
         if isinstance(self._venue, PaperPerpVenue):
             warnings.append("perps: historical funding is not simulated (charged 0)")
-        if self._config.venues[self._name].chain is not None:
+        chain = self._config.venues[self._name].chain
+        if chain is not None:
+            # Quote DEX historis tidak tersedia: Jupiter tidak menyimpannya, dan QuoterV2 hanya
+            # bisa disimulasikan di blok lama lewat node arsip (berbayar), bukan RPC publik.
+            provider = "Jupiter" if chain == "solana" else "Uniswap v3 (QuoterV2)"
             warnings.append(
-                "DEX: historical Jupiter price impact is unavailable; fills use reference candles"
+                f"DEX: historical {provider} price impact and gas are unavailable;"
+                " fills use reference candles"
                 f" with a constant {self._options.fee_bps} bps fee and"
                 f" {self._options.slippage_bps} bps slippage, stops guarded (no native stop)"
             )

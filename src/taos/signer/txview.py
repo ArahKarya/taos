@@ -1,11 +1,14 @@
 """Dekode transaksi Solana tak bertanda tangan menjadi tampilan yang bisa diperiksa kebijakan.
 
-Akun yang dimuat lewat address lookup table (ALT) tidak bisa diketahui alamatnya tanpa RPC, jadi
-`static_account` menolak indeks seperti itu; pemanggil yang butuh alamat pasti wajib memakainya.
+Akun yang dimuat lewat address lookup table (ALT) baru diketahui setelah `alt.resolve_lookup_tables`
+membaca tabelnya lewat RPC (`loaded_keys`). `static_account` tetap menolak indeks ALT untuk akun
+yang wajib statis; `accounts` memberi daftar akun instruksi yang sudah di-resolve penuh dan menolak
+bila ALT belum di-resolve.
 """
 
 import base64
 import binascii
+import dataclasses
 import hashlib
 from dataclasses import dataclass
 
@@ -30,6 +33,7 @@ class TxView:
     loaded_count: int
     message_hash: str
     signature_slots: int
+    loaded_keys: tuple[Pubkey, ...] | None = None  # writable lalu readonly, urutan runtime v0
 
     @property
     def uses_lookup_tables(self) -> bool:
@@ -55,10 +59,29 @@ class TxView:
             raise PolicyViolation("a policy-checked account is loaded from a lookup table")
         return self.static_keys[index]
 
-    def optional_static_account(self, ix: CompiledInstruction, position: int) -> Pubkey | None:
-        """Alamat statis, atau None bila akun itu dimuat dari ALT (tidak bisa diverifikasi)."""
-        index = self._index(ix, position)
-        return self.static_keys[index] if index < len(self.static_keys) else None
+    def all_keys(self) -> tuple[Pubkey, ...]:
+        """Kunci statis + kunci dari ALT; ditolak bila transaksi memakai ALT yang belum dibaca."""
+        if self.loaded_keys is None:
+            if self.loaded_count:
+                raise PolicyViolation("address lookup tables were not resolved")
+            return self.static_keys
+        return self.static_keys + self.loaded_keys
+
+    def accounts(self, ix: CompiledInstruction) -> tuple[Pubkey, ...]:
+        """Semua akun instruksi, termasuk yang dimuat lewat ALT (sudah di-resolve)."""
+        keys = self.all_keys()
+        return tuple(keys[index] for index in bytes(ix.accounts))
+
+    def account(self, ix: CompiledInstruction, position: int) -> Pubkey:
+        """Alamat akun ke-`position`, statis atau dari ALT yang sudah di-resolve."""
+        return self.all_keys()[self._index(ix, position)]
+
+    def with_loaded_keys(self, loaded: tuple[Pubkey, ...]) -> "TxView":
+        if len(loaded) != self.loaded_count:
+            raise PolicyViolation("lookup table resolution returned the wrong number of accounts")
+        if len(set(self.static_keys + loaded)) != len(self.static_keys) + len(loaded):
+            raise PolicyViolation("transaction lists a duplicate account key (lookup table)")
+        return dataclasses.replace(self, loaded_keys=loaded)
 
     def _index(self, ix: CompiledInstruction, position: int) -> int:
         accounts = bytes(ix.accounts)

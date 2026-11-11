@@ -5,7 +5,7 @@
 
 import ipaddress
 from decimal import Decimal
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -19,13 +19,21 @@ from pydantic import (
 )
 
 from taos.config.signer_schema import SignerConfig
+from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
-VenueType = Literal["paper", "ccxt"]
+# Mata uang dasar berpatok USD: batas berdenominasi USD bisa dibandingkan langsung (B50).
+USD_BASES: frozenset[str] = frozenset({"USDT", "USDC"})
+# Lantai notional live_micro (R8): 1.25 x min_notional venue.
+MICRO_NOTIONAL_FLOOR = Decimal("1.25")
+VenueType = Literal["paper", "ccxt", "solana"]  # solana: venue DEX live (F7-3)
 Market = Literal["spot", "perp"]
-Chain = Literal["solana"]  # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44)
+SolanaCluster = Literal["devnet", "mainnet"]
+# F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44). base = EVM, Uniswap v3 (B47).
+Chain = Literal["solana", "base"]
+EVM_DEX_DEFAULTS: dict[str, object] = {"quote_ttl_s": 5}
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
 
@@ -91,6 +99,12 @@ class LlmConfig(BaseModel):
         default_factory=dict[str, ModelPrice],
         description="harga per model; isi sendiri dari halaman harga provider",
     )
+    live_budget_usd: Money | None = Field(
+        default=None,
+        gt=0,
+        description="anggaran LLM harian mode live (USD) untuk mata uang dasar non-USD (IDR);"
+        " wajib di sana karena rasio ekuitas tidak bisa dikonversi tanpa kurs",
+    )
     research_budget_usd: Money = Field(
         default=Decimal("20"),
         ge=0,
@@ -107,13 +121,29 @@ def _check_mint(value: str) -> str:
     return value
 
 
+def _check_address(value: str) -> str:
+    if not is_checksum_address(value):
+        raise ValueError(
+            "address must be an EIP-55 checksummed 0x + 40 hex contract address"
+            " (copy it as published, mixed case)"
+        )
+    return value
+
+
 class TokenConfig(BaseModel):
-    """Satu token di registry venue DEX (F7). Token yang tidak terdaftar ditolak."""
+    """Satu token di registry venue DEX (F7). Token yang tidak terdaftar ditolak.
+
+    Solana: `mint` (base58). EVM (`chain: base`): `address` kontrak ERC-20 ber-checksum EIP-55;
+    ETH native didaftarkan sebagai WETH (pool Uniswap v3 hanya memegang ERC-20).
+    """
 
     model_config = _FROZEN
 
-    mint: Annotated[str, AfterValidator(_check_mint)] = Field(
-        description="alamat mint token (base58)"
+    mint: Annotated[str, AfterValidator(_check_mint)] | None = Field(
+        default=None, description="Solana: alamat mint token (base58)"
+    )
+    address: Annotated[str, AfterValidator(_check_address)] | None = Field(
+        default=None, description="EVM: alamat kontrak ERC-20 (EIP-55, mis. WETH/USDC di Base)"
     )
     decimals: int = Field(strict=True, ge=0, le=18, description="desimal token on-chain")
     reference: str | None = Field(
@@ -122,11 +152,28 @@ class TokenConfig(BaseModel):
         description="simbol Binance acuan candle (BASE/QUOTE), wajib untuk token base",
     )
 
+    @model_validator(mode="after")
+    def _one_identifier(self) -> Self:
+        if (self.mint is None) == (self.address is None):
+            raise ValueError("set exactly one of mint (Solana) or address (EVM)")
+        return self
+
+    @property
+    def token_id(self) -> str:
+        """Mint (Solana) atau alamat kontrak (EVM)."""
+        return self.mint or self.address or ""
+
+
+SOLANA_RPC_URLS: dict[str, str] = {
+    "devnet": "https://api.devnet.solana.com",
+    "mainnet": "https://api.mainnet-beta.solana.com",
+}
+
 
 class VenueConfig(BaseModel):
     model_config = _FROZEN
 
-    type: VenueType = Field(description="paper atau ccxt")
+    type: VenueType = Field(description="paper, ccxt, atau solana (DEX live, F7-3)")
     exchange: str | None = Field(
         default=None, min_length=1, description="nama exchange (wajib untuk ccxt)"
     )
@@ -166,7 +213,8 @@ class VenueConfig(BaseModel):
         description="Hyperliquid: venue membatalkan order bila tak diperbarui selama ini (s)",
     )
     chain: Chain | None = Field(
-        default=None, description="DEX (F7): chain venue; solana = swap lewat Jupiter"
+        default=None,
+        description="DEX (F7): chain venue; solana = Jupiter, base = Uniswap v3 (EVM, B47)",
     )
     tokens: dict[str, TokenConfig] = Field(
         default_factory=dict[str, TokenConfig],
@@ -200,8 +248,84 @@ class VenueConfig(BaseModel):
         default=50_000,
         strict=True,
         ge=0,
-        description="DEX: fee prioritas per swap (lamport), di atas fee dasar 5000",
+        description="DEX Solana: fee prioritas per swap (lamport), di atas fee dasar 5000",
     )
+    rpc_url: str | None = Field(
+        default=None,
+        pattern=r"^https://\S+$",
+        description="DEX EVM: RPC JSON-RPC (read-only eth_call); Solana live: SATU endpoint"
+        " konsisten; kosong = RPC publik chain/cluster; kunci API lewat rpc_url_env (.env)",
+    )
+    quoter_address: Annotated[str, AfterValidator(_check_address)] | None = Field(
+        default=None,
+        description="DEX EVM: kontrak Uniswap v3 QuoterV2; kosong = deployment resmi chain",
+    )
+    fee_tiers: tuple[StrictInt, ...] = Field(
+        default=DEFAULT_FEE_TIERS,
+        min_length=1,
+        max_length=4,
+        description="DEX EVM: tier fee pool Uniswap v3 yang dicoba (dari 100/500/3000/10000;"
+        " tiap tier menambah 2 item RPC per quote)",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _evm_dex_defaults(cls, data: object) -> object:
+        # Budget RPC publik Base (20 item/s: feed 10 + order 10; quote default 5 item): quote
+        # 5 s memakai 10 item feed per 5 s per simbol dan cukup segar untuk batas basi default
+        # risk (10 s). Book tetap 1 level (fill + potongan exit = 10 item order). Nilai eksplisit
+        # menang.
+        if not isinstance(data, dict):
+            return data
+        fields = cast("dict[str, object]", data)
+        if fields.get("chain") == "base":
+            return {**EVM_DEX_DEFAULTS, **fields}
+        return fields
+
+    cluster: SolanaCluster = Field(
+        default="devnet",
+        description="Solana live: devnet (default) atau mainnet (harus ditulis eksplisit)",
+    )
+    live_swaps_acknowledged: bool = Field(
+        default=False,
+        description=(
+            "Solana live: operator mengizinkan swap sungguhan (juga butuh signer.allow_swap);"
+            " mati = order ditolak, posisi DEX ditutup manual"
+        ),
+    )
+    confirm_timeout_s: int = Field(
+        default=45,
+        strict=True,
+        ge=5,
+        le=120,
+        description="Solana live: tunggu konfirmasi swap selama ini sebelum status 'belum pasti'",
+    )
+    rpc_url_env: Literal["SOLANA_RPC_URL"] | None = Field(
+        default=None,
+        description="Solana live: baca URL RPC (berkunci penyedia) dari .env profil, bukan config",
+    )
+    stuck_swap_alert_min: int = Field(
+        default=10,
+        strict=True,
+        ge=1,
+        description="Solana live: peringatan operator bila swap belum pasti selama ini (menit)",
+    )
+    sol_fee_reserve: Money = Field(
+        default=Decimal("0.01"),
+        ge=0,
+        description="Solana live: SOL yang tidak pernah dijual, untuk fee transaksi",
+    )
+
+    @property
+    def solana_rpc_url(self) -> str:
+        """URL dari config/cluster; `rpc_url_env` dibaca dari .env oleh perakitan live."""
+        return self.rpc_url or SOLANA_RPC_URLS[self.cluster]
+
+    @model_validator(mode="after")
+    def _one_rpc_url_source(self) -> Self:
+        if self.rpc_url is not None and self.rpc_url_env is not None:
+            raise ValueError("set either rpc_url or rpc_url_env, not both")
+        return self
 
     @model_validator(mode="after")
     def _dead_man_renews_before_deadline(self) -> Self:
@@ -222,6 +346,15 @@ class VenueConfig(BaseModel):
         multiples = self.book_multiples
         if any(m <= 0 for m in multiples) or list(multiples) != sorted(set(multiples)):
             raise ValueError("book_multiples must be positive and strictly ascending")
+        return self
+
+    @model_validator(mode="after")
+    def _fee_tiers_known(self) -> Self:
+        tiers = self.fee_tiers
+        if any(t not in UNISWAP_V3_FEE_TIERS for t in tiers) or list(tiers) != sorted(set(tiers)):
+            raise ValueError(
+                f"fee_tiers must be ascending, unique values from {list(UNISWAP_V3_FEE_TIERS)}"
+            )
         return self
 
     @model_validator(mode="after")
@@ -246,6 +379,12 @@ class RiskConfig(BaseModel):
     )
     max_micro_order_usd: Money = Field(
         default=Decimal("15"), gt=0, description="plafon order live_micro (USD)"
+    )
+    max_micro_order_quote: Money | None = Field(
+        default=None,
+        gt=0,
+        description="plafon order live_micro dalam mata uang dasar profil; wajib bila mata uang"
+        " dasar bukan USD (mis. IDR) karena TAOS tidak punya kurs",
     )
     max_asset_exposure_pct: Money = Field(
         default=Decimal("10"), description="eksposur maks per aset, % ekuitas"
@@ -388,6 +527,28 @@ class MonitorConfig(BaseModel):
         return self
 
 
+class PipelineScheduleConfig(BaseModel):
+    """Pipeline papan terjadwal (F8, B49): tepat satu dari `every` (durasi) atau `cron`."""
+
+    model_config = _FROZEN
+
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="nama template pipeline")
+    every: str | None = Field(default=None, description="interval durasi, mis. 4h")
+    cron: str | None = Field(default=None, description="cron 5-field di zona waktu scheduler")
+
+    @model_validator(mode="after")
+    def _one(self) -> Self:
+        if (self.every is None) == (self.cron is None):
+            raise ValueError("pipeline schedule needs exactly one of 'every' or 'cron'")
+        if self.every is not None and not _is_duration(self.every):
+            raise ValueError("pipeline 'every' must be a duration such as 30m or 4h")
+        return self
+
+    @property
+    def schedule(self) -> str:
+        return self.every or self.cron or ""
+
+
 class SchedulerConfig(BaseModel):
     model_config = _FROZEN
 
@@ -399,6 +560,9 @@ class SchedulerConfig(BaseModel):
     curator: str | None = Field(
         default="30 8 * * 1", description="cron kurator strategi (FR-SKL-04); null = mati"
     )
+    pipelines: tuple[PipelineScheduleConfig, ...] = Field(
+        default=(), max_length=20, description="pipeline papan terjadwal (F8, B49)"
+    )
 
     @model_validator(mode="after")
     def _valid(self) -> Self:
@@ -406,7 +570,7 @@ class SchedulerConfig(BaseModel):
 
         try:
             Schedule.parse("1m", timezone=self.timezone)
-            for cron in (self.weekly_report, self.curator):
+            for cron in (self.weekly_report, self.curator, *(p.cron for p in self.pipelines)):
                 if cron is not None:
                     Schedule.parse(cron, timezone=self.timezone)
         except ScheduleError as exc:
@@ -414,6 +578,9 @@ class SchedulerConfig(BaseModel):
         names = [m.name for m in self.monitors]
         if len(names) != len(set(names)):
             raise ValueError("monitor names must be unique")
+        pipelines = [p.name for p in self.pipelines]
+        if len(pipelines) != len(set(pipelines)):
+            raise ValueError("scheduled pipeline names must be unique")
         return self
 
 
@@ -427,6 +594,30 @@ def _is_duration(text: str) -> bool:
         return False
 
 
+class PipelineConfig(BaseModel):
+    """Papan pipeline multi-agent (F8, B49): hanya analisis/usulan, tidak pernah order."""
+
+    model_config = _FROZEN
+
+    enabled: bool = Field(default=True, description="jalankan pekerja papan di taos run")
+    workers: int = Field(default=2, ge=1, le=4, description="tugas papan bersamaan")
+    # Lease tidak diperpanjang selama tugas berjalan: harus melebihi durasi terburuk satu tugas
+    # (child analis berhenti sendiri di 240 s; panggilan sintesis jauh lebih singkat).
+    lease_s: int = Field(default=600, ge=300, le=3600, description="lease klaim tugas, detik")
+    max_run_age_h: int = Field(
+        default=24, ge=1, le=168, description="run terbuka lebih lama dari ini ditutup failed"
+    )
+    breaker_failures: int = Field(
+        default=3, ge=1, le=20, description="kegagalan beruntun yang membuka pemutus per jenis"
+    )
+    breaker_window_s: int = Field(
+        default=900, ge=60, le=86400, description="jendela penghitungan kegagalan, detik"
+    )
+    breaker_cooldown_s: int = Field(
+        default=600, ge=30, le=86400, description="lama pemutus terbuka sebelum percobaan, detik"
+    )
+
+
 class HeartbeatConfig(BaseModel):
     model_config = _FROZEN
 
@@ -435,6 +626,41 @@ class HeartbeatConfig(BaseModel):
         pattern=r"^https://\S+$",
         description="URL dead-man heartbeat (https), opsional",
     )
+
+
+# Nama DNS (huruf kecil), mis. `pi.tailnet-abc.ts.net`; bukan IP, bukan wildcard.
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+HostName = Annotated[str, Field(pattern=rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*$", max_length=253)]
+
+
+class DashboardConfig(BaseModel):
+    """Dashboard web hanya-baca (F8, B46). Alamat lain (mis. LAN) hanya lewat `--bind` eksplisit."""
+
+    model_config = _FROZEN
+
+    bind: str = Field(
+        default="127.0.0.1", description="alamat bind: loopback atau IP Tailscale (100.64.0.0/10)"
+    )
+    port: int = Field(default=8787, ge=1, le=65535, description="port HTTP dashboard")
+    allowed_hosts: tuple[HostName, ...] = Field(
+        default=(),
+        max_length=10,
+        description="nama Host tambahan yang diterima, mis. nama MagicDNS Tailscale",
+    )
+
+    @model_validator(mode="after")
+    def _loopback_or_tailscale(self) -> Self:
+        # Token dikirim lewat HTTP polos: hanya aman di mesin ini atau di dalam WireGuard Tailscale.
+        try:
+            ipaddress.ip_address(self.bind)
+        except ValueError:
+            raise ValueError("dashboard.bind must be an IP address") from None
+        if not _trusted_plain_host(self.bind):
+            raise ValueError(
+                "dashboard.bind: only loopback or a Tailscale address (100.64.0.0/10) is allowed"
+                " in config; pass --bind explicitly for anything else"
+            )
+        return self
 
 
 class MarketDataConfig(BaseModel):
@@ -528,10 +754,16 @@ class TaosConfig(BaseModel):
     scheduler: SchedulerConfig = Field(
         default_factory=SchedulerConfig, description="penjadwal job (F4-5)"
     )
+    pipeline: PipelineConfig = Field(
+        default_factory=PipelineConfig, description="papan pipeline multi-agent (F8)"
+    )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
     )
     signer: SignerConfig = Field(
         default_factory=SignerConfig,
         description="kebijakan signer Solana (hanya dibaca proses taos signer, F7-2)",
+    )
+    dashboard: DashboardConfig = Field(
+        default_factory=DashboardConfig, description="dashboard web hanya-baca (F8)"
     )

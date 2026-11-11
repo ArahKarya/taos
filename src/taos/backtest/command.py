@@ -66,7 +66,7 @@ def backtest_profile(
     now: Callable[[], datetime] = _utcnow,
 ) -> int:
     try:
-        paths, config, strategy = _prepare(request)
+        paths, config, strategy = prepare(request)
     except BacktestError as exc:
         write(f"Error: {exc}")
         return 1
@@ -88,7 +88,7 @@ def backtest_profile(
     return 0
 
 
-def _prepare(request: BacktestRequest) -> tuple[ProfilePaths, TaosConfig, Strategy]:
+def prepare(request: BacktestRequest) -> tuple[ProfilePaths, TaosConfig, Strategy]:
     if request.start >= request.end:
         raise BacktestError("--from must be before --to")
     try:

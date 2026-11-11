@@ -22,8 +22,8 @@ from solders.instruction import CompiledInstruction
 from solders.pubkey import Pubkey
 
 from taos.config.signer_schema import SignerConfig, SignerMintConfig
+from taos.signer import jupiter, jupiter_rules, rules
 from taos.signer import programs as p
-from taos.signer import rules
 from taos.signer.protocol import SignContext
 from taos.signer.scope import build_scope
 from taos.signer.txview import PolicyViolation, TxView
@@ -35,7 +35,7 @@ _CHECKERS: dict[Pubkey, Checker] = {
     p.ASSOCIATED_TOKEN: rules.check_ata,
     p.TOKEN: rules.check_token,
     p.TOKEN_2022: rules.check_token,
-    p.JUPITER_V6: rules.check_jupiter,
+    p.JUPITER_V6: jupiter_rules.check_jupiter,
 }
 _TRANSFER_SELF_PROGRAMS = frozenset({p.COMPUTE_BUDGET, p.SYSTEM})
 
@@ -76,6 +76,16 @@ def evaluate(
     _check_limits(amount, input_cfg, usage.signed_amount(context.input_mint))
     _check_fee_limit(fee, config, usage.fee_lamports())
     return Approval(context.input_mint, amount, min_out, fee)
+
+
+def precheck_swap(view: TxView, wallet: Pubkey) -> None:
+    """Pra-cek murah tanpa jaringan sebelum ALT/quote diambil (review L5); `evaluate` tetap
+    memeriksa semuanya lagi."""
+    _check_signers(view, wallet)
+    routes = [ix for ix in view.instructions if view.program_id(ix) == p.JUPITER_V6]
+    if len(routes) != 1:
+        raise PolicyViolation("swap transaction must contain exactly one Jupiter route")
+    jupiter.decode_route(bytes(routes[0].data))
 
 
 def _check_signers(view: TxView, wallet: Pubkey) -> None:

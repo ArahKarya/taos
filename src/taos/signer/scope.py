@@ -33,6 +33,8 @@ def build_scope(
         output_mint=output_mint,
         input_ata=input_ata,
         output_ata=output_ata,
+        input_program=registered[input_mint],
+        output_program=registered[output_mint],
         token_accounts=token_accounts,
         ata_mints=ata_mints,
         foreign_accounts=_foreign_accounts(view, wallet, registered) - {input_ata, output_ata},
@@ -44,12 +46,13 @@ def build_scope(
 def _foreign_accounts(
     view: TxView, wallet: Pubkey, registered: dict[Pubkey, Pubkey]
 ) -> frozenset[Pubkey]:
-    """ATA wallet (Token dan Token-2022) untuk setiap mint yang bisa diketahui offline.
+    """ATA wallet (Token dan Token-2022) untuk setiap mint yang terlihat di transaksi.
 
-    Mint dari ALT tidak terlihat; karena itu wallet signer wajib khusus dan hanya berisi mint
-    terdaftar (docs/signer-solana.md).
+    Kandidat mint: mint terdaftar + semua kunci statis + semua kunci dari ALT (sudah dibaca lewat
+    RPC). Mint yang tidak muncul di transaksi sama sekali tetap tidak terlihat; itu ditutup oleh
+    pin posisi akun token user di leg AMM (`jupiter_rules`).
     """
-    candidates = set(registered) | set(view.static_keys)
+    candidates = set(registered) | set(view.all_keys())
     found: set[Pubkey] = set()
     for mint in candidates:
         found |= rules.wallet_atas(wallet, mint)

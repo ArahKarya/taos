@@ -71,7 +71,10 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config"]
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not network"]
+markers = [
+    "network: hits a real network (Solana devnet); skipped by default, run with -m network",
+]
 
 [tool.coverage.run]
 source = ["taos"]

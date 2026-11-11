@@ -18,17 +18,20 @@ from typing import cast
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
-from taos.domain.onchain import Token
 from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
+from taos.marketdata.exchanges import (
+    DEFAULT_EXCHANGE,
+    PAPER_FEE_BPS,
+    SPOT_EXCHANGES,
+    spot_exchange,
+)
 from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
-from taos.marketdata.jupiter import DEFAULT_BASE_URL as JUPITER_BASE_URL
-from taos.marketdata.jupiter import JupiterQuoteSource, JupiterSettings
 from taos.marketdata.source import MarketDataError, MarketDataSource
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -43,18 +46,18 @@ from taos.oms.sync_loop import SyncLoop, sync_interval_s
 from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
+from taos.runtime_dex import dex_source, dex_tokens, jupiter_settings, paper_dex_venue
 from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
-from taos.venues.paper_dex import PaperDexVenue
+from taos.venues.paper_dex import QuoteDexVenue
 from taos.venues.paper_perp import PaperPerpVenue
 
 _log = logging.getLogger("taos.runtime")
 LOCK_FILE = "run.lock"
 ATR_TIMEFRAME = "1h"
 ATR_PERIOD = 14
-PAPER_FEE_BPS = Decimal(10)
 PAPER_PERP_FEE_BPS = Decimal("4.5")  # fee taker perps Hyperliquid tier dasar
-# DEX (F7): fee pool sudah di dalam quote Jupiter; angka ini hanya estimasi biaya untuk Risk
+# DEX (F7): fee pool sudah di dalam quote Jupiter/Uniswap; angka ini hanya estimasi biaya untuk Risk
 # Engine (fee pool umum ~0.3% plus fee jaringan), bukan fee yang ditagih paper venue.
 PAPER_DEX_FEE_BPS = Decimal(30)
 BINANCE_DATA_URL = "https://data-api.binance.vision"
@@ -227,35 +230,33 @@ def public_source(
     if venue.market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
-    binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
-    if venue.chain == "solana":
-        # DEX (F7-1, B42): harga dari quote Jupiter nyata, candle dari pasar acuan Binance.
-        return JupiterQuoteSource(
-            dex_tokens(venue),
-            binance,
-            settings=jupiter_settings(venue, max_quote_age_s=config.risk.max_price_age_s),
-            base_url=venue.base_url or JUPITER_BASE_URL,
-            clock=clock,
-        )
-    return binance
+    if venue.chain is not None:
+        # DEX (F7): harga dari quote DEX nyata (Jupiter / Uniswap v3), candle dari acuan Binance.
+        binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
+        return dex_source(venue, binance, clock, max_quote_age_s=config.risk.max_price_age_s)
+    return spot_public_source(venue, base_url, clock=clock)
 
 
-def dex_tokens(venue: VenueConfig) -> dict[str, Token]:
-    return {
-        symbol: Token(symbol, token.mint, token.decimals, token.reference)
-        for symbol, token in venue.tokens.items()
-    }
+def spot_public_source(
+    venue: VenueConfig, base_url: str | None, *, clock: Callable[[], datetime] = _utcnow
+) -> MarketDataSource:
+    """Data publik bursa spot venue (B50): tabel `SPOT_EXCHANGES`, bawaan Binance.
+
+    `base_url` (= `marketdata.base_url`) adalah mirror Binance, jadi hanya dipakai untuk Binance;
+    bursa lain hanya menerima `venues.<nama>.base_url`.
+    """
+    # Exchange tak dikenal tetap memakai Binance seperti sebelum B50.
+    binance = SPOT_EXCHANGES[DEFAULT_EXCHANGE]
+    entry = spot_exchange(venue.exchange) or binance
+    fallback = base_url if entry is binance else None
+    return entry.source(venue.base_url or fallback, clock)
 
 
-def jupiter_settings(venue: VenueConfig, *, max_quote_age_s: int) -> JupiterSettings:
-    return JupiterSettings(
-        max_quote_age=timedelta(seconds=max_quote_age_s),
-        quote_notional=venue.quote_notional,
-        book_multiples=venue.book_multiples,
-        quote_ttl=timedelta(seconds=venue.quote_ttl_s),
-        slippage_bps=venue.slippage_bps,
-        min_notional=venue.min_notional or Decimal(1),
-    )
+__all__ = [
+    "PAPER_FEE_BPS",
+    "dex_tokens",
+    "jupiter_settings",
+]  # dipakai ulang test/CLI lewat `taos.runtime`
 
 
 def _paper_venue(
@@ -274,8 +275,10 @@ def _paper_venue(
                                fee_bps=PAPER_PERP_FEE_BPS, clock=clock)  # fmt: skip
         return venue, PAPER_PERP_FEE_BPS
     capabilities = VenueCapabilities(native_stop=native)
+    entry = spot_exchange(venue_config.exchange)
+    fee_bps = entry.fee_bps if entry is not None else PAPER_FEE_BPS
     return PaperVenue(name, source, connection, capabilities=capabilities,
-                      fee_bps=PAPER_FEE_BPS, clock=clock), PAPER_FEE_BPS  # fmt: skip
+                      fee_bps=fee_bps, clock=clock), fee_bps  # fmt: skip
 
 
 def _paper_dex_venue(
@@ -284,19 +287,15 @@ def _paper_dex_venue(
     source: MarketDataSource,
     connection: sqlite3.Connection,
     clock: Callable[[], datetime],
-) -> PaperDexVenue:
-    if not isinstance(source, JupiterQuoteSource):
-        raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs Jupiter market data")
-    venue = config.venues[name]
-    return PaperDexVenue(
-        name,
-        source,
-        connection,
-        slippage_bps=venue.slippage_bps,
-        emergency_slippage_pct=config.risk.emergency_slippage_pct,
-        priority_fee_lamports=venue.priority_fee_lamports,
-        clock=clock,
-    )
+) -> QuoteDexVenue:
+    try:
+        venue = paper_dex_venue(config, name, source, connection, clock)
+    except MarketDataError as exc:
+        raise RuntimeConfigError(f"venue '{name}': on-chain token check failed: {exc}") from None
+    if venue is None:
+        provider = "Jupiter" if config.venues[name].chain == "solana" else "Uniswap v3"
+        raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs {provider} market data")
+    return venue
 
 
 @dataclass(frozen=True)
@@ -390,8 +389,12 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
 
 
 def paper_native_stop(exchange: str | None) -> bool:
-    # Paper meniru venue target: Binance spot dan Hyperliquid punya stop native; lainnya tidak.
-    return exchange in {None, "paper", "binance", "hyperliquid"}
+    # Paper meniru venue target: bursa spot bertanda native_stop (Binance, Bybit, OKX) dan
+    # Hyperliquid punya stop native; lainnya tidak.
+    if exchange == "hyperliquid":
+        return True
+    entry = spot_exchange(exchange)
+    return entry is not None and entry.native_stop
 
 
 # --- lock profil: satu pemilik per profil (P18) --------------------------------------------

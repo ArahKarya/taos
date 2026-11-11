@@ -47,6 +47,26 @@ RULES = (
     ("taos.signer", "taos.risk"),
     ("taos.signer", "taos.gateway"),
     ("taos.signer", "taos.runtime"),
+    # Dashboard hanya-baca (#135, B46): tidak menyentuh pasar, LLM, tool, atau RPC daemon.
+    ("taos.dashboard", "taos.venues"),
+    ("taos.dashboard", "taos.llm"),
+    ("taos.dashboard", "taos.tools"),
+    ("taos.dashboard", "taos.rpc"),
+    ("taos.dashboard", "taos.oms.oms"),
+    ("taos.dashboard", "taos.operator"),
+    # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
+    ("taos.dashboard", "taos.config.secrets"),
+    # Papan pipeline (F8, B49): hanya analisis/usulan; tidak ada jalur ke venue, risk, atau
+    # tool trade/akun/memori/delegasi.
+    ("taos.pipeline", "taos.venues"),
+    ("taos.pipeline", "taos.risk"),
+    ("taos.pipeline", "taos.oms.oms"),
+    ("taos.pipeline", "taos.tools.builtin.trade"),
+    ("taos.pipeline", "taos.tools.builtin.trading"),
+    ("taos.pipeline", "taos.tools.builtin.account"),
+    ("taos.pipeline", "taos.tools.builtin.memory_tools"),
+    ("taos.pipeline", "taos.tools.builtin.delegate_tools"),
+    ("taos.pipeline", "taos.tools.builtin.journal_tools"),
 )
 
 

@@ -1,25 +1,27 @@
-"""Paper DEX venue (F7-1, B42/B44): swap spot di Solana lewat quote Jupiter yang nyata.
+"""Paper DEX venue (F7, B42/B44/B47): swap spot lewat quote DEX nyata (Jupiter / Uniswap v3).
 
+Logika bersama di `QuoteDexVenue`, apa pun chain-nya (sumber quote = `QuoteLadderSource`):
 - Hanya order market (swap). Limit/stop ditolak: DEX tidak punya stop native, jadi
   `native_stop=False` dan stop guardian TAOS yang menjaga posisi (hanya selama proses hidup).
-- Fill dihitung dari quote Jupiter segar untuk ukuran order yang sebenarnya: beli = ExactOut qty
-  BASE (biaya = `inAmount`), jual = ExactIn qty BASE (hasil = `outAmount`). Jumlah yang dikutip
-  harus sama persis dengan qty order (review L1). Fee pool/route sudah ada di dalam quote.
-  ExactOut lebih sering tidak punya rute daripada ExactIn (review L5): beli bisa ditolak
-  "no route" walau jual dengan ukuran sama berhasil.
-- Batas harga (review M1): order pembuka ditolak bila price impact Jupiter ATAU deviasi harga
-  fill dari mid quote ter-cache > `slippage_bps`. Order pengurang (exit guardian/panic) hanya
-  dinilai dari price impact quote segar terhadap `risk.emergency_slippage_pct`: mid ter-cache
-  bisa tertinggal saat harga jatuh, dan exit tidak boleh tertahan karenanya.
+- Fill dihitung dari quote segar untuk ukuran order yang sebenarnya: beli = ExactOut qty BASE
+  (biaya = input), jual = ExactIn qty BASE (hasil = output). Jumlah yang dikutip harus sama
+  persis dengan qty order (review L1). Fee pool/route sudah ada di dalam quote. ExactOut lebih
+  sering tidak punya rute daripada ExactIn (review L5).
+- Batas harga (review M1): order pembuka ditolak bila price impact ATAU deviasi harga fill dari
+  mid quote ter-cache > `slippage_bps`. Order pengurang (exit guardian/panic) hanya dinilai dari
+  price impact quote segar terhadap `risk.emergency_slippage_pct`: mid ter-cache bisa tertinggal
+  saat harga jatuh, dan exit tidak boleh tertahan karenanya.
 - Exit yang terlalu besar (review H2): bila impact jual > batas darurat, venue mengisi potongan
   terbesar yang muat (qty x batas / impact x 0.8, lalu dicek dengan quote kedua); order berakhir
-  `EXPIRED` dengan fill sebagian (semantik market paper), jadi posisi mengecil tiap putaran
-  guardian alih-alih macet. Exit yang tetap gagal membuat simbol itu menunggu (2, 4, 8 ... maks
-  30 s) dan selama itu exit berikutnya ditolak cepat tanpa permintaan ke Jupiter, supaya jalur
-  order tidak habis dan feed guardian tidak kelaparan.
-- Fee jaringan Solana = 5000 lamport dasar + `priority_fee_lamports`, DIKONVERSI ke token quote
-  (harga SOL dari fill bila base = SOL, selain itu dari pasar acuan) dan dibulatkan ke atas ke
-  unit token quote. Dicatat sebagai fee dalam quote (OMS menilai fee quote dengan benar).
+  `EXPIRED` dengan fill sebagian, jadi posisi mengecil tiap putaran guardian alih-alih macet.
+  Exit yang tetap gagal membuat simbol itu menunggu (2, 4, 8 ... maks 30 s) dan selama itu exit
+  berikutnya ditolak cepat tanpa permintaan ke penyedia quote, supaya jalur order tidak habis
+  dan feed guardian tidak kelaparan.
+- Fee jaringan dalam token native (SOL / ETH) DIKONVERSI ke token quote (harga native dari fill
+  bila base = token native, selain itu dari pasar acuan) dan dibulatkan ke atas ke unit token
+  quote. Dicatat sebagai fee dalam quote (OMS menilai fee quote dengan benar).
+  Solana (`PaperDexVenue`): 5000 lamport dasar + `priority_fee_lamports`, tetap per swap.
+  EVM: `SwapQuote.network_fee` = gas dari quote (lihat `taos.marketdata.uniswap_v3`).
 - Harga fill dikuantisasi ke 10^-12 (beli ke atas, jual ke bawah) dan saldo bergerak sebesar
   qty x harga itu, sehingga journal dan saldo venue selalu cocok persis (review L2).
 - Short ditolak: jual hanya sampai saldo BASE yang dimiliki. Qty harus kelipatan unit on-chain.
@@ -34,10 +36,10 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Protocol
 
-from taos.domain.onchain import BASE_FEE_LAMPORTS, NATIVE_SOL_MINT, Token, from_units
+from taos.domain.onchain import BASE_FEE_LAMPORTS, Token, from_units
 from taos.domain.rounding import floor_to_step, validate_order
 from taos.domain.types import MarketRules, OrderBook, PriceQuote, VenueAck
-from taos.marketdata.jupiter import SwapQuote
+from taos.marketdata.dex_quotes import SwapQuote
 from taos.marketdata.source import MarketDataError
 from taos.venues.base import OrderRequest, VenueBackoffError, VenueCapabilities, VenueError
 from taos.venues.paper import (
@@ -57,10 +59,16 @@ BACKOFF_MAX_S = 30
 
 
 class DexQuoteSource(Protocol):
-    """Yang dibutuhkan paper DEX dari `JupiterQuoteSource`."""
+    """Yang dibutuhkan paper DEX dari sumber quote (`QuoteLadderSource`)."""
+
+    @property
+    def label(self) -> str: ...
 
     @property
     def tokens(self) -> Mapping[str, Token]: ...
+
+    @property
+    def native_token(self) -> Token | None: ...
 
     def cached_quote(self, symbol: str) -> PriceQuote | None: ...
 
@@ -74,7 +82,7 @@ class DexQuoteSource(Protocol):
         self, input_symbol: str, output_symbol: str, amount: Decimal, *, exact_out: bool = False
     ) -> SwapQuote: ...
 
-    def sol_price(self) -> Decimal: ...
+    def native_price(self) -> Decimal: ...
 
 
 @dataclass(frozen=True)
@@ -100,7 +108,9 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-class PaperDexVenue(PaperVenue):
+class QuoteDexVenue(PaperVenue):
+    """Paper swap dari quote DEX. Fee jaringan = `SwapQuote.network_fee` (wajib ada)."""
+
     def __init__(  # noqa: PLR0913 - keyword-only selain identitas, sumber, dan koneksi
         self,
         name: str,
@@ -109,16 +119,15 @@ class PaperDexVenue(PaperVenue):
         *,
         slippage_bps: int,
         emergency_slippage_pct: Decimal,
-        priority_fee_lamports: int,
         clock: Callable[[], datetime] = _utcnow,
     ) -> None:
         no_stop = VenueCapabilities(native_stop=False)
         super().__init__(name, source, connection, capabilities=no_stop, fee_bps=_ZERO,
                          clock=clock)  # fmt: skip
         self._dex = source
+        self._label = source.label
         self._opening_limit_pct = Decimal(slippage_bps) / _HUNDRED
         self._reducing_limit_pct = emergency_slippage_pct
-        self._fee_sol = from_units(BASE_FEE_LAMPORTS + priority_fee_lamports, _SOL_DECIMALS)
         self._backoff: dict[str, _Backoff] = {}
 
     def is_tradable(self, symbol: str) -> bool:
@@ -127,6 +136,12 @@ class PaperDexVenue(PaperVenue):
             return self._dex.cached_quote(symbol) is not None
         except Exception:
             return False
+
+    def _native_fee(self, swap: SwapQuote) -> Decimal:
+        """Fee jaringan swap dalam token native. Tanpa angka = tolak (fail-closed)."""
+        if swap.network_fee is None:
+            raise VenueError(f"{self._label} quote has no network fee", transient=False)
+        return swap.network_fee
 
     # --- penempatan ------------------------------------------------------------------------
 
@@ -168,7 +183,9 @@ class PaperDexVenue(PaperVenue):
     def _fresh_quote(self, symbol: str) -> PriceQuote:
         quote = self._dex.cached_quote(symbol)
         if quote is None:
-            raise VenueBackoffError(f"no fresh Jupiter quote for {symbol}; price feed lagging")
+            raise VenueBackoffError(
+                f"no fresh {self._label} quote for {symbol}; price feed lagging"
+            )
         return quote
 
     def _quoted(self, order: OrderRequest) -> _Swap | str:
@@ -176,13 +193,12 @@ class PaperDexVenue(PaperVenue):
             return self._quote_swap(order)
         except MarketDataError as exc:
             if exc.transient:  # tidak ada quote = tidak ada swap: pasti tidak terkirim
-                raise VenueBackoffError(f"Jupiter quote unavailable: {exc}") from None
-            raise VenueError(f"Jupiter quote failed: {exc}", transient=False) from None
+                raise VenueBackoffError(f"{self._label} quote unavailable: {exc}") from None
+            raise VenueError(f"{self._label} quote failed: {exc}", transient=False) from None
 
     # --- quote dan batas harga -------------------------------------------------------------
 
     def _quote_swap(self, order: OrderRequest) -> _Swap | str:
-        base, quote_token = self._dex.pair(order.symbol)
         swap = self._swap_quote(order, order.qty)
         problem = self._amount_problem(order, swap, order.qty)
         if problem is None:
@@ -191,7 +207,7 @@ class PaperDexVenue(PaperVenue):
             return self._exit_chunk(order, swap, problem)
         if problem is not None:
             return problem
-        return self._priced(order, order.qty, swap, base, quote_token)
+        return self._priced(order, order.qty, swap)
 
     def _swap_quote(self, order: OrderRequest, qty: Decimal) -> SwapQuote:
         base, quote_token = self._dex.pair(order.symbol)
@@ -214,14 +230,13 @@ class PaperDexVenue(PaperVenue):
         smaller = self._amount_problem(order, swap, chunk) or self._impact_problem(order, swap)
         if smaller is not None:
             return f"{problem}; exit chunk {chunk}: {smaller}"
-        base, quote_token = self._dex.pair(order.symbol)
-        return self._priced(order, chunk, swap, base, quote_token)
+        return self._priced(order, chunk, swap)
 
     def _amount_problem(self, order: OrderRequest, swap: SwapQuote, qty: Decimal) -> str | None:
         quoted = swap.out_amount if order.side == "buy" else swap.in_amount
         if quoted == qty:
             return None
-        return f"Jupiter quote amount {quoted} does not match the requested {qty}"
+        return f"{self._label} quote amount {quoted} does not match the requested {qty}"
 
     def _impact_problem(self, order: OrderRequest, swap: SwapQuote) -> str | None:
         if order.reduce_only:
@@ -237,16 +252,20 @@ class PaperDexVenue(PaperVenue):
             return None
         return f"price impact {_pct(adverse)}% exceeds the {_pct(limit)}% limit ({label})"
 
-    def _priced(
-        self, order: OrderRequest, qty: Decimal, swap: SwapQuote, base: Token, quote_token: Token
-    ) -> _Swap:
+    def _priced(self, order: OrderRequest, qty: Decimal, swap: SwapQuote) -> _Swap:
+        base, quote_token = self._dex.pair(order.symbol)
         rounding = ROUND_CEILING if order.side == "buy" else ROUND_FLOOR
         price = (_raw_price(order, swap, qty)).quantize(PRICE_STEP, rounding=rounding)
-        return _Swap(qty, price, self._network_fee(base, quote_token, price))
+        return _Swap(qty, price, self._network_fee(base, quote_token, price, swap))
 
-    def _network_fee(self, base: Token, quote_token: Token, fill_price: Decimal) -> Decimal:
-        sol_price = fill_price if base.mint == NATIVE_SOL_MINT else self._dex.sol_price()
-        return (self._fee_sol * sol_price).quantize(quote_token.step, rounding=ROUND_CEILING)
+    def _network_fee(
+        self, base: Token, quote_token: Token, fill_price: Decimal, swap: SwapQuote
+    ) -> Decimal:
+        native = self._dex.native_token
+        fee_native = self._native_fee(swap)
+        is_native = native is not None and base.mint == native.mint
+        native_price = fill_price if is_native else self._dex.native_price()
+        return (fee_native * native_price).quantize(quote_token.step, rounding=ROUND_CEILING)
 
     # --- jeda exit -------------------------------------------------------------------------
 
@@ -287,6 +306,28 @@ class PaperDexVenue(PaperVenue):
         self._insert_fill(placed, swap.price, swap.qty, swap.fee, rules.quote)
         status = "FILLED" if swap.qty == order.qty else "EXPIRED"  # sisa exit tidak terisi
         return self._update(placed, status=status, filled_qty=swap.qty)
+
+
+class PaperDexVenue(QuoteDexVenue):
+    """Solana (F7-1): fee jaringan tetap = 5000 lamport dasar + `priority_fee_lamports` per swap."""
+
+    def __init__(  # noqa: PLR0913 - keyword-only selain identitas, sumber, dan koneksi
+        self,
+        name: str,
+        source: DexQuoteSource,
+        connection: sqlite3.Connection,
+        *,
+        slippage_bps: int,
+        emergency_slippage_pct: Decimal,
+        priority_fee_lamports: int,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        super().__init__(name, source, connection, slippage_bps=slippage_bps,
+                         emergency_slippage_pct=emergency_slippage_pct, clock=clock)  # fmt: skip
+        self._fee_sol = from_units(BASE_FEE_LAMPORTS + priority_fee_lamports, _SOL_DECIMALS)
+
+    def _native_fee(self, swap: SwapQuote) -> Decimal:
+        return self._fee_sol
 
 
 def _raw_price(order: OrderRequest, swap: SwapQuote, qty: Decimal | None = None) -> Decimal:

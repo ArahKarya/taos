@@ -2,7 +2,8 @@
 
 Signer meminta quote Jupiter sendiri (API publik, hanya baca) untuk swap yang sama dan menolak
 transaksi yang `min_out`-nya di bawah quote itu dikurangi `signer.max_slippage_bps`. Semua
-kegagalan (jaringan, status, isi) = tolak.
+kegagalan (jaringan, status, isi, ukuran, tenggat total) = tolak. Quote diminta SEBELUM lock global
+signer diambil (review L2), jadi API yang lambat tidak menahan permintaan lain.
 """
 
 import re
@@ -10,7 +11,11 @@ from typing import Protocol, cast
 
 import httpx
 
+from taos.signer.httpbound import BoundedHttpError, fetch_json, make_client
+
 _DIGITS = re.compile(r"[0-9]{1,20}")
+# Jawaban quote Jupiter beberapa KB; lebih dari ini dianggap tidak wajar.
+MAX_QUOTE_BYTES = 128 * 1024
 
 
 class ReferenceQuoteError(Exception):
@@ -30,7 +35,8 @@ class JupiterReferenceQuotes:
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._url = url
-        self._client = httpx.Client(timeout=timeout_s, transport=transport)
+        self._timeout_s = timeout_s
+        self._client = make_client(timeout_s, transport)
 
     def close(self) -> None:
         self._client.close()
@@ -44,21 +50,20 @@ class JupiterReferenceQuotes:
             "slippageBps": "0",
         }
         try:
-            response = self._client.get(self._url, params=params)
-        except httpx.HTTPError as exc:
-            raise ReferenceQuoteError(
-                f"reference quote unavailable: {type(exc).__name__}"
-            ) from None
-        if response.status_code != httpx.codes.OK.value:
-            raise ReferenceQuoteError(f"reference quote unavailable: HTTP {response.status_code}")
-        return _out_amount(response, input_mint, output_mint, in_amount)
+            body = fetch_json(
+                self._client,
+                "GET",
+                self._url,
+                timeout_s=self._timeout_s,
+                max_bytes=MAX_QUOTE_BYTES,
+                params=params,
+            )
+        except BoundedHttpError as exc:
+            raise ReferenceQuoteError(f"reference quote unavailable: {exc}") from None
+        return _out_amount(body, input_mint, output_mint, in_amount)
 
 
-def _out_amount(response: httpx.Response, input_mint: str, output_mint: str, amount: int) -> int:
-    try:
-        body = response.json()
-    except ValueError:
-        raise ReferenceQuoteError("reference quote unavailable: unreadable body") from None
+def _out_amount(body: object, input_mint: str, output_mint: str, amount: int) -> int:
     if not isinstance(body, dict):
         raise ReferenceQuoteError("reference quote unavailable: unreadable body")
     quote = cast("dict[str, object]", body)

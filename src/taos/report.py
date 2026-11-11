@@ -27,7 +27,7 @@ from taos.eval.metrics import EquityPoint, Metrics, buy_and_hold_pct, compute_me
 from taos.live_runtime import live_venue_name
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataError
-from taos.runtime import PAPER_FEE_BPS, RuntimeConfigError, paper_venue_name
+from taos.runtime import PAPER_FEE_BPS, RuntimeConfigError, paper_venue_name, spot_public_source
 from taos.skills.loader import Strategy, load_strategies
 
 _BPS = Decimal(10_000)
@@ -181,10 +181,8 @@ _BASELINE_ERRORS = (
 def _with_baselines(
     report: Report, paths: ProfilePaths, config: TaosConfig, source: BacktestSource | None
 ) -> Report:
-    market = source or BinancePublicSource(
-        base_url=config.marketdata.base_url or "https://data-api.binance.vision"
-    )
     try:
+        market = source or _baseline_source(config)
         strategy = _strategy(paths, report.strategy) if report.strategy else None
         if strategy is not None:
             return _script_baseline(report, paths, config, market, strategy)
@@ -195,6 +193,18 @@ def _with_baselines(
     except _BASELINE_ERRORS as exc:
         note = f"baselines unavailable: {type(exc).__name__}: {exc}"
         return replace(report, notes=(*report.notes, note))
+
+
+def _baseline_source(config: TaosConfig) -> BacktestSource:
+    """Pasar yang sama dengan venue profil (B50): BTC/IDR atau simbol Bybit/OKX tidak ada di
+    Binance. Venue perps/DEX tetap memakai acuan Binance seperti sebelumnya."""
+    name = paper_venue_name(config) if config.mode == "paper" else live_venue_name(config)
+    venue = config.venues[name]
+    if venue.market != "spot" or venue.chain is not None:
+        return BinancePublicSource(
+            base_url=config.marketdata.base_url or "https://data-api.binance.vision"
+        )
+    return spot_public_source(venue, config.marketdata.base_url, clock=_utcnow)
 
 
 def _strategy(paths: ProfilePaths, name: str) -> Strategy | None:
