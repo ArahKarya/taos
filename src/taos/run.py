@@ -35,6 +35,7 @@ from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
 from taos.memory.review import BackgroundReviewer
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.oms.clock_drift import CLOCK_CHECK_INTERVAL_S, ClockDriftMonitor
 from taos.pipeline.wiring import serve_board
 from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
@@ -343,7 +344,20 @@ def _runtime(
         "SHADOW (orders are never sent)" if config.mode == "shadow" else "LIVE MICRO (real orders)"
     )
     write(f"{label} · {runtime.venue.name} · {note}")
+    write(_clock_check_line(runtime))
     return runtime
+
+
+def _clock_check_line(runtime: TradingRuntime) -> str:
+    """PRD 8.3 butir 5: operator harus tahu apakah pergeseran jam benar-benar diperiksa."""
+    check = runtime.clock_check
+    if not isinstance(check, ClockDriftMonitor):
+        return f"Clock drift vs {runtime.venue.name}: not checked (venue has no server time)"
+    limit = int(check.max_drift.total_seconds())
+    every = CLOCK_CHECK_INTERVAL_S
+    return (
+        f"Clock drift vs {runtime.venue.name}: checked every {every}s, kill switch above {limit}s"
+    )
 
 
 def _trading_context(runtime: TradingRuntime, config: TaosConfig) -> TradingContext:

@@ -1,16 +1,19 @@
 """Runtime live F3-2: shadow tidak pernah mengirim order, baseline saldo operator (B22), ekuitas
 berbasis alokasi (B23), live_micro, dan penolakan start yang aman."""
 
+import logging
 import os
 import threading
 import time
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 
-from taos.config.profile import init_profile
+from taos.config.profile import init_profile, profile_paths
 from taos.domain.types import OrderIntent
 from taos.live_runtime import build_live_runtime
+from taos.oms.clock_drift import ClockDriftMonitor
 from taos.oms.reconcile import reconcile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError, build_paper_runtime
@@ -328,3 +331,66 @@ def test_failed_first_start_does_not_block_the_next_start() -> None:
         assert runtime.oms.journal.reconciliation_ok("binance")
     finally:
         runtime.close()
+
+
+# --- PRD 8.3 butir 4 dan 5: pemicu kill switch dirakit dari config -------------------------
+
+
+def test_binance_runtime_checks_clock_drift_with_the_configured_limits() -> None:
+    _profile("shadow")
+    paths = profile_paths("live")
+    text = paths.config.read_text(encoding="utf-8")
+    paths.config.write_text(
+        text + "  max_clock_drift_s: 3\n  reconcile_kill_after_s: 120\n", encoding="utf-8"
+    )
+    fake = _fake()
+    fake.skew_ms = 9000
+    runtime, _note = _runtime(fake)
+    try:
+        check = runtime.clock_check
+        assert isinstance(check, ClockDriftMonitor)
+        assert check.max_drift == timedelta(seconds=3)
+        assert runtime.reconciler.kill_after == timedelta(seconds=120)
+        first = check.tick()
+        check._last = None  # pyright: ignore[reportPrivateUsage] - putaran berikutnya
+        second = check.tick()
+        state = runtime.oms.killswitch.state()
+    finally:
+        runtime.close()
+
+    assert first is not None
+    assert second is not None
+    assert first > timedelta(seconds=8)
+    assert state.global_mode == "kill"
+
+
+def test_paper_runtime_reports_clock_drift_as_not_checked(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    init_profile("paper")
+    with caplog.at_level(logging.INFO, logger="taos.runtime"):
+        runtime = build_paper_runtime("paper", source=Source(), with_cache=False)
+    try:
+        assert runtime.clock_check is None
+        assert runtime.reconciler.kill_after == timedelta(seconds=300)
+    finally:
+        runtime.close()
+    assert "not checked" in caplog.text
+
+
+def test_taos_run_reports_the_clock_check() -> None:
+    _profile("shadow")
+    output: list[str] = []
+    stop = threading.Event()
+    thread = threading.Thread(target=lambda: run_profile(
+        RunOptions("live", tick_interval_s=0.01), write=output.append, stop=stop,
+        market_source=Source(), client_factory=lambda _c, _s: _fake(),
+    ))  # fmt: skip
+    thread.start()
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not any("Ctrl-C" in line for line in output):
+        time.sleep(0.05)
+    stop.set()
+    thread.join(10)
+
+    assert "Clock drift vs binance: checked every 60s, kill switch above 5s" in output

@@ -553,6 +553,14 @@ class BinanceVenue:
         if not self._resync():
             raise VenueError("cannot read Binance server time", transient=True)
 
+    def server_time(self) -> datetime:
+        """`GET /api/v3/time` (PRD 8.3 butir 5); tunduk pada jeda batas laju seperti polling."""
+        body = _obj(self._call(self._client.public_get_time, {}))
+        raw = str(body.get("serverTime", ""))
+        if not raw.isdigit() or int(raw) <= 0:
+            raise VenueError("binance server time missing from response", transient=True)
+        return datetime.fromtimestamp(int(raw) / 1000, tz=UTC)
+
     def _resync(self) -> bool:
         try:
             self._client.load_time_difference()

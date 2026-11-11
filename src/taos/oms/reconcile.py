@@ -15,15 +15,16 @@
 
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal
 
 from taos.domain.rounding import floor_to_step
 from taos.domain.types import MarketRules, VenueOrder
 from taos.oms.ids import profile_prefix
-from taos.oms.oms import Oms
+from taos.oms.oms import SYSTEM_ACTOR, Oms
 from taos.oms.periodic import Periodic, utcnow
+from taos.oms.reconcile_kill import RECONCILE_KILL_AFTER_S, enforce_reconcile_timeout
 from taos.oms.state_machine import ACTIVE
 from taos.venues.base import PerpVenue, VenueError
 
@@ -188,9 +189,12 @@ def _cancel_stray(oms: Oms, cid: str) -> str:
 
 
 class ReconcileLoop(Periodic):
-    """Rekonsiliasi berkala (F3-3); hasilnya dibaca R5 lewat journal."""
+    """Rekonsiliasi berkala (F3-3); hasilnya dibaca R5 lewat journal.
 
-    def __init__(
+    Mismatch yang tidak selesai dalam `kill_after_s` mengaktifkan kill switch (PRD 8.3 butir 4).
+    """
+
+    def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         oms: Oms,
         *,
@@ -198,15 +202,38 @@ class ReconcileLoop(Periodic):
         clock: Callable[[], datetime] = utcnow,
         run: Callable[[Oms], ReconcileStatus] = reconcile,
         check_interval_s: int = 1,
+        kill_after_s: int = RECONCILE_KILL_AFTER_S,
     ) -> None:
         super().__init__(
             "taos-reconcile", interval_s=interval_s, clock=clock, check_interval_s=check_interval_s
         )
         self._oms = oms
         self._run_once = run
+        self._kill_after = timedelta(seconds=kill_after_s)
+
+    @property
+    def kill_after(self) -> timedelta:
+        return self._kill_after
 
     def tick(self) -> ReconcileStatus | None:
-        return self._run_once(self._oms) if self._due() else None
+        if not self._due():
+            return None
+        status = self._run_once(self._oms)
+        if status == "mismatch":
+            self._enforce_timeout()
+        return status
+
+    def _enforce_timeout(self) -> None:
+        oms = self._oms
+        try:
+            with oms.lock:
+                enforce_reconcile_timeout(
+                    oms.journal, oms.killswitch, venue=oms.venue.name, now=self._clock(),
+                    kill_after=self._kill_after, actor=SYSTEM_ACTOR,
+                )  # fmt: skip
+        except Exception:
+            # Order pembuka tetap ditolak R5 selama mismatch: kegagalan di sini aman.
+            _log.exception("reconcile timeout check failed")
 
 
 def _compare_perps(oms: Oms, venue: PerpVenue) -> list[dict[str, str]]:

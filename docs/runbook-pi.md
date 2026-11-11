@@ -130,6 +130,45 @@ Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka dit
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
 `taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
 
+### Kill switch otomatis: rekonsiliasi dan jam (PRD 8.3 butir 4 dan 5)
+
+Dua pemicu ini mengaktifkan kill switch mode `kill`. Artinya order pembuka ditolak (R1), order
+pembuka yang masih terbuka dibatalkan, stop proteksi tetap aktif, dan penutupan posisi (agent,
+guardian, operator, panic) tetap jalan. Notifikasi Telegram level `errors` mengirim
+`🚨 Kill switch ON (kill, all venues) — trigger <pemicu>, by system`.
+
+| Pemicu | Kapan | Ambang di `risk:` |
+|---|---|---|
+| `reconcile:unresolved` | Selisih rekonsiliasi non-dust masih teramati 5 menit setelah mismatch pertama. `ok` atau `dust_only` mereset hitungan. Dust tidak pernah memicu. Rekonsiliasi yang gagal (`error`) tidak mereset dan tidak memicu. | `reconcile_kill_after_s: 300` |
+| `clock_drift` | Jam Pi berbeda > 5 detik dari jam server venue pada 2 pengukuran beruntun. Pengukuran berjalan tiap 60 detik. Fetch yang gagal atau terlalu lambat tidak dihitung. | `max_clock_drift_s: 5` |
+| `risk_state:unreadable` | Saat start, state cooldown/pemutus sirkuit di `trades.db` tidak bisa dibaca (baris rusak). | — |
+
+Jam hanya diperiksa di venue yang punya jam server yang andal. Saat ini hanya Binance (live dan
+shadow). Paper tidak diperiksa. Hyperliquid dan Solana juga tidak diperiksa, karena timestamp lain
+tidak dipakai sebagai tebakan. Saat start, `taos run` menulis salah satu baris ini:
+`Clock drift vs binance: checked every 60s, kill switch above 5s` atau
+`Clock drift vs <venue>: not checked (venue has no server time)`. Untuk venue yang tidak diperiksa,
+pastikan NTP sendiri (`timedatectl`).
+
+Yang perlu dilakukan:
+
+1. `taos status --profile <p>` dan `journalctl -u taos-run@<p> -n 200` untuk melihat penyebabnya.
+   Untuk `clock_drift`, log berisi `system clock is <n>s off the <venue> clock`. Untuk
+   `reconcile:unresolved`, log berisi `reconciliation mismatch on <venue> unresolved since <waktu>`.
+2. Perbaiki penyebabnya. Untuk jam: `timedatectl`, tunggu `System clock synchronized: yes`, atau
+   `sudo systemctl restart systemd-timesyncd`. Untuk selisih: lihat paragraf mismatch di atas.
+3. `taos resume --profile <p> --yes`.
+
+Setelah resume, pemicu tidak langsung menyala lagi. Rekonsiliasi menghitung ulang 5 menit dari
+mismatch pertama yang teramati **sesudah** resume. Jam butuh 2 pengukuran buruk baru (± 2 menit).
+Jadi, jika penyebabnya belum selesai, kill switch akan menyala lagi. Selama mismatch masih ada,
+order pembuka tetap ditolak R5.
+
+Cooldown transient (60 detik) dan pemutus sirkuit (penolakan policy dalam 10 menit, error venue
+beruntun) disimpan di `trades.db` (tabel `risk_state`). Restart tidak mengosongkannya. Cooldown
+yang sudah lewat selama proses mati dibuang. Sisa cooldown juga tidak pernah lebih dari
+`transient_cooldown_s`, meskipun jam Pi mundur setelah boot.
+
 ### Telegram dan notifikasi (F4)
 
 ```yaml
@@ -817,6 +856,7 @@ lama saat pasar bergejolak.
 | `profile ... is in use` | Profil sedang dijalankan proses lain (layanan, atau `taos run` manual). |
 | Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
 | Rekonsiliasi `mismatch` | Bagian 6. |
+| Kill switch `clock_drift` / `reconcile:unresolved` | Bagian 6, "Kill switch otomatis". |
 
 ## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
 

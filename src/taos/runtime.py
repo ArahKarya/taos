@@ -33,6 +33,7 @@ from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
 from taos.marketdata.source import MarketDataError, MarketDataSource
+from taos.oms.clock_drift import ClockDriftMonitor, server_clock_of
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
 from taos.oms.journal import OmsJournal
@@ -157,6 +158,8 @@ class TradingRuntime:
     syncer: SyncLoop
     # Dead-man switch venue (F6L-3, B40); None untuk venue tanpa cancel_on_disconnect.
     deadman: Periodic | None = None
+    # Pergeseran jam vs venue (PRD 8.3 butir 5); None = venue tanpa jam server ("not checked").
+    clock_check: Periodic | None = None
 
     def start(self) -> None:
         if self.deadman is not None:
@@ -168,9 +171,13 @@ class TradingRuntime:
         self.pnl.start()
         self.reconciler.start()
         self.syncer.start()
+        if self.clock_check is not None:
+            self.clock_check.start()
 
     def stop(self) -> None:
         loops = (self.syncer, self.reconciler, self.pnl, self.monitor, self.guardian)
+        if self.clock_check is not None:
+            self.clock_check.stop()
         for component in (*loops, self.guardian_feed, self.feed):
             component.stop()
         if self.deadman is not None:
@@ -383,13 +390,14 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
         KillSwitchMonitor(oms),
         cache,
         PnlRecorder(oms, clock=clock),
-        ReconcileLoop(oms, clock=clock),
+        ReconcileLoop(oms, clock=clock, kill_after_s=config.risk.reconcile_kill_after_s),
         SyncLoop(
             oms,
             interval_s=sync_interval_s(config.risk.stop_attach_timeout_s),
             clock=clock,
             before_sync=venue.process_market if isinstance(venue, PaperVenue) else None,
         ),
+        clock_check=clock_drift_monitor(oms, config, clock=clock),
     )
     if reconcile_on_start:
         feed.poll_once()
@@ -397,6 +405,21 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
         # Rekonsiliasi pertama lewat loop: putaran berkala berikutnya 60 detik setelahnya.
         runtime.reconciler.tick()
     return runtime
+
+
+def clock_drift_monitor(
+    oms: Oms, config: TaosConfig, *, clock: Callable[[], datetime]
+) -> ClockDriftMonitor | None:
+    """Pemeriksa jam vs venue (PRD 8.3 butir 5), atau None bila venue tidak punya jam server."""
+    server_time = server_clock_of(oms.venue)
+    if server_time is None:
+        # Paper: jam simulasi = jam lokal. Venue live tanpa endpoint waktu yang andal tidak
+        # ditebak dari timestamp lain; operator diberi tahu bahwa ini tidak diperiksa.
+        level = logging.INFO if oms.builder.venue_kind == "paper" else logging.WARNING
+        _log.log(level, "clock drift vs %s: not checked (no venue server time)", oms.venue.name)
+        return None
+    return ClockDriftMonitor(oms, server_time, max_drift_s=config.risk.max_clock_drift_s,
+                             clock=clock)  # fmt: skip
 
 
 def paper_native_stop(exchange: str | None) -> bool:

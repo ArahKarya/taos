@@ -446,6 +446,18 @@ class RiskConfig(BaseModel):
     transient_cooldown_s: int = Field(
         default=60, strict=True, gt=0, description="jeda order baru setelah penolakan transient"
     )
+    reconcile_kill_after_s: int = Field(
+        default=300,
+        strict=True,
+        gt=0,
+        description="selisih rekonsiliasi non-dust selama ini mengaktifkan kill switch (PRD 8.3)",
+    )
+    max_clock_drift_s: int = Field(
+        default=5,
+        strict=True,
+        gt=0,
+        description="pergeseran jam sistem maks terhadap jam venue sebelum kill switch (PRD 8.3)",
+    )
 
 
 # Chat lewat Telegram: data pasar/akun/journal; `trade` opt-in (tetap lewat Risk Engine -> OMS).
