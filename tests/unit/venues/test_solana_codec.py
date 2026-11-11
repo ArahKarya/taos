@@ -96,6 +96,8 @@ def _sim(err: object, logs: list[str] | None = None) -> dict[str, object]:
         # blockhash basi bisa berarti salinan lama sudah lama beredar: TIDAK aman dibangun ulang
         (_sim("BlockhashNotFound"), "blockhash_not_found", True, False),
         (_sim("InsufficientFundsForFee"), "insufficient_funds", False, False),
+        # #141, bentuk nyata devnet: wallet yang belum pernah didanai = AccountNotFound, logs []
+        (_sim("AccountNotFound", []), "insufficient_funds", False, False),
         (_sim({"InsufficientFundsForRent": {"account_index": 2}}), "insufficient_funds", False,
          False),
         (_sim({"InstructionError": [2, {"Custom": 1}]},
