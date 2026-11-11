@@ -141,6 +141,12 @@ def _check_hyperliquid(config: TaosConfig) -> list[ConfigIssue]:
                 f"venues.{name}.testnet",
                 "Hyperliquid mainnet belum didukung (F6L, B37); set testnet: true",
             ))  # fmt: skip
+        if venue.market_slippage_pct > config.risk.emergency_slippage_pct:
+            issues.append(ConfigIssue(
+                f"venues.{name}.market_slippage_pct",
+                f"must be <= risk.emergency_slippage_pct ({_plain(venue.market_slippage_pct)} >"
+                f" {_plain(config.risk.emergency_slippage_pct)})",
+            ))  # fmt: skip
     if venues and config.base_currency != "USDC":
         issues.append(ConfigIssue(
             "base_currency",

@@ -113,6 +113,31 @@ class VenueConfig(BaseModel):
             " (Hyperliquid: API wallet yang registrasi agent-nya tak terverifikasi)"
         ),
     )
+    market_slippage_pct: Money = Field(
+        default=Decimal("0.5"),
+        gt=0,
+        le=100,
+        description=(
+            "Hyperliquid: harga limit IOC order market = mid +- persen ini"
+            " (<= risk.emergency_slippage_pct)"
+        ),
+    )
+    dead_man_interval_s: int = Field(
+        default=60, strict=True, gt=0, description="Hyperliquid: jeda perbarui scheduleCancel (s)"
+    )
+    dead_man_deadline_s: int = Field(
+        default=180,
+        strict=True,
+        ge=5,
+        description="Hyperliquid: venue membatalkan order bila tak diperbarui selama ini (s)",
+    )
+
+    @model_validator(mode="after")
+    def _dead_man_renews_before_deadline(self) -> Self:
+        # Diperbarui setelah tenggat lewat = venue membatalkan order saat TAOS masih hidup.
+        if self.dead_man_interval_s >= self.dead_man_deadline_s:
+            raise ValueError("dead_man_interval_s must be smaller than dead_man_deadline_s")
+        return self
 
     @model_validator(mode="after")
     def _testnet_without_override(self) -> Self:

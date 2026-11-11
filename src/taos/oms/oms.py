@@ -114,6 +114,8 @@ class Oms:
         # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
         # terlalu lama dianggap tidak ada oleh stop guardian).
         self._verified_at: dict[str, datetime] = {}
+        # Order yang terkonfirmasi hidup selama pemeriksaan proteksi berjalan (B40).
+        self._live_seen: set[str] | None = None
         # Penarikan fill terakhir gagal: quick_sync memaksa sync penuh sampai berhasil (#64 N1).
         self._fills_pending = True
 
@@ -131,7 +133,8 @@ class Oms:
     def submit(self, intent: OrderIntent, *, role: OrderRole | None = None) -> SubmitResult:
         role = role or _default_role(intent)
         with self._lock:
-            decision, snapshot = self._evaluate(intent)
+            gap = self._protection_gap() if role == "entry" else None
+            decision, snapshot = (_rejected(intent, gap), None) if gap else self._evaluate(intent)
             order_id, cid = self._record(intent, decision, snapshot, role)
             self._after_decision(decision, self._clock())
             if order_id is None or cid is None:
@@ -257,7 +260,7 @@ class Oms:
     def _apply_ack(self, order_id: str, ack: VenueAck) -> OrderStatus:
         target: OrderStatus = "SUBMITTED" if ack.accepted else "VENUE_REJECTED"
         if ack.accepted:
-            self._verified_at[ack.client_order_id] = self._clock()
+            self._mark_live(ack.client_order_id)
         with self.journal.transaction() as conn:
             if ack.venue_order_id:
                 self.journal.set_venue_order_id(conn, order_id, ack.venue_order_id)
@@ -414,6 +417,39 @@ class Oms:
             if position.stop_mode is None or not self._stop_matches(position):
                 self.protect(position.venue, position.symbol)
 
+    def _protection_gap(self) -> str | None:
+        """B40 (F6L-3): venue dengan dead-man switch bisa membatalkan stop proteksi diam-diam.
+
+        Sebelum order pembuka, sync penuh memasang ulang stop yang hilang (harga stop journal);
+        lalu setiap posisi native wajib punya stop yang terkonfirmasi hidup di venue SEJAK
+        pemeriksaan ini. Tak terbukti = order pembuka ditolak (fail-closed). Venue tanpa
+        `cancel_on_disconnect` tidak terpengaruh.
+        """
+        if not self.venue.capabilities().cancel_on_disconnect:
+            return None
+        self._live_seen = set()
+        try:
+            self.sync()
+            seen = self._live_seen
+        finally:
+            self._live_seen = None
+        for position in self.journal.positions():
+            if position.venue != self.venue.name or position.qty == 0:
+                continue
+            if position.stop_mode == "guardian":
+                continue  # dijaga stop guardian dari feed harga, bukan order venue
+            stop_id = self.journal.stop_order_id(position.venue, position.symbol)
+            record = self.journal.order(stop_id) if stop_id else None
+            live = record is not None and record.client_order_id in seen
+            if not live or not self._stop_matches(position):
+                return f"{position.symbol} has no verified live protective stop at the venue"
+        return None
+
+    def _mark_live(self, client_order_id: str) -> None:
+        self._verified_at[client_order_id] = self._clock()
+        if self._live_seen is not None:
+            self._live_seen.add(client_order_id)
+
     def _stop_matches(self, position: Position) -> bool:
         stop_id = self.journal.stop_order_id(position.venue, position.symbol)
         record = self.journal.order(stop_id) if stop_id else None
@@ -549,7 +585,7 @@ class Oms:
                 _log.warning("order status for %s unavailable: %s", record.client_order_id, exc)
                 continue
             if venue_order is not None and venue_order.status in ACTIVE:
-                self._verified_at[record.client_order_id] = self._clock()
+                self._mark_live(record.client_order_id)
             if venue_order is None:
                 continue
             if venue_order.filled_qty != record.filled_qty:

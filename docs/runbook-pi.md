@@ -269,6 +269,73 @@ risk:
   (dihitung 0, tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
 
+### Hyperliquid testnet live_micro (F6L)
+
+Order sungguhan di **Hyperliquid testnet** (B37; mainnet ditolak saat start: "mainnet belum
+didukung"). Profil baru dan kosong, misalnya `hl-testnet` (journal bekas paper ditolak):
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init hl-testnet
+```
+
+`/var/lib/taos/profiles/hl-testnet/config.yaml`:
+
+```yaml
+mode: live_micro                  # B39: testnet langsung live_micro, tanpa shadow
+base_currency: USDC
+equity_allocation: 100            # modal TAOS di akun testnet (USDC)
+venues:
+  hl:
+    type: ccxt
+    exchange: hyperliquid
+    market: perp
+    testnet: true
+    market_slippage_pct: 0.5      # order market = limit IOC di mid ± 0.5% (<= risk.emergency_slippage_pct)
+    dead_man_interval_s: 60       # scheduleCancel diperbarui tiap 60 s ...
+    dead_man_deadline_s: 180      # ... dengan tenggat 3 menit ke depan (harus > interval, >= 5 s)
+risk:
+  allowlist:
+    hl: ["BTC/USDC:USDC", "ETH/USDC:USDC"]
+  max_leverage: 3
+  max_micro_order_usd: 15         # Hyperliquid menolak order < 10 USDC
+```
+
+Dua rahasia, **diketik sendiri oleh operator langsung di Pi** (jangan lewat chat, email, atau
+screenshot). Private key akun utama **tidak pernah** dibutuhkan; buat API wallet di
+app.hyperliquid-testnet.xyz → API, lalu salin private key API wallet itu:
+
+```bash
+sudo -u taos nano /var/lib/taos/profiles/hl-testnet/.env
+#   HYPERLIQUID_ACCOUNT_ADDRESS=0x...   # alamat akun utama (publik)
+#   HYPERLIQUID_API_WALLET_KEY=0x...    # private key API wallet (bisa trading, tidak bisa withdraw)
+sudo -u taos chmod 600 /var/lib/taos/profiles/hl-testnet/.env
+taos doctor --profile hl-testnet --live
+```
+
+`doctor --live` memeriksa konektivitas testnet, aset allowlist, saldo akun, dan bahwa API wallet
+memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
+`withdraw_permission_acknowledged: true` di venue, setelah Anda memeriksanya sendiri).
+
+- **Shadow tidak didukung** untuk Hyperliquid (posisi/funding perps tidak disimulasikan shadow).
+  `taos profile promote` mengikuti B39: hanya testnet yang boleh tanpa shadow; mainnet nanti tetap
+  wajib shadow.
+- **Dead-man switch (B40):** selama `taos run` hidup, `scheduleCancel` dimajukan tiap
+  `dead_man_interval_s`. Bila Pi mati atau jaringan putus lebih lama dari `dead_man_deadline_s`,
+  Hyperliquid membatalkan semua order terbuka. Diasumsikan **stop proteksi ikut batal** (belum
+  terbukti, dicek di F6L-4): saat start berikutnya rekonsiliasi memasang ulang stop dari journal
+  (harga stop yang sama, tidak pernah dilonggarkan), dan order pembuka baru ditolak sampai setiap
+  posisi punya stop yang terkonfirmasi hidup. Heartbeat gagal hanya peringatan di log
+  (`taos.deadman`), tidak menghentikan trading; tenggat yang terlewat dicatat ERROR sekali.
+- `systemctl stop` (shutdown bersih) **menghapus** jadwal pembatalan, sehingga stop proteksi tetap
+  hidup di venue selama TAOS mati. Yang dijaga dead-man hanya kematian mendadak.
+- Hyperliquid membatasi berapa kali jadwal benar-benar terpicu per hari; memperbarui tenggat
+  sebelum lewat tidak dihitung.
+- Fee estimasi R-check: taker 4,5 bps. Data pasar dari endpoint `info` testnet (harga testnet
+  berbeda dari mainnet).
+- **Dana testnet:** faucet testnet hanya untuk akun yang sudah pernah deposit di mainnet. Akun
+  operator belum punya dana testnet, jadi uji sungguhan F6L-4 (stop native ≤ 10 s, rekonsiliasi,
+  dead-man) **ditunda** sampai akun testnet aktif; profil di atas belum dijalankan.
+
 ## 7. Upgrade
 
 ```bash

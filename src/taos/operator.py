@@ -15,7 +15,7 @@ from taos.config.loader import load_config
 from taos.config.profile import profile_paths
 from taos.domain.types import Balance
 from taos.journal import db
-from taos.live_runtime import LIVE_MODES, ClientFactory, build_live_runtime
+from taos.live_runtime import LIVE_MODES, ClientFactory, build_live_runtime, default_client
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
@@ -31,7 +31,6 @@ from taos.runtime import (
     profile_lock,
     running_pid,
 )
-from taos.venues.binance_setup import build_client
 
 OPERATOR_ACTOR = "operator:cli"
 
@@ -174,7 +173,7 @@ def panic(
     venue: str | None = None,
     *,
     source: MarketDataSource | None = None,
-    client_factory: ClientFactory = build_client,
+    client_factory: ClientFactory = default_client,
 ) -> PanicOutcome:
     _check_venue(profile, venue)
     _record(profile, "panic", venue)  # dulu, agar panic tidak bisa hilang (review #74, H1)
@@ -242,7 +241,7 @@ class BaselineProposal:
 
 
 def baseline(
-    profile: str, *, accept: bool = False, client_factory: ClientFactory = build_client
+    profile: str, *, accept: bool = False, client_factory: ClientFactory = default_client
 ) -> BaselineProposal:
     """Baseline saldo milik operator (B22). Usulan baru = saldo sekarang dikurangi bagian TAOS:
     posisi + dust untuk aset base, kas TAOS (alokasi + realized - biaya posisi) untuk mata uang

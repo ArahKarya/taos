@@ -28,7 +28,7 @@ from taos.gateway.notifier import Notifier
 from taos.gateway.outbox import Outbox, queue_texts
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
-from taos.live_runtime import ClientFactory, build_live_runtime
+from taos.live_runtime import ClientFactory, build_live_runtime, default_client
 from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_exhausted
@@ -45,7 +45,6 @@ from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_ind
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
-from taos.venues.binance_setup import build_client
 
 _log = logging.getLogger("taos.run")
 TICK_INTERVAL_S = 1.0
@@ -71,7 +70,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     model: ModelClient | None = None,
     stop: threading.Event | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-    client_factory: ClientFactory = build_client,
+    client_factory: ClientFactory = default_client,
     telegram_client: httpx.Client | None = None,
 ) -> int:
     stop = stop or threading.Event()

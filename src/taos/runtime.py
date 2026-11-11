@@ -32,6 +32,7 @@ from taos.oms.guardian import StopGuardian
 from taos.oms.journal import OmsJournal
 from taos.oms.oms import Oms
 from taos.oms.panic import KillSwitchMonitor
+from taos.oms.periodic import Periodic
 from taos.oms.pnl import PnlRecorder
 from taos.oms.reconcile import RECONCILE_MAX_AGE_S, ReconcileLoop
 from taos.oms.snapshot_builder import SnapshotBuilder
@@ -143,8 +144,12 @@ class TradingRuntime:
     pnl: PnlRecorder
     reconciler: ReconcileLoop
     syncer: SyncLoop
+    # Dead-man switch venue (F6L-3, B40); None untuk venue tanpa cancel_on_disconnect.
+    deadman: Periodic | None = None
 
     def start(self) -> None:
+        if self.deadman is not None:
+            self.deadman.start()  # tenggat dipasang sebelum loop trading berjalan
         self.feed.start()
         self.guardian_feed.start()
         self.guardian.start()
@@ -157,6 +162,9 @@ class TradingRuntime:
         loops = (self.syncer, self.reconciler, self.pnl, self.monitor, self.guardian)
         for component in (*loops, self.guardian_feed, self.feed):
             component.stop()
+        if self.deadman is not None:
+            # Terakhir: loop trading sudah berhenti; jadwal pembatalan dihapus (deadman.py).
+            self.deadman.stop()
 
     def close(self) -> None:
         self.stop()

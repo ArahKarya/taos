@@ -1,0 +1,144 @@
+"""Dead-man switch venue (F6L-3, B40, FR-VEN-07): heartbeat `scheduleCancel` berkala.
+
+Tiap `interval_s` tenggat pembatalan dimajukan ke `sekarang + deadline_s`. Bila proses atau
+jaringan mati, venue membatalkan order terbuka saat tenggat lewat, jadi order pembuka tidak
+tertinggal tanpa pengawas. Memperbarui tenggat sebelum lewat tidak dihitung sebagai pemicu, jadi
+batas harian venue (jumlah pemicu per hari) hanya terpakai saat TAOS benar-benar putus.
+
+Asumsi (belum terbukti di testnet, F6L-4): Hyperliquid ikut membatalkan order trigger (stop
+proteksi). Karena itu OMS memasang ulang stop dari journal begitu status batal terlihat (sync dan
+rekonsiliasi saat startup), dan order pembuka ditahan sampai setiap posisi punya stop hidup.
+
+Kegagalan heartbeat hanya peringatan: loop ini tidak memegang lock OMS dan tidak pernah
+menghentikan loop trading. Tenggat yang terlewat tanpa diperbarui dicatat ERROR sekali.
+
+Shutdown bersih MENGHAPUS jadwal (`schedule_cancel(None)`): operator yang sengaja menghentikan
+TAOS mengharapkan stop proteksi tetap hidup di venue ("Open positions keep their protective
+stops"). Bila jadwal dibiarkan, venue membatalkan semua order termasuk stop beberapa menit
+setelah shutdown dan posisi telanjang sampai TAOS jalan lagi. Crash/mati listrik tidak sempat
+menghapus jadwal; itulah kasus yang memang dijaga dead-man switch.
+"""
+
+import logging
+import threading
+from collections.abc import Callable
+from datetime import datetime, timedelta
+from typing import Protocol, runtime_checkable
+
+from taos.config.schema import VenueConfig
+from taos.oms.periodic import Periodic, utcnow
+from taos.venues.base import VenueCapabilities
+
+_log = logging.getLogger("taos.deadman")
+MIN_DEADLINE_S = 5  # batas Hyperliquid: tenggat minimal 5 detik ke depan
+
+
+class _Capable(Protocol):
+    def capabilities(self) -> VenueCapabilities: ...
+
+
+@runtime_checkable
+class ScheduleCancelVenue(Protocol):
+    name: str
+
+    def schedule_cancel(self, deadline: datetime | None) -> None: ...
+
+
+def dead_man_for(
+    venue: _Capable, config: VenueConfig, *, clock: Callable[[], datetime] = utcnow
+) -> "DeadManLoop | None":
+    """Loop hanya untuk venue yang membatalkan order saat putus DAN punya `schedule_cancel`."""
+    if not venue.capabilities().cancel_on_disconnect:
+        return None
+    if not isinstance(venue, ScheduleCancelVenue):
+        return None
+    return DeadManLoop(
+        venue,
+        interval_s=config.dead_man_interval_s,
+        deadline_s=config.dead_man_deadline_s,
+        clock=clock,
+    )
+
+
+class DeadManLoop(Periodic):
+    def __init__(
+        self,
+        venue: ScheduleCancelVenue,
+        *,
+        interval_s: int,
+        deadline_s: int,
+        clock: Callable[[], datetime] = utcnow,
+        check_interval_s: int = 1,
+    ) -> None:
+        if interval_s <= 0 or deadline_s < MIN_DEADLINE_S or interval_s >= deadline_s:
+            raise ValueError(
+                f"dead-man timing must satisfy 0 < interval < deadline and deadline >="
+                f" {MIN_DEADLINE_S} s (got interval {interval_s} s, deadline {deadline_s} s)"
+            )
+        super().__init__(
+            "taos-deadman", interval_s=interval_s, clock=clock, check_interval_s=check_interval_s
+        )
+        self._venue = venue
+        self.interval_s = interval_s
+        self.deadline_s = deadline_s
+        self._deadline = timedelta(seconds=deadline_s)
+        self._now = clock
+        self._lock = threading.Lock()
+        self.armed_until: datetime | None = None
+        self._failures = 0
+        self._lapse_reported = False
+
+    def tick(self) -> bool | None:
+        return self.beat() if self._due() else None
+
+    def beat(self) -> bool:
+        """Satu heartbeat; True bila tenggat baru diterima venue. Tidak pernah melempar."""
+        with self._lock:
+            now = self._now()
+            try:
+                self._venue.schedule_cancel(now + self._deadline)
+            except Exception as exc:
+                self._failed(now, exc)
+                return False
+            if self._failures:
+                _log.warning("dead-man heartbeat on %s recovered after %d failure(s)",
+                             self._venue.name, self._failures)  # fmt: skip
+            self.armed_until = now + self._deadline
+            self._failures = 0
+            self._lapse_reported = False
+            return True
+
+    def _failed(self, now: datetime, exc: Exception) -> None:
+        self._failures += 1
+        _log.warning("dead-man heartbeat failed on %s (%d in a row): %s: %s", self._venue.name,
+                     self._failures, type(exc).__name__, exc)  # fmt: skip
+        lapsed = self.armed_until is not None and now >= self.armed_until
+        if lapsed and not self._lapse_reported:
+            self._lapse_reported = True
+            _log.error(
+                "dead-man deadline %s passed without renewal on %s: the venue has probably"
+                " cancelled every open order, including protective stops; they are re-placed"
+                " from the journal as soon as the venue answers again",
+                self.armed_until, self._venue.name,
+            )  # fmt: skip
+
+    def stop(self, timeout_s: int = 10) -> None:
+        super().stop(timeout_s)
+        self.disarm()
+
+    def disarm(self) -> None:
+        """Hapus jadwal pembatalan (shutdown bersih); gagal = dicatat, tidak dilempar."""
+        with self._lock:
+            if self.armed_until is None:
+                return
+            try:
+                self._venue.schedule_cancel(None)
+            except Exception as exc:
+                _log.warning(
+                    "clearing the dead-man schedule on %s failed (%s: %s); the venue will cancel"
+                    " all open orders, including protective stops, at %s unless TAOS restarts",
+                    self._venue.name, type(exc).__name__, exc, self.armed_until,
+                )  # fmt: skip
+                return
+            _log.info("dead-man schedule on %s cleared on shutdown", self._venue.name)
+            self.armed_until = None
