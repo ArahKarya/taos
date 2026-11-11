@@ -30,7 +30,9 @@ from taos.live_hyperliquid import (
     connect_hyperliquid,
     hyperliquid_source,
 )
+from taos.live_public import build_public_shadow
 from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.exchanges import public_only_exchanges
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
 from taos.runtime import AssemblySpec, RuntimeConfigError, TradingRuntime, assemble_runtime
@@ -64,12 +66,14 @@ def default_client(config: VenueConfig, secrets: Secrets) -> LiveClient:
 
 
 def live_venue_name(config: TaosConfig) -> str:
-    names = [
-        n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange in LIVE_EXCHANGES
-    ]
+    # Bursa data-publik saja (B50) ikut dikenali agar shadow tanpa akun bisa dirakit dan
+    # live_micro ditolak dengan pesan yang jelas, bukan "tidak ada venue".
+    known = LIVE_EXCHANGES | public_only_exchanges()
+    names = [n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange in known]
     if not names:
         raise RuntimeConfigError(
-            "no live venue configured (venues: {type: ccxt, exchange: binance|hyperliquid, ...})"
+            f"no live venue configured (venues: {{type: ccxt, exchange: {'|'.join(sorted(known))}"
+            ", ...})"
         )
     return names[0]
 
@@ -103,6 +107,10 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         )
     name = live_venue_name(config)
     venue_config = config.venues[name]
+    if venue_config.exchange in public_only_exchanges():
+        return build_public_shadow(paths, config, name, source=source, clock=clock,
+                                   with_cache=with_cache,
+                                   reconcile_on_start=reconcile_on_start)  # fmt: skip
     live = _live_venue(
         name, config, paths.env, client_factory, info_factory, source=source, clock=clock
     )
