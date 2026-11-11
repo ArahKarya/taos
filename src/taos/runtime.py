@@ -17,11 +17,12 @@ from typing import cast
 
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
-from taos.config.schema import TaosConfig
+from taos.config.schema import TaosConfig, VenueConfig
 from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
+from taos.marketdata.exchanges import DEFAULT_EXCHANGE, SPOT_EXCHANGES, spot_exchange
 from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
@@ -225,11 +226,20 @@ def public_source(
     if venue.market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
-    binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
     if venue.chain is not None:
         # DEX (F7): harga dari quote DEX nyata (Jupiter / Uniswap v3), candle dari acuan Binance.
+        binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
         return dex_source(venue, binance, clock, max_quote_age_s=config.risk.max_price_age_s)
-    return binance
+    return spot_public_source(venue, base_url, clock=clock)
+
+
+def spot_public_source(
+    venue: VenueConfig, base_url: str | None, *, clock: Callable[[], datetime] = _utcnow
+) -> MarketDataSource:
+    """Data publik bursa spot venue (B50): tabel `SPOT_EXCHANGES`, bawaan Binance."""
+    # Exchange tak dikenal tetap memakai Binance seperti sebelum B50.
+    entry = spot_exchange(venue.exchange) or SPOT_EXCHANGES[DEFAULT_EXCHANGE]
+    return entry.source(venue.base_url or base_url, clock)
 
 
 __all__ = ["dex_tokens", "jupiter_settings"]  # dipakai ulang test/CLI lewat `taos.runtime`
@@ -363,8 +373,12 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
 
 
 def paper_native_stop(exchange: str | None) -> bool:
-    # Paper meniru venue target: Binance spot dan Hyperliquid punya stop native; lainnya tidak.
-    return exchange in {None, "paper", "binance", "hyperliquid"}
+    # Paper meniru venue target: bursa spot bertanda native_stop (Binance, Bybit, OKX) dan
+    # Hyperliquid punya stop native; lainnya tidak.
+    if exchange == "hyperliquid":
+        return True
+    entry = spot_exchange(exchange)
+    return entry is not None and entry.native_stop
 
 
 # --- lock profil: satu pemilik per profil (P18) --------------------------------------------

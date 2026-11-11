@@ -31,6 +31,13 @@ from taos.doctor_hyperliquid import (
     hyperliquid_venues,
 )
 from taos.doctor_llm import check_llm_live
+from taos.doctor_public import (
+    PublicFactory,
+    check_public_live,
+    check_public_offline,
+    default_public_factory,
+    public_venues,
+)
 from taos.doctor_types import CheckResult
 from taos.journal import db
 from taos.research.health import channel_statuses
@@ -63,6 +70,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
     client_factory: ClientFactory = build_client,
     llm_http: httpx.Client | None = None,
     hl_info_factory: InfoFactory = info_poster,
+    public_factory: PublicFactory = default_public_factory,
 ) -> DoctorReport:
     try:
         paths = profile_paths(profile)
@@ -81,10 +89,12 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         _check_logs(paths),
         _check_research(paths, config),
         *check_hyperliquid_offline(paths, config),
+        *check_public_offline(config),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))
         checks = (*checks, *check_hyperliquid_live(paths, config, hl_info_factory))
+        checks = (*checks, *check_public_live(config, public_factory))
         checks = (*checks, _llm_live(paths, config, llm_http))
     return DoctorReport(profile, checks)
 
@@ -105,8 +115,8 @@ def _check_venues_live(
         n: v for n, v in config.venues.items() if v.type == "ccxt" and v.exchange == "binance"
     }
     if not venues:
-        if hyperliquid_venues(config):
-            return ()  # dilaporkan check_hyperliquid_live
+        if hyperliquid_venues(config) or public_venues(config):
+            return ()  # dilaporkan check_hyperliquid_live / check_public_live
         return (CheckResult("venue_live", "ok", "no live venue configured (paper only)"),)
     try:
         secrets = load_secrets(paths.env)

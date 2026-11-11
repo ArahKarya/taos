@@ -270,6 +270,58 @@ risk:
   (dihitung 0, tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
 
+### Paper dan shadow di Bybit / OKX spot (B50)
+
+Bybit dan OKX (pasangan USDT) baru tersedia sebagai **data publik**: harga, order book, candle,
+dan aturan pasar (tick, lot, qty minimum, notional minimum) dari REST publik tanpa kunci. Adapter
+order live belum ada sampai operator punya akun dan kunci API, jadi profil `live_micro` di bursa
+ini ditolak saat start ("adapter live belum ada; butuh akun & kunci API"). Tidak ada layanan
+berbayar yang dibutuhkan.
+
+Profil paper, misalnya `bybit-paper` (untuk OKX cukup ganti `exchange: okx`, profil `okx-paper`):
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init bybit-paper
+```
+
+`/var/lib/taos/profiles/bybit-paper/config.yaml`:
+
+```yaml
+base_currency: USDT
+equity_allocation: 1000
+venues:
+  paper: {type: paper, exchange: bybit}   # atau exchange: okx
+risk:
+  allowlist:
+    paper: ["BTC/USDT", "ETH/USDT"]
+```
+
+- Harga, candle `taos backtest`, dan stop native paper mengikuti bursa yang dipilih. Bybit dan
+  OKX punya stop native di spot, jadi paper meniru stop native (guardian tetap cadangan).
+- Shadow tanpa akun: `mode: shadow` dengan `venues: {bybit: {type: ccxt, exchange: bybit}}`
+  memakai harga publik bursa itu dan saldo simulasi `equity_allocation`. Order tidak pernah
+  dikirim dan tidak pernah terisi (status `EXPIRED`), jadi yang diuji keputusan strategi dan Risk
+  Engine terhadap pasar nyata, bukan akun. Tidak perlu kunci di `.env`.
+- Cek konektivitas dan simbol allowlist: `taos doctor --profile bybit-paper --live` (cek
+  `paper:public (bybit)` gagal jika endpoint tak terjangkau atau simbol tidak ada di bursa).
+- OKX tidak menerbitkan notional minimum spot; TAOS memakai 0 dan qty minimum (`minSz`)
+  sebagai batas.
+- Batas laju dijaga di klien: Bybit maks 10 permintaan/detik (batas resmi 600 per 5 detik per IP),
+  OKX maks 5/detik (batas resmi data publik 20 per 2 detik). 429/5xx diulang otomatis.
+- **Akses dari Indonesia:** `api.bybit.com` dan `www.okx.com` bisa diblokir DNS oleh ISP (resolve
+  ke `::1`), sama seperti `api.binance.com` (bagian 2). Bybit juga membalas 403 bila IP terkena ban
+  karena terlalu sering (tunggu >= 10 menit). TAOS **tidak** mengakali blokir: error 403/451
+  dilaporkan apa adanya, jalur jaringan dan kepatuhan regulasi tanggung jawab operator (B19).
+  Periksa dulu:
+
+```bash
+getent hosts api.bybit.com www.okx.com   # harus alamat publik, bukan ::1 / 0.0.0.0
+curl -s -m 5 'https://api.bybit.com/v5/market/time'
+curl -s -m 5 'https://www.okx.com/api/v5/public/time'
+```
+
+  Mirror resmi bisa dipasang lewat `base_url` venue (mis. `base_url: https://api.bytick.com`).
+
 ### Paper DEX Solana lewat Jupiter (F7)
 
 Swap token spot di Solana hanya **paper** sampai venue live F7-3 (B41/B42). Harga eksekusi diambil
