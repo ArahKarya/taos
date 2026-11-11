@@ -21,8 +21,12 @@ from taos.journal.db import transaction
 from taos.risk.snapshot import RiskLimits
 from taos.skills.drafts import DraftError, file_sha256, skill_path
 from taos.skills.loader import SKILL_FILE, Strategy, StrategyError, parse_strategy
+from taos.skills.runner import FETCH_FACTOR
 from taos.skills.schedule import Cron, CronError
 from taos.skills.schema import EventSignal, Regime
+
+# Batas umum candle per permintaan REST (mis. Binance klines 1000); lebih dari ini = no_data.
+MAX_CANDLES_PER_FETCH = 1000
 
 
 @dataclass(frozen=True)
@@ -96,6 +100,13 @@ def explain(strategy: Strategy) -> list[str]:
     """Catatan untuk operator tentang sumber sinyal B52; tidak memblokir aktivasi."""
     notes: list[str] = []
     signals = strategy.spec.signals
+    wanted = strategy.spec.lookback * FETCH_FACTOR
+    if wanted > MAX_CANDLES_PER_FETCH:
+        notes.append(
+            f"lookback: the runner asks for {wanted} candles per decision, more than the"
+            f" {MAX_CANDLES_PER_FETCH} most venues return per fetch; without enough closed"
+            " candles runs may end as no_data. Shorten trend_ema/vol_lookback/er_period"
+        )
     if any(isinstance(s, Regime) for s in signals):
         notes.append(
             "regime: deterministic filter on closed candles; it is backtested and only limits"
@@ -104,11 +115,14 @@ def explain(strategy: Strategy) -> list[str]:
     for signal in signals:
         if isinstance(signal, EventSignal):
             notes.append(
-                f"event ({signal.role}): classified by the aux LLM from research feeds; not"
-                " backtested (FR-SKL-06), judge it in paper/shadow. Without an LLM key or with"
-                " today's LLM budget used up the source is inactive and the strategy does not"
-                f" enter. Events expire after at most {signal.ttl_minutes} min. Size and stop"
-                " are still computed by code and every order goes through the Risk Engine"
+                f"event ({signal.role}): classified by the aux LLM from research feeds; it only"
+                " CONFIRMS script entries (never opens or exits alone) and is asked only when an"
+                " entry is possible. It is not backtested (FR-SKL-06); judge it in paper/shadow."
+                " Without an LLM key, with today's LLM budget used up, or with no fresh"
+                " directional news the strategy does not enter. Events expire after at most"
+                f" {signal.ttl_minutes} min and are re-classified every"
+                f" {signal.refresh_minutes} min. Size and stop are still computed by code and"
+                " every order goes through the Risk Engine"
             )
     return notes
 

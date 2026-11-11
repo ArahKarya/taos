@@ -34,7 +34,7 @@ from taos.skills.library import (
 )
 from taos.skills.loader import Strategy
 from taos.skills.schedule import Cron
-from taos.skills.schema import AnySignal, EventSignal
+from taos.skills.schema import EventSignal
 
 _log = logging.getLogger("taos.skills")
 # Ruang untuk fee dan slippage agar ukuran yang dipotong ke R8 tidak ditolak karena pembulatan.
@@ -313,12 +313,16 @@ class StrategyRunner:
         closed = _closed(fetched, spec.timeframe, now)
         if len(closed) < spec.lookback:
             return StepResult(spec.name, symbol, "no_data", f"{len(closed)} closed candles")
-        moment = now or datetime.now(UTC)
-        outcomes = [
-            self._evaluate(strategy, strategy_id, signal, symbol=symbol, closed=closed, now=moment)
-            for signal in spec.signals
+        scripted = [
+            evaluate_signal(s, closed) for s in spec.signals if not isinstance(s, EventSignal)
         ]
-        outcome = self._with_exit_state(strategy, symbol, combine(outcomes), closed)
+        outcome = self._with_exit_state(strategy, symbol, combine(scripted), closed)
+        events = tuple(s for s in spec.signals if isinstance(s, EventSignal))
+        if events:
+            request = EventRequest(
+                spec.name, strategy_id, symbol, events[0], now or datetime.now(UTC)
+            )
+            outcome = self._confirm(strategy, outcome, events, request)
         action = self._action(strategy, strategy_id, symbol, outcome)
         if isinstance(action, tuple):
             return StepResult(spec.name, symbol, *action)
@@ -336,28 +340,40 @@ class StrategyRunner:
             return step.result("delegated", detail)
         return self._enter(step)
 
-    def _evaluate(  # noqa: PLR0913 - satu sinyal dengan konteksnya
+    def _confirm(
         self,
         strategy: Strategy,
-        strategy_id: str,
-        signal: AnySignal,
-        *,
-        symbol: str,
-        closed: list[Candle],
-        now: datetime,
+        outcome: SignalOutcome,
+        events: tuple[EventSignal, ...],
+        request: EventRequest,
     ) -> SignalOutcome:
-        """Sinyal candle dihitung murni; `event` lewat penyedia yang bisa gagal (fail-closed)."""
-        if not isinstance(signal, EventSignal):
-            return evaluate_signal(signal, closed)
+        """Event hanya MENGONFIRMASI masuk yang sudah diusulkan script (B52, diperbarui).
+
+        Model hanya ditanya bila posisi baru benar-benar bisa dibuka (biaya LLM): tanpa sinyal
+        script, saat memegang posisi, atau saat sisi itu diblokir, event tidak dipanggil dan
+        tidak ada sisi yang boleh dibuka. Keluar tidak pernah bergantung pada event.
+        """
+        if not self._entry_possible(strategy, request.symbol, outcome):
+            return replace(outcome, allowed=frozenset())
+        confirmations = [self._event(replace(request, spec=e)) for e in events]
+        return combine([outcome, *confirmations])
+
+    def _entry_possible(self, strategy: Strategy, symbol: str, outcome: SignalOutcome) -> bool:
+        if outcome.direction not in {"long", "flat"} or self._held_side(symbol) is not None:
+            return False
+        opening: Direction = "long" if outcome.direction == "long" else "short"
+        return self._open_blocked(strategy, opening, outcome) is None
+
+    def _event(self, request: EventRequest) -> SignalOutcome:
+        """Penyedia event bisa gagal; kegagalan apa pun = tidak ada konfirmasi (fail-closed)."""
         if self._events is None:
-            return inactive_event(signal, "no LLM/research wiring for events")
-        request = EventRequest(strategy.spec.name, strategy_id, symbol, signal, now)
+            return inactive_event(request.spec, "no LLM/research wiring for events")
         try:
             view = self._events.current(request)
         except Exception as exc:
-            _log.warning("event source for %s failed: %s", strategy.spec.name, type(exc).__name__)
+            _log.warning("event source for %s failed: %s", request.strategy, type(exc).__name__)
             view = f"event source failed: {type(exc).__name__}"
-        return event_outcome(signal, view, now)
+        return event_outcome(request.spec, view, request.now)
 
     def _with_exit_state(
         self, strategy: Strategy, symbol: str, outcome: SignalOutcome, closed: list[Candle]

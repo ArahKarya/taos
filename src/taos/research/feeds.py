@@ -20,7 +20,11 @@ from taos.research.urls import normalize_public_url
 
 TEXT_LIMIT = 2000
 TITLE_LIMIT = 300
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]")
+# Kontrol C0/C1, zero-width, bidi, BOM, dan karakter tag Unicode (bisa menyembunyikan teks).
+_CONTROL = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff\U000e0000-\U000e007f]"
+)
+_SEPARATORS = re.compile(r"[\u2028\u2029]")
 _SPACES = re.compile(r"[ \t]+")
 _LINES = re.compile(r"\n{3,}")
 
@@ -71,7 +75,8 @@ def clean_text(value: str, limit: int = TEXT_LIMIT) -> str | None:
     text = value
     if "<" in text and ">" in text:
         _title, text = extract(f"<body>{text}</body>")
-    text = _CONTROL.sub("", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _SEPARATORS.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n"))
+    text = _CONTROL.sub("", text)
     text = _SPACES.sub(" ", text)
     text = _LINES.sub("\n\n", "\n".join(line.strip() for line in text.split("\n"))).strip()
     return truncate(text, limit) if text else None

@@ -28,8 +28,9 @@ schedule: "5 */4 * * *"
 
 **Sumber sinyal lain (B52):** `signals:` bisa ditambah filter `regime` (tren/volatilitas/range
 dari candle tertutup, ikut di-backtest) atau `event` (berita/makro dari kanal riset `rss` /
-`calendar` yang diklasifikasi model aux; tidak di-backtest, nonaktif tanpa kunci LLM). Keduanya
-hanya membatasi sisi yang boleh dibuka; ukuran dan stop tetap dihitung kode. Lihat contoh
+`calendar` yang diklasifikasi model aux; tidak di-backtest, nonaktif tanpa kunci LLM, hanya
+mengonfirmasi sinyal EMA dan memblokir semua entri tanpa berita berarah). Keduanya hanya membatasi
+sisi yang boleh dibuka; keluar dan ukuran/stop tetap dari kode. Lihat contoh
 `regime-ema-trend-4h`.
 
 Status awal `draft`. Ubah menjadi `status: active` untuk menjalankannya di `taos run`.

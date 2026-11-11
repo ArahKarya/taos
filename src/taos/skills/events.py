@@ -6,11 +6,14 @@ lain (mis. ukuran atau stop), tipe salah, angka float untuk rasio di luar 0..1, 
 pernah diberikan, atau balasan yang terlalu panjang ditolak. Umur event dibatasi kode
 (`ttl_minutes` strategi), bukan oleh model.
 
-Hasil event hanya bisa menjadi filter (mempersempit sisi yang boleh dibuka) atau pemicu (suara
-long/flat). Ukuran, stop, dan pemeriksaan risiko tetap dihitung kode dan Risk Engine. Event yang
-kedaluwarsa, lemah, netral, atau sumber yang nonaktif tidak pernah membuka posisi.
+Event hanya MENGONFIRMASI (B52, diperbarui oleh orkestrator): masuk long butuh semua pemicu
+script long DAN event bullish; short butuh pemicu script bearish DAN event bearish. Event tidak
+pernah memutuskan sendiri dan tidak pernah memicu atau menahan keluar. Ukuran, stop, dan pemeriksaan
+risiko tetap dihitung kode dan Risk Engine. Event yang kedaluwarsa, lemah, netral, atau sumber yang
+nonaktif tidak pernah mengonfirmasi.
 """
 
+import hashlib
 import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -76,6 +79,18 @@ class EventProvider(Protocol):
     """Event yang berlaku untuk strategi + simbol, atau alasan sumbernya nonaktif."""
 
     def current(self, request: EventRequest) -> EventView | str: ...
+
+
+def spec_fingerprint(spec: EventSignal) -> str:
+    """Sidik jari bagian spesifikasi yang menentukan isi klasifikasi (M3): sumber, topik, peran,
+    dan umur maksimum. Mengubah salah satunya membuat event lama tidak dipakai lagi."""
+    data = {
+        "sources": [[s.channel, s.url] for s in spec.sources],
+        "topic": spec.topic,
+        "role": spec.role,
+        "ttl_minutes": spec.ttl_minutes,
+    }
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def parse_classification(
@@ -169,9 +184,9 @@ def event_outcome(spec: EventSignal, view: EventView | str, now: datetime) -> Si
         f"event {view.bias} {_fmt(view.confidence)} until {view.expires_at.isoformat()}"
         f" ({', '.join(view.source_ids)})"
     )
-    if spec.role == "filter":
-        return SignalOutcome(None, rationale, frozenset({side}), filter=True)
-    return SignalOutcome("long" if side == "long" else "flat", rationale, frozenset({side}))
+    # Konfirmasi saja (B52, diperbarui): tidak pernah memberi arah, jadi tidak bisa membuka
+    # posisi sendiri dan tidak bisa memicu keluar.
+    return SignalOutcome(None, rationale, frozenset({side}), filter=True)
 
 
 def _stale_or_weak(spec: EventSignal, view: EventView, now: datetime) -> str | None:

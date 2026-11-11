@@ -116,16 +116,23 @@ def test_bullish_filter_allows_long_only_and_never_triggers() -> None:
     assert outcome.allowed == {"long"}
 
 
-def test_bearish_trigger_votes_flat_and_allows_short() -> None:
-    outcome = event_outcome(spec(role="trigger"), view(bias="bearish"), NOW)
-    assert outcome.direction == "flat"
-    assert outcome.allowed == {"short"}
+@pytest.mark.parametrize("role", ["filter", "trigger"])
+def test_event_only_confirms_and_never_votes_a_direction(role: str) -> None:
+    """B52 (diperbarui): event hanya MENGONFIRMASI pemicu script; tidak pernah memutuskan sendiri,
+    tidak pernah memicu keluar."""
+    bearish = event_outcome(spec(role=role), view(bias="bearish"), NOW)
+    bullish = event_outcome(spec(role=role), view(), NOW)
+    assert bearish.direction is None
+    assert bearish.filter
+    assert bearish.allowed == {"short"}
+    assert bullish.direction is None
+    assert bullish.allowed == {"long"}
+    assert combine([bullish]).direction is None
+    assert combine([bearish]).direction is None  # tidak ada "flat": tidak bisa memaksa keluar
 
 
-def test_bullish_trigger_votes_long() -> None:
-    outcome = event_outcome(spec(role="trigger"), view(), NOW)
-    assert outcome.direction == "long"
-    assert combine([outcome]).direction == "long"
+def test_inactive_event_is_a_filter_for_both_roles() -> None:
+    assert event_outcome(spec(role="trigger"), "no key", NOW).filter
 
 
 @pytest.mark.parametrize(
@@ -167,3 +174,24 @@ def test_inactive_source_blocks_entries() -> None:
 def test_event_schema_rejects_bad_configs(bad: dict[str, object]) -> None:
     with pytest.raises(ValueError):  # noqa: PT011 - ValidationError adalah ValueError
         spec(**bad)
+
+
+def _strategy(signals: list[dict[str, object]]) -> object:
+    from taos.skills.schema import StrategySpec  # noqa: PLC0415
+
+    return StrategySpec.model_validate({
+        "name": "x", "description": "d", "version": "1.0.0", "signals": signals,
+        "stop": {"type": "pct_stop", "pct": "2"}, "sizing": {"type": "fixed_pct", "pct": "1"},
+        "symbols": ["BTC/USDT"], "timeframe": "4h", "schedule": "5 */4 * * *",
+    })  # fmt: skip
+
+
+@pytest.mark.parametrize("role", ["filter", "trigger"])
+def test_event_only_strategy_is_a_schema_error(role: str) -> None:
+    event = {"type": "event", "role": role, "sources": [
+        {"channel": "rss", "url": "https://feeds.example.org/news.xml"}]}  # fmt: skip
+    with pytest.raises(ValueError, match="script trigger"):
+        _strategy([event])
+    with pytest.raises(ValueError, match="script trigger"):
+        _strategy([{"type": "regime", "trend_ema": 50}, event])
+    assert _strategy([{"type": "ema_cross", "fast": 5, "slow": 9}, event])

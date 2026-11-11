@@ -124,7 +124,7 @@ initializer. Urutan dan hasil identik dengan `--jobs 1`.
   harus mengalahkannya setelah biaya LLM lewat A/B di paper/shadow (FR-EVAL-04).
 - Filter `regime` (B52) deterministik dan ikut diputar. Sinyal `event` (model aux) dihapus dari
   salinan strategi dengan catatan `event signal not backtested`; hasilnya strategi tanpa filter/pemicu
-  event. Strategi yang pemicunya hanya `event` tidak bisa di-backtest.
+  event. Strategi wajib punya pemicu script (B52a), jadi selalu ada bagian yang bisa di-backtest.
 - `--json`: semua uang dan rasio berupa string Decimal. `--csv` (sweep): satu baris per kombinasi,
   urut peringkat. `--csv` (walk-forward): satu baris per jendela (`kind=window`: periode, status
   ok/flat/skipped, set terpilih, metrik `train_*` in-sample, metrik `test_*` out-of-sample,

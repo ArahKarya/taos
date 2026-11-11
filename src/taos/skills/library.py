@@ -62,7 +62,8 @@ def evaluate_signal(spec: AnySignal, candles: Sequence[Candle]) -> SignalOutcome
 
 
 def inactive_event(spec: EventSignal, reason: str) -> SignalOutcome:
-    return SignalOutcome(None, f"event inactive: {reason}", NONE, filter=spec.role == "filter")
+    del spec  # semua event hanya konfirmasi (B52, diperbarui), apa pun perannya
+    return SignalOutcome(None, f"event inactive: {reason}", NONE, filter=True)
 
 
 def combine(outcomes: Sequence[SignalOutcome]) -> SignalOutcome:

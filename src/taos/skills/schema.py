@@ -113,9 +113,11 @@ class EventSource(BaseModel):
 
 
 class EventSignal(BaseModel):
-    """Berita/makro yang diklasifikasi model aux (B52). Hanya filter atau pemicu: ukuran dan
-    stop tetap dihitung kode, order tetap lewat RiskEngine -> OMS. Event kedaluwarsa, tanpa kunci
-    LLM, atau budget habis = sumber nonaktif dan strategi tidak masuk (fail-closed)."""
+    """Berita/makro yang diklasifikasi model aux (B52, diperbarui). Hanya MENGONFIRMASI pemicu
+    script, baik `role: filter` maupun `role: trigger`: event tidak pernah membuka posisi sendiri
+    dan tidak pernah memicu keluar; strategi wajib punya pemicu script. Ukuran dan stop tetap
+    dihitung kode, order tetap lewat RiskEngine -> OMS. Event kedaluwarsa, tanpa kunci LLM, atau
+    budget habis = tidak ada konfirmasi dan strategi tidak masuk (fail-closed)."""
 
     model_config = _STRICT
     type: Literal["event"]
@@ -151,10 +153,11 @@ SignalSpec = Annotated[AnySignal, Field(discriminator="type")]
 
 
 def is_filter(signal: AnySignal) -> bool:
-    """Filter hanya membatasi sisi yang boleh DIBUKA; tidak pernah memicu masuk atau keluar."""
-    return isinstance(signal, Regime) or (
-        isinstance(signal, EventSignal) and signal.role == "filter"
-    )
+    """Filter hanya membatasi sisi yang boleh DIBUKA; tidak pernah memicu masuk atau keluar.
+
+    `event` selalu filter/konfirmasi apa pun `role`-nya (B52, diperbarui): LLM tidak pernah
+    memutuskan sendiri."""
+    return isinstance(signal, (Regime, EventSignal))
 
 
 class AtrStop(BaseModel):
@@ -230,8 +233,8 @@ class StrategySpec(BaseModel):
     def _has_trigger(self) -> "StrategySpec":
         if all(is_filter(s) for s in self.signals):
             raise ValueError(
-                "signals need at least one trigger (ema_cross, rsi_reversion, breakout, or an"
-                " event with role: trigger); regime and event filters never open a position"
+                "signals need at least one script trigger (ema_cross, rsi_reversion, breakout);"
+                " regime and event only confirm and never open a position"
             )
         if sum(isinstance(s, EventSignal) for s in self.signals) > 1:
             raise ValueError("at most one event signal per strategy (LLM cost)")

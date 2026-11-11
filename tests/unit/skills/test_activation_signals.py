@@ -66,3 +66,10 @@ def test_explain_regime_and_plain_strategies() -> None:
     notes = explain(strategy("  - { type: regime, trend_ema: 50 }"))
     assert any("regime" in n and "backtested" in n for n in notes)
     assert explain(strategy()) == []
+
+
+def test_explain_warns_when_the_lookback_exceeds_one_fetch() -> None:
+    notes = " ".join(explain(strategy("  - { type: regime, trend_ema: 400 }")))
+    assert "candles" in notes
+    assert "1000" in notes
+    assert not any("1000" in n for n in explain(strategy("  - { type: regime, trend_ema: 50 }")))

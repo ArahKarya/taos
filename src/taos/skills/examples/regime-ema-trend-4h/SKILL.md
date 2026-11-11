@@ -47,11 +47,11 @@ Engine tetap memeriksa R1–R19.
 **Backtest:** seluruh strategi ini deterministik, jadi bisa di-backtest penuh (FR-SKL-06):
 `taos backtest regime-ema-trend-4h --profile <p> --from ... --to ...`.
 
-**Varian event (B52):** tambahkan filter berita/makro yang diklasifikasi model aux, mis.
+**Varian event (B52):** tambahkan konfirmasi berita/makro yang diklasifikasi model aux, mis.
 
 ```yaml
   - type: event
-    role: filter              # filter: hanya membatasi sisi; trigger: ikut memberi suara
+    role: filter              # filter dan trigger sama: event hanya MENGONFIRMASI pemicu script
     topic: US macro and crypto ETF news
     min_confidence: "0.6"
     ttl_minutes: 240          # event kedaluwarsa paling lama 4 jam setelah diklasifikasi
@@ -64,5 +64,16 @@ Engine tetap memeriksa R1–R19.
 Host feed harus ditambahkan operator di `research.rss.allowed_hosts` /
 `research.calendar.allowed_hosts` dan kanalnya dinyalakan. Bagian `event` tidak di-backtest; tanpa
 kunci LLM atau saat budget LLM harian habis, sumber `event` nonaktif dan strategi tidak masuk.
+
+Event hanya mengonfirmasi (B52, diperbarui): long butuh EMA cross naik DAN event `bullish`; event
+sendirian tidak pernah membuka posisi dan tidak pernah memicu atau menahan keluar (keluar tetap dari
+EMA cross turun dan stop). Model hanya ditanya saat masuk benar-benar mungkin (ada sinyal script,
+tidak memegang posisi), paling sering sekali per `refresh_minutes`, juga setelah restart.
+
+**Perhatian (fail-closed):** sinyal `event` — `role: filter` maupun `trigger` — **memblokir semua
+entri** selama tidak ada berita berarah yang segar dan cukup yakin. Hari tanpa berita relevan,
+klasifikasi `neutral`, `confidence` di bawah `min_confidence`, event kedaluwarsa, feed kosong, atau
+kanal mati semuanya berarti: strategi tidak masuk. Pakai `event` hanya bila memang ingin trading
+HANYA saat berita mendukung arah sinyal.
 
 Status awal `draft`. Ubah menjadi `status: active` untuk menjalankannya di `taos run`.
