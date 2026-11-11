@@ -15,7 +15,7 @@ FINANCE_MODULES = (
     "src/taos/config/schema.py",
     "src/taos/config/validate.py",
     "src/taos/config/validate_cex.py",
-    "src/taos/marketdata/public_cex.py",
+    "src/taos/marketdata/exchanges.py",
     "src/taos/domain/money_format.py",
     "src/taos/domain/types.py",
     "src/taos/domain/rounding.py",

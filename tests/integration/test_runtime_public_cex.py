@@ -11,8 +11,8 @@ from taos.config.profile import init_profile
 from taos.config.schema import TaosConfig
 from taos.domain.types import Candle, MarketRules, OrderBook, OrderIntent, PriceQuote
 from taos.live_runtime import build_live_runtime, live_venue_name
+from taos.marketdata.exchanges import SPOT_EXCHANGES, public_only_exchanges, spot_exchange
 from taos.marketdata.indodax_public import IndodaxPublicSource
-from taos.marketdata.public_cex import PUBLIC_CEX, public_cex
 from taos.marketdata.tokocrypto_public import TokocryptoPublicSource
 from taos.runtime import RuntimeConfigError, build_paper_runtime, paper_native_stop, public_source
 from taos.venues.paper import PaperVenue
@@ -100,15 +100,25 @@ def test_venue_base_url_overrides_the_default() -> None:
     source = public_source(config)
 
     assert isinstance(source, IndodaxPublicSource)
-    assert source._base_url == "https://mirror.example"
+    assert vars(vars(source)["_rest"])["_base_url"] == "https://mirror.example"
+
+
+def test_binance_mirror_in_marketdata_base_url_is_not_used_for_indodax() -> None:
+    config = _profile("paper")
+    mirror = config.marketdata.model_copy(update={"base_url": "https://binance-mirror.example"})
+    source = public_source(config.model_copy(update={"marketdata": mirror}))
+
+    assert vars(vars(source)["_rest"])["_base_url"] == "https://indodax.com"
 
 
 def test_native_stop_follows_the_catalog() -> None:
     assert paper_native_stop("indodax") is False  # trade API: limit/market saja
     assert paper_native_stop("tokocrypto") is True  # STOP_LOSS_LIMIT di orderTypes
     assert paper_native_stop("binance") is True
-    assert paper_native_stop("bybit") is False
-    assert set(PUBLIC_CEX) >= {"indodax", "tokocrypto"}
+    assert paper_native_stop("bybit") is True
+    assert paper_native_stop("unknown-exchange") is False
+    assert {"indodax", "tokocrypto", "bybit", "okx"} <= public_only_exchanges()
+    assert set(SPOT_EXCHANGES) >= {"binance", "bybit", "okx", "indodax", "tokocrypto"}
 
 
 def test_paper_indodax_trades_in_idr_with_the_guardian() -> None:
@@ -148,9 +158,11 @@ def test_account_less_shadow_never_fills(exchange: str) -> None:
     assert live_venue_name(config) == exchange
     runtime, note = build_live_runtime("idr", source=IdrSource(exchange), with_cache=False)
     try:
-        assert "account-less shadow" in note
+        assert "shadow without an account" in note
         assert isinstance(runtime.venue, ShadowVenue)
-        assert runtime.venue.capabilities().native_stop is public_cex(exchange).native_stop  # type: ignore[union-attr]
+        entry = spot_exchange(exchange)
+        assert entry is not None
+        assert runtime.venue.capabilities().native_stop is entry.native_stop
         result = runtime.oms.submit(_buy(exchange))
 
         assert result.decision.approved, result.reason
@@ -172,10 +184,10 @@ def test_account_less_shadow_restarts_on_its_own_journal() -> None:
             runtime.close()
 
 
-def test_live_micro_is_refused_at_runtime_even_without_validation() -> None:
+def test_live_micro_is_refused_at_runtime() -> None:
     venues = {"indodax": {"type": "ccxt", "exchange": "indodax"}}
     values = {"mode": "live_micro", "base_currency": "IDR", "equity_allocation": 100000000}
     config = TaosConfig.model_validate({**values, "venues": venues})
     init_profile("idr")
-    with pytest.raises(RuntimeConfigError, match="no live order adapter yet"):
+    with pytest.raises(RuntimeConfigError, match="adapter live belum ada; butuh akun & kunci API"):
         build_live_runtime("idr", config=config, source=IdrSource(), with_cache=False)

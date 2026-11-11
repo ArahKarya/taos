@@ -17,7 +17,7 @@ harga peluncuran yang ekstrem.
 
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
@@ -25,7 +25,18 @@ import httpx
 
 from taos.domain.types import Candle, MarketRules, OrderBook, PriceQuote
 from taos.llm.retry import RetryPolicy
-from taos.marketdata.rest_json import JsonGetter, JsonResponse, dec, plain, utcnow
+from taos.marketdata.public_rest import (
+    Json,
+    PublicRest,
+    RateLimiter,
+    RestSettings,
+    dec,
+    from_ms,
+    plain,
+    retryable,
+    to_ms,
+    utcnow,
+)
 from taos.marketdata.source import MarketDataError, timeframe_delta
 
 DEFAULT_BASE_URL = "https://www.tokocrypto.site"  # data pasar simbol type 1
@@ -35,8 +46,26 @@ MAIN_SYMBOL_TYPE = 1
 KLINES_MAX = 1000
 _DEPTH_LIMITS = (5, 10, 20, 50, 100, 500)
 _INTERVALS = frozenset({"1m", "5m", "15m", "1h", "4h", "1d"})
+# Batas laju berbasis bobot gaya Binance (header X-MBX-USED-WEIGHT); jeda klien konservatif.
+MIN_INTERVAL_S = 0.1
+_RATE_LIMITED_CODES = frozenset({429})
 
-Json = dict[str, object]
+
+def _data_unwrap(body: object) -> object:
+    """Host data type 1 menjawab gaya Binance tanpa envelope."""
+    return body
+
+
+def _rules_unwrap(body: object) -> object:
+    """Host /open/v1 membungkus jawaban dalam `{code, msg, data}`; galat datang dengan HTTP 200."""
+    envelope = cast("Json", body)
+    code = envelope.get("code")
+    if code == 0:
+        return envelope["data"]
+    message = f"Tokocrypto error {code}: {str(envelope.get('msg', ''))[:200]}"
+    if code in _RATE_LIMITED_CODES:
+        raise retryable(message)
+    raise MarketDataError(message, transient=False)
 
 
 def _parts(symbol: str) -> tuple[str, str]:
@@ -73,10 +102,14 @@ class TokocryptoPublicSource:
         clock: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None] = time.sleep,
         retry: RetryPolicy | None = None,
+        limiter: RateLimiter | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._rules_url = rules_url.rstrip("/")
-        self._http = JsonGetter("Tokocrypto", client=client, clock=clock, sleep=sleep, retry=retry)
+        # Dua host: data pasar (tokocrypto.site) dan aturan pasar (tokocrypto.com).
+        data = RestSettings("Tokocrypto", base_url, MIN_INTERVAL_S, _data_unwrap)
+        rules = RestSettings("Tokocrypto", rules_url, MIN_INTERVAL_S, _rules_unwrap)
+        self._rest = PublicRest(data, client=client, clock=clock, sleep=sleep, retry=retry,
+                                limiter=limiter)  # fmt: skip
+        self._rules = PublicRest(rules, client=client, clock=clock, sleep=sleep, retry=retry)
 
     # --- MarketDataSource ------------------------------------------------------------------
 
@@ -91,8 +124,8 @@ class TokocryptoPublicSource:
 
     def order_book(self, symbol: str, depth: int = 20) -> OrderBook:
         params = {"symbol": market_symbol(symbol), "limit": str(depth_limit(depth))}
-        response = self._http.get(f"{self._base_url}/api/v3/depth", params)
-        return self._http.parse(lambda: _book(symbol, response, depth))
+        body, source, received = self._rest.get_timed("/api/v3/depth", params)
+        return self._rest.parse(lambda: _book(symbol, body, depth, source, received))
 
     def candles(
         self, symbol: str, timeframe: str, since: datetime | None = None, limit: int = 500
@@ -103,16 +136,15 @@ class TokocryptoPublicSource:
         params = {"symbol": market_symbol(symbol), "interval": timeframe,
                   "limit": str(min(limit, KLINES_MAX))}  # fmt: skip
         if since is not None:
-            params["startTime"] = str(int(since.timestamp() * 1000))
-        response = self._http.get(f"{self._base_url}/api/v3/klines", params)
-        now = response.received_ts
-        rows = cast("list[list[object]]", response.body)
-        return self._http.parse(lambda: [_candle(symbol, timeframe, step, r, now) for r in rows])
+            params["startTime"] = str(to_ms(since))
+        body, now = self._rest.get("/api/v3/klines", params)
+        rows = cast("list[list[object]]", body)
+        return self._rest.parse(lambda: [_candle(symbol, timeframe, step, r, now) for r in rows])
 
     def market_rules(self, symbol: str) -> MarketRules:
         wanted = rules_symbol(symbol)
-        response = self._http.get(f"{self._rules_url}/open/v1/common/symbols", {"symbol": wanted})
-        entry = self._http.parse(lambda: _entry(response.body, wanted))
+        data, _received = self._rules.get("/open/v1/common/symbols", {"symbol": wanted})
+        entry = self._rules.parse(lambda: _entry(data, wanted))
         if entry is None:
             raise MarketDataError(f"unknown Tokocrypto pair {symbol}", transient=False)
         if entry.get("type") != MAIN_SYMBOL_TYPE:
@@ -123,31 +155,27 @@ class TokocryptoPublicSource:
             )
         if entry.get("spotTradingEnable") != 1:
             raise MarketDataError(f"{symbol} is not tradable on Tokocrypto", transient=True)
-        return self._http.parse(lambda: _rules(symbol, entry))
+        return self._rules.parse(lambda: _rules(symbol, entry))
 
 
-def _entry(body: object, wanted: str) -> Json | None:
-    envelope = cast("Json", body)
-    if envelope.get("code") != 0:
-        raise ValueError(f"code {envelope.get('code')}: {envelope.get('msg')}")
-    listing = cast("list[Json]", cast("Json", envelope["data"])["list"])
+def _entry(data: object, wanted: str) -> Json | None:
+    listing = cast("list[Json]", cast("Json", data)["list"])
     return next((item for item in listing if item.get("symbol") == wanted), None)
 
 
-def _book(symbol: str, response: JsonResponse, depth: int) -> OrderBook:
-    data = cast("dict[str, list[list[object]]]", response.body)
+def _book(symbol: str, body: object, depth: int, source: datetime, received: datetime) -> OrderBook:
+    data = cast("dict[str, list[list[object]]]", body)
 
     def side(key: str) -> tuple[tuple[Decimal, Decimal], ...]:
         return tuple((dec(p, "price"), dec(q, "qty")) for p, q, *_ in data[key][:depth])
 
-    return OrderBook(VENUE, symbol, side("bids"), side("asks"), response.source_ts,
-                     response.received_ts)  # fmt: skip
+    return OrderBook(VENUE, symbol, side("bids"), side("asks"), source, received)
 
 
 def _candle(
     symbol: str, timeframe: str, step: timedelta, row: list[object], now: datetime
 ) -> Candle:
-    opened = datetime.fromtimestamp(int(str(row[0])) / 1000, tz=UTC)
+    opened = from_ms(row[0])
     values = [dec(value, "kline") for value in row[1:6]]
     return Candle(VENUE, symbol, timeframe, opened, *values, closed=opened + step <= now)
 

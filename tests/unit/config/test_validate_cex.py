@@ -55,15 +55,29 @@ def test_symbols_must_be_quoted_in_idr() -> None:
     assert "BTC/USDT" in issues["risk.allowlist.indodax"]
 
 
-@pytest.mark.parametrize("mode", ["live_micro", "live"])
-def test_live_orders_are_refused(mode: str) -> None:
-    config = _config(mode=mode, venue={"type": "ccxt"})
-
-    assert "no live order adapter yet (B50" in _issues(config)["mode"]
+def test_live_modes_are_left_to_runtime_and_doctor() -> None:
+    # Penolakan live_micro sama untuk semua bursa data-publik (Bybit/OKX/Indodax/Tokocrypto):
+    # RuntimeConfigError saat start dan baris gagal `taos doctor`, bukan error config.
+    assert _issues(_config(mode="live_micro", venue={"type": "ccxt"})) == {}
 
 
 def test_shadow_with_a_ccxt_venue_is_allowed() -> None:
     assert _issues(_config(mode="shadow", venue={"type": "ccxt"})) == {}
+
+
+def test_usdt_exchanges_are_not_held_to_idr_rules() -> None:
+    config = TaosConfig.model_validate(
+        {
+            "venues": {"okx": {"type": "paper", "exchange": "okx"}},
+            "risk": {"allowlist": {"okx": ["BTC/USDT", "ETH/USDT"]}},
+        }
+    )
+    binance_testnet = TaosConfig.model_validate(
+        {"venues": {"b": {"type": "ccxt", "exchange": "binance", "testnet": True}}}
+    )
+
+    assert _issues(config) == {}
+    assert _issues(binance_testnet) == {}
 
 
 def test_spot_only_and_no_testnet() -> None:

@@ -1,22 +1,19 @@
-"""`taos doctor` Indodax/Tokocrypto (B50): offline mengenali venue, `--live` cek data publik."""
-
-from decimal import Decimal
+"""`taos doctor` Indodax/Tokocrypto (B50): modul doctor bersama bursa data-publik."""
 
 import httpx
 
 from taos.config.profile import ProfilePaths, init_profile
 from taos.config.schema import VenueConfig
 from taos.doctor import CheckResult, DoctorReport, run_doctor
-from taos.marketdata.public_cex import PublicCex
 from taos.marketdata.source import MarketDataError, MarketDataSource
 from tests.integration.test_runtime_public_cex import IdrSource
 
-D = Decimal
-CONFIG = """base_currency: IDR
+CONFIG = """mode: {mode}
+base_currency: IDR
 equity_allocation: 100000000
 venues:
   indodax:
-    type: paper
+    type: {type}
     exchange: indodax
 risk:
   allowlist:
@@ -24,11 +21,12 @@ risk:
   max_price_age_s: 35
   stop_attach_timeout_s: 35
 """
+LABEL = "indodax:public (indodax)"
 
 
-def _init() -> ProfilePaths:
+def _init(mode: str = "shadow", venue_type: str = "ccxt") -> ProfilePaths:
     paths = init_profile("idr").paths
-    paths.config.write_text(CONFIG, encoding="utf-8")
+    paths.config.write_text(CONFIG.format(mode=mode, type=venue_type), encoding="utf-8")
     return paths
 
 
@@ -47,43 +45,51 @@ def _by_name(report: DoctorReport) -> dict[str, CheckResult]:
 
 class DownSource(IdrSource):
     def quote(self, symbol: str):  # type: ignore[no-untyped-def]
-        raise MarketDataError("network error: ConnectError", transient=True)
+        raise MarketDataError("Indodax returned 403: access denied", transient=False)
 
 
-def test_offline_names_the_venue_and_its_limits() -> None:
-    _init()
-    check = _by_name(run_doctor("idr"))["indodax:venue"]
+def test_offline_flags_live_micro_without_adapter() -> None:
+    _init(mode="live_micro")
+    check = _by_name(run_doctor("idr"))["indodax:live_adapter"]
 
-    assert check.status == "ok"
-    assert "live orders are not supported yet (B50)" in check.detail
+    assert check.status == "fail"
+    assert "adapter live belum ada" in check.detail
+
+
+def test_paper_profile_has_no_adapter_failure() -> None:
+    _init(mode="paper", venue_type="paper")
+
+    assert not any(name.endswith(":live_adapter") for name in _by_name(run_doctor("idr")))
 
 
 def test_live_reports_public_data_in_idr() -> None:
     _init()
     seen: list[str] = []
 
-    def factory(cex: PublicCex, venue: VenueConfig) -> MarketDataSource:
-        seen.append(f"{cex.exchange}:{venue.exchange}")
+    def factory(venue: VenueConfig, _base_url: str | None) -> MarketDataSource:
+        seen.append(str(venue.exchange))
         return IdrSource()
 
-    report = run_doctor("idr", live=True, cex_source_factory=factory, llm_http=_offline_llm())
-    check = _by_name(report)["indodax:BTC/IDR"]
+    report = run_doctor("idr", live=True, public_factory=factory, llm_http=_offline_llm())
+    check = _by_name(report)[LABEL]
 
-    assert seen == ["indodax:indodax"]
+    assert seen == ["indodax"]
     assert check.status == "ok"
-    assert "bid 1,335,057,000 / ask 1,336,482,000 IDR" in check.detail
-    assert "tick 1,000 · min order 10,000 IDR" in check.detail
+    assert "bid 1,335,057,000 ask 1,336,482,000" in check.detail
+    assert "BTC/IDR tick 1,000" in check.detail
+    assert "min order 10,000 IDR" in check.detail
 
 
-def test_live_failure_points_at_the_network_path() -> None:
+def test_live_failure_points_at_the_indodax_network_path() -> None:
     _init()
     report = run_doctor(
-        "idr", live=True, cex_source_factory=lambda _c, _v: DownSource(), llm_http=_offline_llm()
+        "idr", live=True, public_factory=lambda _v, _u: DownSource(), llm_http=_offline_llm()
     )
-    check = _by_name(report)["indodax:BTC/IDR"]
+    check = _by_name(report)[LABEL]
 
     assert check.status == "fail"
-    assert "ConnectError" in check.detail
+    assert "403" in check.detail
     assert check.fix is not None
     assert "https://indodax.com" in check.fix
+    assert "B19" in check.fix
     assert not report.ok

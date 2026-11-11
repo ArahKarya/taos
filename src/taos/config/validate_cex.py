@@ -1,20 +1,23 @@
-"""Validasi venue CEX data-publik (B50: Indodax, Tokocrypto) dari katalog `public_cex`.
+"""Validasi venue CEX spot dari tabel `SPOT_EXCHANGES` (B50), dipakai bila barisnya menyebut:
 
-Exchange ini belum punya adapter order live, ber-quote IDR, dan (Indodax) dilayani lewat cache CDN
-serta batas laju 180 permintaan/menit. Pelanggaran yang membuat profil salah unit atau membuat
-stop guardian menutup posisi karena data CDN dianggap basi ditolak di sini, sebelum `taos run`.
+- `quote_currency` (Indodax/Tokocrypto: IDR): profil dan allowlist harus ber-unit itu;
+- `min_order_quote`: order terbesar harus mencapai minimum bursa (default USD-ish tak masuk akal);
+- `rate_limit_per_min` (Indodax 180): feed harga + feed guardian harus muat;
+- `cdn_max_age_s` (Indodax 30): R4 dan stop guardian tidak boleh menganggap data CDN basi.
+
+Penolakan `live_micro`/`live` untuk bursa tanpa adapter ada di runtime (`live_public`) dan
+`taos doctor`, sama untuk semua bursa data-publik.
 """
 
 import math
 from decimal import Decimal
 
+from taos.config.issues import ConfigIssue
 from taos.config.schema import TaosConfig, VenueConfig
-from taos.config.validate_types import ConfigIssue
-from taos.marketdata.jupiter_budget import FRESHNESS_MARGIN_S, GUARDIAN_POLL_S
-from taos.marketdata.public_cex import PublicCex, public_cex
+from taos.marketdata.dex_budget import FRESHNESS_MARGIN_S, GUARDIAN_POLL_S
+from taos.marketdata.exchanges import SPOT_EXCHANGES, SpotExchange
 
 _HUNDRED = Decimal(100)
-LIVE_ORDER_MODES = frozenset({"live_micro", "live"})
 # Sisa budget laju untuk book order, ATR, dan aturan pasar di luar dua feed harga.
 RATE_BUDGET_SHARE = Decimal(2) / Decimal(3)
 SECONDS_PER_MINUTE = 60
@@ -23,10 +26,10 @@ SECONDS_PER_MINUTE = 60
 def check_public_cex(config: TaosConfig) -> list[ConfigIssue]:
     issues: list[ConfigIssue] = []
     for name, venue in config.venues.items():
-        cex = public_cex(venue.exchange)
-        if cex is None:
+        cex = SPOT_EXCHANGES.get(venue.exchange or "")
+        if cex is None or venue.chain is not None:
             continue
-        issues.extend(_shape(config, name, venue, cex))
+        issues.extend(_shape(name, venue, cex))
         issues.extend(_currency(config, name, cex))
         issues.extend(_min_order(config, name, venue, cex))
         issues.extend(_rate_budget(config, name, cex))
@@ -34,23 +37,22 @@ def check_public_cex(config: TaosConfig) -> list[ConfigIssue]:
     return issues
 
 
-def _shape(config: TaosConfig, name: str, venue: VenueConfig, cex: PublicCex) -> list[ConfigIssue]:
+def _shape(name: str, venue: VenueConfig, cex: SpotExchange) -> list[ConfigIssue]:
+    """Bursa rupiah: spot saja, tanpa testnet (Binance testnet tetap sah, jadi tidak umum)."""
+    if cex.quote_currency is None:
+        return []
     issues: list[ConfigIssue] = []
-    if venue.market != "spot" or venue.chain is not None:
+    if venue.market != "spot":
         issues.append(ConfigIssue(f"venues.{name}.market", f"{cex.label} is a spot venue;"
-                                  " set market: spot without chain"))  # fmt: skip
+                                  " set market: spot"))  # fmt: skip
     if venue.testnet:
         issues.append(ConfigIssue(f"venues.{name}.testnet", f"{cex.label} has no testnet"))
-    if venue.type == "ccxt" and config.mode in LIVE_ORDER_MODES:
-        issues.append(ConfigIssue(
-            "mode",
-            f"{cex.label} has no live order adapter yet (B50: it waits for an account and API"
-            f" keys); use mode paper (type: paper, exchange: {cex.exchange}) or shadow",
-        ))  # fmt: skip
     return issues
 
 
-def _currency(config: TaosConfig, name: str, cex: PublicCex) -> list[ConfigIssue]:
+def _currency(config: TaosConfig, name: str, cex: SpotExchange) -> list[ConfigIssue]:
+    if cex.quote_currency is None:
+        return []
     issues: list[ConfigIssue] = []
     if config.base_currency != cex.quote_currency:
         reason = (
@@ -68,10 +70,12 @@ def _currency(config: TaosConfig, name: str, cex: PublicCex) -> list[ConfigIssue
 
 
 def _min_order(
-    config: TaosConfig, name: str, venue: VenueConfig, cex: PublicCex
+    config: TaosConfig, name: str, venue: VenueConfig, cex: SpotExchange
 ) -> list[ConfigIssue]:
     """Default USD-ish (equity 300) tidak masuk akal dalam IDR: order terbesar < minimum venue."""
-    if venue.min_notional is not None or config.risk.max_order_pct <= 0:
+    if cex.min_order_quote is None or venue.min_notional is not None:
+        return []
+    if config.risk.max_order_pct <= 0:
         return []  # min_notional eksplisit diperiksa validasi umum
     largest = config.equity_allocation * config.risk.max_order_pct / _HUNDRED
     if largest >= cex.min_order_quote:
@@ -84,7 +88,7 @@ def _min_order(
                         f" {_plain(needed)}")]  # fmt: skip
 
 
-def _rate_budget(config: TaosConfig, name: str, cex: PublicCex) -> list[ConfigIssue]:
+def _rate_budget(config: TaosConfig, name: str, cex: SpotExchange) -> list[ConfigIssue]:
     if cex.rate_limit_per_min is None:
         return []
     symbols = max(len(config.risk.allowlist.get(name, ())), 1)
@@ -101,7 +105,7 @@ def _rate_budget(config: TaosConfig, name: str, cex: PublicCex) -> list[ConfigIs
                         " (fewer symbols or a larger marketdata.poll_interval_s)")]  # fmt: skip
 
 
-def _freshness(config: TaosConfig, cex: PublicCex) -> list[ConfigIssue]:
+def _freshness(config: TaosConfig, cex: SpotExchange) -> list[ConfigIssue]:
     """Data CDN boleh setua `cdn_max_age_s`: R4 dan guardian tidak boleh menganggapnya basi."""
     if cex.cdn_max_age_s == 0:
         return []

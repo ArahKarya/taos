@@ -53,3 +53,27 @@ def test_dex_backtest_has_no_native_stop_so_r8_caps_entries(tmp_path: Path) -> N
 
     assert result.trades == ()
     assert any(r.reason.startswith("R8") for r in result.rejections)
+
+
+def test_evm_dex_backtest_notes_missing_uniswap_impact_and_gas(tmp_path: Path) -> None:
+    # F7-4: venue `chain: base` memakai jalur backtest DEX yang sama (guardian, fee konstan).
+    weth = {"address": "0x4200000000000000000000000000000000000006", "decimals": 18,
+            "reference": "ETH/USDT"}  # fmt: skip
+    config = TaosConfig.model_validate({
+        "equity_allocation": "1000",
+        "venues": {"paper": {"type": "paper", "chain": "base", "tokens": {"WETH": weth}}},
+        "risk": {"allowlist": {"paper": [sc.SYMBOL]}},
+    })  # fmt: skip
+    candles = sc.stop_case()
+    options = BacktestOptions(start=sc.START, end=candles[-1].open_time + sc.HOUR,
+                              fee_bps=D(30), slippage_bps=D(0))  # fmt: skip
+    data = BacktestData({(sc.SYMBOL, "1h"): tuple(candles)}, {sc.SYMBOL: sc.RULES})
+
+    result = run_backtest(sc.strategy(tmp_path), config, data, options)
+
+    [trade] = result.trades
+    assert trade.exit_reason == "stop"
+    assert trade.exit_price == D("92.70")  # guardian, tanpa stop native
+    notes = " ".join(result.notes)
+    assert "Uniswap v3" in notes
+    assert "gas" in notes

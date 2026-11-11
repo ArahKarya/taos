@@ -25,15 +25,23 @@ import httpx
 
 from taos.domain.types import Candle, MarketRules, OrderBook, PriceQuote
 from taos.llm.retry import RetryPolicy
-from taos.marketdata.rest_json import JsonGetter, JsonResponse, dec, error_detail, plain, utcnow
+from taos.marketdata.public_rest import (
+    Json,
+    PublicRest,
+    RateLimiter,
+    RestSettings,
+    dec,
+    plain,
+    utcnow,
+)
 from taos.marketdata.source import MarketDataError, timeframe_delta
 
 DEFAULT_BASE_URL = "https://indodax.com"
 VENUE = "indodax"
 META_TTL = timedelta(minutes=10)
+RATE_LIMIT_PER_MIN = 180  # dokumen resmi Public-RestAPI.md, per IP
+MIN_INTERVAL_S = 60 / RATE_LIMIT_PER_MIN
 _TIMEFRAMES = {"1m": "1", "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "1D"}
-
-Json = dict[str, object]
 
 
 def _parts(symbol: str) -> tuple[str, str]:
@@ -41,6 +49,15 @@ def _parts(symbol: str) -> tuple[str, str]:
     if not sep or not base.isalnum() or not quote.isalnum():
         raise ValueError(f"symbol must look like BASE/QUOTE, got {symbol!r}")
     return base.lower(), quote.lower()
+
+
+def unwrap(body: object) -> object:
+    """Galat Indodax datang sebagai HTTP 200 berisi `error`/`error_description`."""
+    data = cast("Json", body) if isinstance(body, dict) else None
+    if data is not None and "error" in data:
+        detail = data.get("error_description") or data.get("error")
+        raise MarketDataError(f"Indodax error: {detail}"[:300], transient=False)
+    return cast("object", body)
 
 
 def pair_id(symbol: str) -> str:
@@ -56,7 +73,7 @@ def ticker_id(symbol: str) -> str:
 class IndodaxPublicSource:
     venue = VENUE
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         *,
         base_url: str = DEFAULT_BASE_URL,
@@ -64,23 +81,22 @@ class IndodaxPublicSource:
         clock: Callable[[], datetime] = utcnow,
         sleep: Callable[[float], None] = time.sleep,
         retry: RetryPolicy | None = None,
+        limiter: RateLimiter | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
-        self._http = JsonGetter("Indodax", client=client, clock=clock, sleep=sleep, retry=retry)
+        settings = RestSettings("Indodax", base_url, MIN_INTERVAL_S, unwrap)
+        self._rest = PublicRest(settings, client=client, clock=clock, sleep=sleep,
+                                retry=retry, limiter=limiter)  # fmt: skip
         self._meta: tuple[datetime, dict[str, Json], dict[str, object]] | None = None
 
     # --- MarketDataSource ------------------------------------------------------------------
 
     def quote(self, symbol: str) -> PriceQuote:
-        response = self._get(f"/api/ticker/{pair_id(symbol)}")
-        received = response.received_ts
-        return self._http.parse(lambda: _quote(symbol, response.body, received))
+        body, _source, received = self._rest.get_timed(f"/api/ticker/{pair_id(symbol)}")
+        return self._rest.parse(lambda: _quote(symbol, body, received))
 
     def order_book(self, symbol: str, depth: int = 20) -> OrderBook:
-        response = self._get(f"/api/depth/{pair_id(symbol)}")
-        return self._http.parse(
-            lambda: _book(symbol, response.body, depth, response.source_ts, response.received_ts)
-        )
+        body, source, received = self._rest.get_timed(f"/api/depth/{pair_id(symbol)}")
+        return self._rest.parse(lambda: _book(symbol, body, depth, source, received))
 
     def candles(
         self, symbol: str, timeframe: str, since: datetime | None = None, limit: int = 500
@@ -89,15 +105,15 @@ class IndodaxPublicSource:
         if code is None:
             raise MarketDataError(f"Indodax has no {timeframe} candles", transient=False)
         step = timeframe_delta(timeframe)
-        now = self._http.clock()
+        now = self._rest.now()
         start = since if since is not None else now - step * limit
         end = min(start + step * limit, now)
         if start >= end:
             return []
         params = {"symbol": pair_id(symbol).upper(), "tf": code,
                   "from": str(int(start.timestamp())), "to": str(int(end.timestamp()))}  # fmt: skip
-        body = self._get("/tradingview/history_v2", params).body
-        rows = self._http.parse(lambda: [_candle(symbol, timeframe, step, cast("Json", r), now)
+        body, _received = self._rest.get("/tradingview/history_v2", params)
+        rows = self._rest.parse(lambda: [_candle(symbol, timeframe, step, cast("Json", r), now)
                                          for r in cast("list[object]", body)])  # fmt: skip
         # Dengan `since` pemanggil membaca maju per halaman (backtest); tanpa itu: yang terbaru.
         return rows[:limit] if since is not None else rows[-limit:]
@@ -110,29 +126,21 @@ class IndodaxPublicSource:
             raise MarketDataError(f"unknown Indodax pair {symbol}", transient=False)
         if entry.get("is_maintenance") or entry.get("is_market_suspended"):
             raise MarketDataError(f"{symbol} is suspended on Indodax", transient=True)
-        return self._http.parse(lambda: _rules(symbol, entry, increments[key]))
+        return self._rest.parse(lambda: _rules(symbol, entry, increments[key]))
 
     # --- metadata dan HTTP -----------------------------------------------------------------
 
     def _metadata(self) -> tuple[dict[str, Json], dict[str, object]]:
-        now = self._http.clock()
+        now = self._rest.now()
         if self._meta is None or now - self._meta[0] > META_TTL:
-            pairs = self._get("/api/pairs").body
-            increments = self._get("/api/price_increments").body
-            index = self._http.parse(lambda: _index(pairs))
-            steps = self._http.parse(
+            pairs, _received = self._rest.get("/api/pairs", {})
+            increments, _received = self._rest.get("/api/price_increments", {})
+            index = self._rest.parse(lambda: _index(pairs))
+            steps = self._rest.parse(
                 lambda: cast("dict[str, object]", cast("Json", increments)["increments"])
             )
             self._meta = (now, index, steps)
         return self._meta[1], self._meta[2]
-
-    def _get(self, path: str, params: dict[str, str] | None = None) -> JsonResponse:
-        response = self._http.get(f"{self._base_url}{path}", params)
-        body = response.body
-        if isinstance(body, dict) and "error" in body:
-            detail = error_detail(cast("Json", body))
-            raise MarketDataError(f"Indodax error: {detail}"[:300], transient=False)
-        return response
 
 
 def _index(body: object) -> dict[str, Json]:
