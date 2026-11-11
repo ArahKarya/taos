@@ -36,6 +36,7 @@ from taos.tools.builtin.trading_context import TradingContext
 
 _log = logging.getLogger("taos.pipeline")
 COST_SESSION = "pipeline"
+BOARD_SECRETS = frozenset({"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GITHUB_TOKEN", "BRAVE_API_KEY"})
 
 
 def serve_board(  # noqa: PLR0913 - titik perakitan proses
@@ -46,11 +47,13 @@ def serve_board(  # noqa: PLR0913 - titik perakitan proses
     *,
     write: Callable[[str], None],
     model: ModelClient | None,
+    build: Callable[[], BoardRunner] | None = None,
 ) -> BoardRunner | None:
+    """`build` menggantikan perakitan paper (shadow/live memakai `taos.board_scope`, B57)."""
     if not config.pipeline.enabled:
         return None
     try:
-        runner = build_runner(paths, config, runtime, model=model)
+        runner = build() if build is not None else build_runner(paths, config, runtime, model=model)
     except Exception as exc:
         _log.exception("pipeline board could not start")
         write(f"Pipeline board off: {type(exc).__name__} (see logs); trading is unaffected")
@@ -93,12 +96,8 @@ def board_handlers(
     venue = runtime.venue.name
     symbols = tuple(config.risk.allowlist.get(venue, ()))
     handlers: list[Handler] = [MarketScan(runtime.market, symbols)]
-    secrets = _secrets(paths)
-    if model is None and secrets is not None:
-        try:
-            model = LlmClient.from_config(config, secrets)
-        except (SecretsError, KeyError, ValueError) as exc:
-            _log.info("board LLM tasks off: %s", type(exc).__name__)
+    secrets = board_secrets(paths)
+    model = board_model(config, secrets, model)
     if model is None:
         return handlers
     trading = TradingContext(oms=runtime.oms, market=runtime.market, venue=venue, symbols=symbols)
@@ -114,10 +113,24 @@ def board_handlers(
     return handlers
 
 
-def _secrets(paths: ProfilePaths) -> Secrets | None:
+def board_secrets(paths: ProfilePaths) -> Secrets | None:
+    """Hanya kunci LLM + riset: pekerja papan tidak pernah memegang kunci venue/bot (B57)."""
     try:
-        return load_secrets(paths.env)
+        return load_secrets(paths.env).only(BOARD_SECRETS)
     except SecretsError:
+        return None
+
+
+def board_model(
+    config: TaosConfig, secrets: Secrets | None, model: ModelClient | None
+) -> ModelClient | None:
+    """Model papan: yang disuntik (test), atau klien dari kunci LLM; None = tugas LLM mati."""
+    if model is not None or secrets is None:
+        return model
+    try:
+        return LlmClient.from_config(config, secrets)
+    except (SecretsError, KeyError, ValueError) as exc:
+        _log.info("board LLM tasks off: %s", type(exc).__name__)
         return None
 
 

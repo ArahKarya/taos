@@ -6,7 +6,8 @@ from typing import cast
 from taos.domain.types import Candle
 from taos.marketdata import indicators as ind
 from taos.marketdata.source import TIMEFRAMES
-from taos.tools.builtin.trading_context import TradingContext, text
+from taos.tools.builtin.market_context import MarketScope
+from taos.tools.builtin.trading_context import text
 from taos.tools.registry import ToolEntry, ToolRegistry
 
 TOOLSET = "market"
@@ -17,7 +18,7 @@ _SYMBOL = {"type": "string", "description": "symbol like BTC/USDT"}
 _TIMEFRAME = {"type": "string", "enum": sorted(TIMEFRAMES)}
 
 
-def register_market_tools(registry: ToolRegistry, ctx: TradingContext) -> None:
+def register_market_tools(registry: ToolRegistry, ctx: MarketScope) -> None:
     def get_price(symbol: str) -> dict[str, object]:
         quote = ctx.market.quote(ctx.require_symbol(symbol))
         if quote is None:

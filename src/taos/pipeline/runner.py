@@ -14,6 +14,7 @@ import logging
 import os
 import socket
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ from taos.pipeline.handlers import Handler, Handlers, TaskDeferred, TaskFailed
 from taos.pipeline.model import Claim
 
 _log = logging.getLogger("taos.pipeline")
-STOP_TIMEOUT_S = 10
+STOP_TIMEOUT_S = 10  # satu tenggat bersama untuk semua pekerja (B57)
 DEFAULT_MAX_RUN_AGE = timedelta(hours=24)
 SPAWN_RETRY = timedelta(seconds=30)
 BEATS_PER_LEASE = 3  # perpanjang tiap sepertiga lease: dua putaran boleh terlewat
@@ -60,6 +61,7 @@ class BoardRunner(Periodic):
         clock: Callable[[], datetime] = utcnow,
         spawn: Spawn | None = None,
         only_run: str | None = None,
+        pause: Budget | None = None,
     ) -> None:
         super().__init__("taos-board", interval_s=interval_s, clock=clock)
         self._state_db = state_db
@@ -72,6 +74,10 @@ class BoardRunner(Periodic):
         self._policy = policy
         self._spawn: Spawn = spawn or _thread
         self._only_run = only_run  # --inline: hanya run ini yang diklaim
+        # Alasan berhenti mengklaim APA PUN (kill switch di shadow/live, B57); tugas yang sedang
+        # berjalan tetap selesai karena hasilnya hanya usulan.
+        self._pause = pause
+        self._paused_reason: str | None = None
         self._board = Board.open(state_db, clock=clock, policy=policy)
         self._lock = threading.Lock()
         self._active = 0
@@ -84,6 +90,14 @@ class BoardRunner(Periodic):
     @property
     def kinds(self) -> frozenset[str]:
         return self._handlers.kinds
+
+    @property
+    def handlers(self) -> Handlers:
+        return self._handlers
+
+    def budget(self) -> str | None:
+        """Alasan tugas LLM menunggu (budget), atau None."""
+        return self._budget() if self._budget is not None else None
 
     @property
     def held(self) -> frozenset[str]:
@@ -100,12 +114,29 @@ class BoardRunner(Periodic):
         with self._lock:
             return self._workers - self._active
 
-    def close(self) -> None:
-        self.stop(STOP_TIMEOUT_S)
+    def close(self, timeout_s: float = STOP_TIMEOUT_S) -> None:
+        """Berhenti dengan SATU tenggat bersama untuk semua pekerja (B57): pekerja yang macet
+        (thread daemon) ditinggal dengan lease-nya, yang kedaluwarsa dan diambil alih nanti, jadi
+        shutdown `taos run` tidak pernah tertahan lebih dari `timeout_s` oleh papan."""
+        deadline = time.monotonic() + timeout_s
+        self.stop(max(1, int(timeout_s)))
         for thread in self._threads:
             if isinstance(thread, threading.Thread):
-                thread.join(STOP_TIMEOUT_S)
+                thread.join(max(0.0, deadline - time.monotonic()))
+        stuck = sum(1 for t in self._threads if _alive(t))
+        if stuck:
+            _log.warning("board: %d worker(s) still busy at shutdown; their leases lapse", stuck)
         self._board.close()
+
+    def pause_reason(self) -> str | None:
+        """Alasan papan tidak mengklaim apa pun saat ini (mis. kill switch), atau None."""
+        if self._pause is None:
+            return None
+        try:
+            return self._pause()
+        except Exception:
+            _log.exception("board pause check failed")
+            return "pause check failed (fail-closed)"
 
     def tick(self) -> None:
         if self._due():
@@ -118,6 +149,8 @@ class BoardRunner(Periodic):
         self._heartbeat()
         self._board.expire_leases()
         self._board.expire_runs(self._max_run_age)
+        if self._paused():
+            return 0
         kinds = self._kinds()
         sent = 0
         while self._reserve():
@@ -183,6 +216,16 @@ class BoardRunner(Periodic):
                 _log.info("board: LLM budget available again")
             self._waiting_reason = reason
         return kinds - self._handlers.llm_kinds() if reason else kinds
+
+    def _paused(self) -> bool:
+        reason = self.pause_reason()
+        if reason != self._paused_reason:
+            if reason:
+                _log.warning("board: paused: %s", reason)
+            else:
+                _log.info("board: resumed")
+            self._paused_reason = reason
+        return reason is not None
 
     def _reserve(self) -> bool:
         with self._lock:

@@ -17,6 +17,7 @@ from types import FrameType
 
 import httpx
 
+from taos.board_scope import live_board_build
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
@@ -186,7 +187,10 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     # Webhook masuk (B54): mati secara default; hanya membangunkan, tidak pernah order.
     serve_webhook(paths, config, stack, scheduler=scheduler, desk=desk, write=write)
     # Papan pipeline (F8, B49): hanya analisis/usulan; gagal start tidak menghentikan trading.
-    serve_board(paths, config, runtime, stack, write=write, model=model)
+    # Shadow/live (B57): pekerja tanpa OMS/venue/kunci, bagian budget, berhenti saat kill switch.
+    board = None if config.mode == "paper" else live_board_build(paths, config, runtime, stack,
+                                                                  model=model)  # fmt: skip
+    serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan

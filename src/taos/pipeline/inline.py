@@ -4,13 +4,17 @@ Pengaman sama dengan pekerja daemon (B49): handler yang sama (`board_handlers`, 
 trade/memori/delegasi), budget LLM harian yang sama (tugas LLM tidak diklaim saat habis), lease +
 heartbeat + at-most-once yang sama (`BoardRunner`). Tambahannya:
 
-- Lock profil (`run.lock`) dipegang selama run: bila daemon `taos run` sedang memegang profil,
-  `--inline` ditolak SEBELUM apa pun diantrikan (antre biasa tanpa `--inline` tetap bisa).
-- Hanya profil paper: runtime dirakit tanpa menyalakan loop trading (guardian, sync, rekonsiliasi),
-  jadi untuk shadow/live papan tetap dikerjakan daemon yang menjaga venue sungguhan.
+- Bila daemon `taos run` sedang memegang profil, `--inline` ditolak SEBELUM apa pun diantrikan
+  (antre biasa tanpa `--inline` tetap bisa).
+- Paper: lock profil (`run.lock`) dipegang selama run; runtime paper dirakit tanpa menyalakan loop
+  trading (guardian, sync, rekonsiliasi).
+- Shadow/live_micro (B57, opt-in `pipeline.inline_live`): TIDAK ada runtime dan TIDAK ada lock
+  profil — pekerja dari `taos.board_scope` (tanpa OMS/venue/kunci venue), jadi daemon dan stop
+  guardian-nya tetap bisa (re)start kapan saja. Ini pengganti alasan lama "hanya paper": lock
+  profil di proses foreground akan menghalangi guardian di profil yang menyentuh venue sungguhan.
 - Hanya run yang baru diantrikan yang diklaim; run lain di papan menunggu daemon.
-- Berhenti bila run selesai, tidak ada lagi yang bisa dikerjakan (budget habis, handler tidak
-  ada), atau batas waktu tercapai; sisa tugas tetap di papan untuk daemon.
+- Berhenti bila run selesai, tidak ada lagi yang bisa dikerjakan (budget habis, kill switch,
+  handler tidak ada), atau batas waktu tercapai; sisa tugas tetap di papan untuk daemon.
 """
 
 import sqlite3
@@ -21,9 +25,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from taos.board_scope import LIVE_BOARD_MODES as LIVE_INLINE_MODES
+from taos.board_scope import BoardMarket, BoardScope, scope_runner
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.journal import db
+from taos.live_runtime import live_public_source, live_venue_name
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
@@ -36,7 +43,13 @@ from taos.pipeline.runner import BoardRunner, Budget
 from taos.pipeline.template import TemplateError
 from taos.pipeline.views import render_run
 from taos.pipeline.wiring import board_handlers, breaker_policy
-from taos.runtime import ProfileBusyError, RuntimeConfigError, build_paper_runtime, profile_lock
+from taos.runtime import (
+    ProfileBusyError,
+    RuntimeConfigError,
+    build_paper_runtime,
+    profile_lock,
+    running_pid,
+)
 
 Write = Callable[[str], None]
 FOOTER = (
@@ -64,27 +77,36 @@ def run_inline(  # noqa: PLR0913 - injeksi test (sumber data, model), keyword-on
     if refusal is not None:
         write(refusal)
         return 1
+    options = options or InlineOptions()
+    if config.mode != "paper":
+        return run_live_inline(paths, config, name, write, source=source, model=model,
+                               options=options)  # fmt: skip
     try:
         with profile_lock(paths):
             return _locked(
                 paths, config, name, write,
-                source=source, model=model, options=options or InlineOptions(),
+                source=source, model=model, options=options,
             )  # fmt: skip
     except ProfileBusyError:
-        write(f"Error: the daemon (taos run) holds profile '{paths.name}'; --inline refused and"
-              " nothing was queued. Queue it for the daemon instead:"
-              f" taos board run {name} --profile {paths.name}")  # fmt: skip
+        write(daemon_busy(paths, name))
         return 1
+
+
+def daemon_busy(paths: ProfilePaths, name: str) -> str:
+    return (f"Error: the daemon (taos run) holds profile '{paths.name}'; --inline refused and"
+            " nothing was queued. Queue it for the daemon instead:"
+            f" taos board run {name} --profile {paths.name}")  # fmt: skip
 
 
 def _refusal(config: TaosConfig, paths: ProfilePaths, name: str) -> str | None:
     if not config.pipeline.enabled:
         return "Error: the pipeline board is off (pipeline.enabled: false)"
-    if config.mode != "paper":
-        return (
-            f"Error: --inline runs on paper profiles only (this profile is {config.mode});"
-            f" queue it for the daemon: taos board run {name} --profile {paths.name}"
-        )
+    queue = f"queue it for the daemon: taos board run {name} --profile {paths.name}"
+    if config.mode not in {"paper", *LIVE_INLINE_MODES}:
+        return f"Error: --inline does not run in mode {config.mode}; {queue}"
+    if config.mode != "paper" and not config.pipeline.inline_live:
+        return (f"Error: --inline on a {config.mode} profile needs pipeline.inline_live: true"
+                f" (B57); or {queue}")  # fmt: skip
     return None
 
 
@@ -125,6 +147,47 @@ def _locked(  # noqa: PLR0913 - lanjutan run_inline di bawah lock profil
             runner.close()
     finally:
         runtime.close()
+
+
+def run_live_inline(  # noqa: PLR0913 - lanjutan run_inline untuk shadow/live_micro
+    paths: ProfilePaths,
+    config: TaosConfig,
+    name: str,
+    write: Write,
+    *,
+    source: MarketDataSource | None,
+    model: ModelClient | None,
+    options: InlineOptions,
+) -> int:
+    """Shadow/live (B57): TANPA runtime dan TANPA lock profil.
+
+    Lock profil tidak dipegang karena di profil yang menyentuh venue sungguhan daemon (dan stop
+    guardian-nya) harus selalu bisa (re)start; papan itu sendiri tidak butuh lock karena tidak
+    merakit OMS, venue, atau kunci. Daemon yang start di tengah jalan ikut mengerjakan papan
+    secara aman lewat lease yang sama."""
+    if running_pid(paths) is not None:
+        write(daemon_busy(paths, name))
+        return 1
+    try:
+        venue = live_venue_name(config)
+        market = BoardMarket(source or live_public_source(config))
+        scope = BoardScope.open(paths, venue=venue, market=market,
+                                symbols=tuple(config.risk.allowlist.get(venue, ())))  # fmt: skip
+    except RuntimeConfigError as exc:
+        write(f"Error: {exc}")
+        return 1
+    try:
+        run_id = _enqueue(paths, name, write)
+        if run_id is None:
+            return 1
+        runner = scope_runner(paths, config, scope, model, only_run=run_id)
+        try:
+            return drive(runner, paths.state_db, run_id, write, handlers=runner.handlers,
+                         budget=runner.budget, options=options)  # fmt: skip
+        finally:
+            runner.close()
+    finally:
+        scope.close()
 
 
 def _enqueue(paths: ProfilePaths, name: str, write: Write) -> str | None:
@@ -204,6 +267,9 @@ def _stalled(
     tanpa handler (tanpa kunci LLM) atau tugas LLM saat budget habis tidak akan pernah diklaim."""
     if runner.free_slots < runner.workers:
         return None
+    paused = runner.pause_reason()
+    if paused is not None:
+        return f"Nothing more can run inline: {paused}."
     reason = budget()
     usable = handlers.kinds - handlers.llm_kinds() if reason else handlers.kinds
     ready = {t.kind for t in run_tasks(conn, run_id) if t.status in {"ready", "claimed"}}
