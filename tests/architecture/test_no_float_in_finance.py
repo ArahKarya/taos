@@ -46,6 +46,8 @@ FINANCE_MODULES = (
     "src/taos/cost_tracking.py",
     "src/taos/venues/binance.py",
     "src/taos/venues/binance_setup.py",
+    "src/taos/venues/hyperliquid.py",
+    "src/taos/venues/hyperliquid_codec.py",
 )
 
 
