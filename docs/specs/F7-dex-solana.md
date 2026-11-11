@@ -39,6 +39,11 @@ dana), short/leverage di DEX (spot long saja, B44).
   `market: dex`. `market` dibaca Risk Engine (R6/R10); DEX = spot long saja (B44), jadi nilai
   baru hanya akan mengubah perilaku risk/oms tanpa manfaat. Field tambahan venue DEX:
   `slippage_bps`, `quote_notional`, `book_multiples`, `quote_ttl_s`, `priority_fee_lamports`.
+  Review #132: API quote gratis ~5 permintaan/10 s dibagi jalur feed (3) dan order (2, tidak
+  pernah menunggu); config wajib satu simbol per venue Jupiter, `quote_ttl_s` >= 10, book satu
+  level, dan batas basi risk/guardian cukup longgar untuk quote ter-cache. Keterbatasan yang
+  disengaja: bid = quote jual round-trip (stop guardian terpicu ~setengah spread lebih awal),
+  kedalaman R13 = ukuran ladder (bukan kedalaman pool), ExactOut (beli) lebih sering tanpa rute.
   Simbol TAOS `SOL/USDC`. Mint, desimal, dan acuan candle wajib eksplisit (allowlist mint: token
   yang tidak terdaftar ditolak). `base_currency` profil = quote token (USDC).
 - **Jumlah on-chain** = bilangan bulat unit terkecil (lamport / 10^decimals). Konversi

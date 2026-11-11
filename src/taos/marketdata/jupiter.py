@@ -11,12 +11,23 @@ Harga dan book sintetis, untuk `BASE/QUOTE` dan ukuran acuan N (token quote):
 - `quote()` = level pertama (bid p_1/q_1, ask N.m_1/q_1); `order_book()` = semua level, supaya
   R7 (estimasi slippage) dan R13 (likuiditas) punya kedalaman nyata dari router.
 
-Batas laju (budget): lite-api gratis membatasi ~5 permintaan per 10 detik per IP (header
-`x-ratelimit-*`, diamati 2026-11-11). Satu level = 2 permintaan. Quote di-cache `quote_ttl`
-(default 5 s), jadi feed harga + feed guardian bersama hanya ~2 permintaan / 5 s per simbol;
-book (level tambahan) hanya diambil saat Risk Engine butuh, dan fill paper 1 permintaan per
-order. Pembatas laju sisi klien (jendela geser) menahan permintaan sebelum kena 429; 429/5xx
-tetap dicoba ulang dengan backoff. Satu simbol per profil DEX adalah ukuran yang aman.
+Batas laju (review #132 H1): lite-api gratis ~5 permintaan / 10 s per IP, dibagi dua jalur di
+`jupiter_budget.py`. `quote()` (feed harga + feed guardian) memakai jalur feed: boleh menunggu
+slot, di luar lock cache. Book tambahan dan quote fill (`swap_quote`) memakai jalur order yang
+dipanggil di bawah `oms.lock`: tidak pernah menunggu dan tidak di-retry; slot habis atau 429 =
+`RateBudgetError` (transient, permintaan/swap tidak terjadi). Venue membaca harga acuan lewat
+`cached_quote()` (tanpa jaringan). Validasi config memastikan kebutuhan feed muat di jalurnya:
+satu simbol per venue, `quote_ttl_s` >= 10, book satu level.
+
+Stempel waktu quote = waktu terima leg yang LEBIH TUA (leg beli, diambil lebih dulu): harga
+gabungan hanya sesegar bagian tertuanya, jadi R4/guardian tidak pernah melihatnya lebih muda.
+
+Keterbatasan yang disengaja (review #132 M2/M3):
+- bid adalah quote jual dari qty hasil beli (round-trip), jadi spread bid/ask = biaya round-trip
+  route. Stop guardian (bid <= stop) karena itu terpicu kira-kira setengah spread itu lebih awal
+  dibanding harga tengah: konservatif;
+- kedalaman book sintetis = ukuran ladder (`quote_notional` x kelipatan), bukan kedalaman pool,
+  jadi R13 membatasi order ke `max_book_share_pct` x ladder walau pool jauh lebih dalam.
 
 Candle tidak ada di Jupiter: diteruskan ke sumber acuan (Binance publik) memakai simbol
 `reference` token base (mis. SOL/USDT untuk SOL/USDC) lalu diberi label venue/simbol TAOS.
@@ -26,9 +37,8 @@ Selisih USDT/USDC diabaikan (keduanya stablecoin dolar); harga eksekusi selalu d
 import json
 import threading
 import time
-from collections import deque
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from http import HTTPStatus
@@ -36,16 +46,21 @@ from typing import Protocol, cast
 
 import httpx
 
-from taos.domain.onchain import Token
+from taos.domain.onchain import NATIVE_SOL_MINT, Token
 from taos.domain.types import Candle, Level, MarketRules, OrderBook, PriceQuote
 from taos.llm.retry import RetryPolicy
+from taos.marketdata.jupiter_budget import (
+    FEED_LANE_CALLS,
+    ORDER_LANE_CALLS,
+    RATE_WINDOW_S,
+    LaneExhaustedError,
+    RateLane,
+)
 from taos.marketdata.source import MarketDataError
 
 DEFAULT_BASE_URL = "https://lite-api.jup.ag"
 QUOTE_PATH = "/swap/v1/quote"
 VENUE = "jupiter"
-RATE_LIMIT_CALLS = 5
-RATE_LIMIT_WINDOW_S = 10.0
 _HUNDRED = Decimal(100)
 
 Json = dict[str, object]
@@ -61,19 +76,36 @@ class UnknownSymbolError(MarketDataError, KeyError):
         return str(self.args[0])
 
 
-class CandleSource(Protocol):
+class RateBudgetError(MarketDataError):
+    """Jalur order tidak punya slot (atau Jupiter menjawab 429): quote tidak didapat, tidak ada
+    swap yang terjadi. Selalu transient; pemanggil di bawah `oms.lock` tidak menunggu."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, transient=True)
+
+
+class ReferenceSource(Protocol):
+    """Pasar acuan (Binance publik): candle untuk strategi/ATR, harga SOL untuk fee jaringan."""
+
     def candles(
         self, symbol: str, timeframe: str, since: datetime | None = None, limit: int = 500
     ) -> list[Candle]: ...
 
+    def quote(self, symbol: str) -> PriceQuote: ...
+
+
+CandleSource = ReferenceSource  # nama lama
+
 
 @dataclass(frozen=True)
 class JupiterSettings:
-    quote_notional: Decimal = Decimal(100)
-    book_multiples: tuple[int, ...] = (1, 10)
-    quote_ttl: timedelta = timedelta(seconds=5)
+    quote_notional: Decimal = Decimal(500)
+    book_multiples: tuple[int, ...] = (1,)
+    quote_ttl: timedelta = timedelta(seconds=10)
     slippage_bps: int = 50
     min_notional: Decimal = Decimal(1)
+    # Umur maks quote ter-cache yang dipakai venue/book tanpa jaringan (= risk.max_price_age_s).
+    max_quote_age: timedelta = timedelta(seconds=15)
 
 
 @dataclass(frozen=True)
@@ -102,35 +134,13 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-@dataclass
-class _RateLimiter:
-    """Jendela geser: paling banyak `calls` permintaan per `window` detik (monotonic)."""
-
-    calls: int
-    window: float
-    monotonic: Callable[[], float]
-    sleep: Callable[[float], None]
-    _sent: deque[float] = field(default_factory=deque[float])
-
-    def acquire(self) -> None:
-        now = self.monotonic()
-        while self._sent and self._sent[0] <= now - self.window:
-            self._sent.popleft()
-        if len(self._sent) >= self.calls:
-            wait = self._sent[0] + self.window - now
-            self.sleep(wait)
-            now += wait
-            self._sent.popleft()
-        self._sent.append(now)
-
-
 class JupiterQuoteSource:
     venue = VENUE
 
     def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         tokens: Mapping[str, Token],
-        reference: CandleSource,
+        reference: ReferenceSource,
         *,
         settings: JupiterSettings | None = None,
         base_url: str = DEFAULT_BASE_URL,
@@ -148,25 +158,41 @@ class JupiterQuoteSource:
         self._clock = clock
         self._sleep = sleep
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=1, max_delay=10)
-        self._limiter = _RateLimiter(RATE_LIMIT_CALLS, RATE_LIMIT_WINDOW_S, monotonic, sleep)
+        self._feed_lane = RateLane(FEED_LANE_CALLS, RATE_WINDOW_S, monotonic, sleep)
+        self._order_lane = RateLane(ORDER_LANE_CALLS, RATE_WINDOW_S, monotonic, sleep)
         self._legs: dict[tuple[str, int], _Leg] = {}
-        # Feed harga, feed guardian, dan venue berbagi satu sumber dari thread berbeda.
-        self._lock = threading.RLock()
+        # Hanya melindungi dict cache; tidak pernah dipegang selama I/O atau tidur.
+        self._cache_lock = threading.Lock()
+        # Hanya thread feed (harga + guardian) yang mengambilnya: mereka menunggu quote yang sama,
+        # jadi satu yang mengambil dan yang lain memakai hasilnya. Venue/OMS tidak memakainya.
+        self._feed_fetch = threading.Lock()
 
     # --- MarketDataSource ------------------------------------------------------------------
 
     def quote(self, symbol: str) -> PriceQuote:
+        """Jalur feed: dari cache bila masih dalam TTL, selain itu diambil (boleh menunggu)."""
         base, quote = self.pair(symbol)
-        leg = self._leg(base, quote, self.settings.book_multiples[0])
-        bid, ask = leg.proceeds / leg.qty, leg.cost / leg.qty
-        if bid > ask:
-            raise MarketDataError(f"crossed Jupiter quote for {symbol}", transient=True)
-        return PriceQuote(VENUE, symbol, bid, ask, (bid + ask) / 2, leg.fetched, leg.fetched)
+        key = self._key(base, quote, self.settings.book_multiples[0])
+        leg = self._cached(key, self.settings.quote_ttl)
+        if leg is None:
+            with self._feed_fetch:
+                leg = self._cached(key, self.settings.quote_ttl) or self._fetch_leg(
+                    key, base, quote, lane=self._feed_lane, blocking=True
+                )
+        return _price(symbol, leg)
+
+    def cached_quote(self, symbol: str) -> PriceQuote | None:
+        """Quote terakhir bila umurnya <= `max_quote_age`; tanpa jaringan (aman di `oms.lock`)."""
+        base, quote = self.pair(symbol)
+        key = self._key(base, quote, self.settings.book_multiples[0])
+        leg = self._cached(key, self.settings.max_quote_age)
+        return None if leg is None else _price(symbol, leg)
 
     def order_book(self, symbol: str, depth: int = 20) -> OrderBook:
+        """Level pertama dari cache feed; level tambahan lewat jalur order (gagal cepat)."""
         base, quote = self.pair(symbol)
         multiples = self.settings.book_multiples[: max(depth, 1)]
-        legs = [self._leg(base, quote, m) for m in multiples]
+        legs = [self._book_leg(base, quote, m, first=i == 0) for i, m in enumerate(multiples)]
         oldest = min(leg.fetched for leg in legs)
         asks, bids = _levels(legs)
         return OrderBook(VENUE, symbol, bids, asks, oldest, oldest)
@@ -198,31 +224,71 @@ class JupiterQuoteSource:
     def swap_quote(
         self, input_symbol: str, output_symbol: str, amount: Decimal, *, exact_out: bool = False
     ) -> SwapQuote:
-        """Quote segar (tanpa cache) untuk satu swap. `amount` = input (ExactIn) atau output."""
+        """Quote segar untuk satu swap lewat jalur order: tidak menunggu, tidak di-retry."""
+        return self._swap_quote(input_symbol, output_symbol, amount, exact_out=exact_out,
+                                lane=self._order_lane, blocking=False)  # fmt: skip
+
+    def sol_price(self) -> Decimal:
+        """Harga SOL dalam dolar dari pasar acuan (bid), untuk menilai fee jaringan."""
+        sol = next((t for t in self.tokens.values() if t.mint == NATIVE_SOL_MINT), None)
+        if sol is None or sol.reference is None:
+            raise UnknownSymbolError("native SOL with a reference symbol must be registered")
+        return self.reference.quote(sol.reference).bid
+
+    # --- ladder ----------------------------------------------------------------------------
+
+    @staticmethod
+    def _key(base: Token, quote: Token, multiple: int) -> tuple[str, int]:
+        return (f"{base.symbol}/{quote.symbol}", multiple)
+
+    def _cached(self, key: tuple[str, int], max_age: timedelta) -> _Leg | None:
+        with self._cache_lock:
+            leg = self._legs.get(key)
+        if leg is None or self._clock() - leg.fetched > max_age:
+            return None
+        return leg
+
+    def _book_leg(self, base: Token, quote: Token, multiple: int, *, first: bool) -> _Leg:
+        key = self._key(base, quote, multiple)
+        # Level pertama dipelihara feed; umurnya dinilai R7/R13 lewat `source_ts` book.
+        leg = self._cached(key, self.settings.max_quote_age if first else self.settings.quote_ttl)
+        return leg or self._fetch_leg(key, base, quote, lane=self._order_lane, blocking=False)
+
+    def _fetch_leg(
+        self, key: tuple[str, int], base: Token, quote: Token, *, lane: RateLane, blocking: bool
+    ) -> _Leg:
+        cost = self.settings.quote_notional * key[1]
+        buy = self._swap_quote(quote.symbol, base.symbol, cost, lane=lane, blocking=blocking)
+        sell = self._swap_quote(base.symbol, quote.symbol, buy.out_amount, lane=lane,
+                                blocking=blocking)  # fmt: skip
+        if buy.out_amount <= 0 or sell.out_amount <= 0:
+            raise MarketDataError(f"empty Jupiter quote for {key[0]}", transient=True)
+        # Disengaja: stempel = leg yang lebih tua (H1b), bukan waktu selesai.
+        fetched = min(buy.received_ts, sell.received_ts)
+        leg = _Leg(buy.in_amount, buy.out_amount, sell.out_amount, fetched)
+        with self._cache_lock:
+            self._legs[key] = leg
+        return leg
+
+    def _swap_quote(  # noqa: PLR0913 - satu permintaan quote: arah, jumlah, jalur
+        self,
+        input_symbol: str,
+        output_symbol: str,
+        amount: Decimal,
+        *,
+        exact_out: bool = False,
+        lane: RateLane,
+        blocking: bool,
+    ) -> SwapQuote:
         source, target = self.tokens[input_symbol], self.tokens[output_symbol]
         units = (target if exact_out else source).to_units(amount)
         if units <= 0:
             raise MarketDataError("swap amount is below one on-chain unit", transient=False)
-        with self._lock:
-            body, received = self._get(source, target, units, exact_out=exact_out)
+        params = {"inputMint": source.mint, "outputMint": target.mint, "amount": str(units),
+                  "swapMode": "ExactOut" if exact_out else "ExactIn",
+                  "slippageBps": str(self.settings.slippage_bps)}  # fmt: skip
+        body, received = self._get(params, lane=lane, blocking=blocking)
         return self._parse(lambda: _swap(source, target, body, received))
-
-    # --- ladder ----------------------------------------------------------------------------
-
-    def _leg(self, base: Token, quote: Token, multiple: int) -> _Leg:
-        key = (f"{base.symbol}/{quote.symbol}", multiple)
-        with self._lock:
-            cached = self._legs.get(key)
-            if cached is not None and self._clock() - cached.fetched < self.settings.quote_ttl:
-                return cached
-            cost = self.settings.quote_notional * multiple
-            buy = self.swap_quote(quote.symbol, base.symbol, cost)
-            sell = self.swap_quote(base.symbol, quote.symbol, buy.out_amount)
-            if buy.out_amount <= 0 or sell.out_amount <= 0:
-                raise MarketDataError(f"empty Jupiter quote for {key[0]}", transient=True)
-            leg = _Leg(buy.in_amount, buy.out_amount, sell.out_amount, buy.received_ts)
-            self._legs[key] = leg
-            return leg
 
     # --- HTTP ------------------------------------------------------------------------------
 
@@ -235,30 +301,36 @@ class JupiterQuoteSource:
             ) from None
 
     def _get(
-        self, source: Token, target: Token, units: int, *, exact_out: bool
+        self, params: dict[str, str], *, lane: RateLane, blocking: bool
     ) -> tuple[Json, datetime]:
-        params = {"inputMint": source.mint, "outputMint": target.mint, "amount": str(units),
-                  "swapMode": "ExactOut" if exact_out else "ExactIn",
-                  "slippageBps": str(self.settings.slippage_bps)}  # fmt: skip
+        # Jalur non-blocking (di bawah oms.lock) tidak pernah tidur: satu percobaan saja.
+        attempts = self._retry.max_attempts if blocking else 1
         last: MarketDataError | None = None
-        for attempt in range(1, self._retry.max_attempts + 1):
+        for attempt in range(1, attempts + 1):
             try:
-                return self._get_once(params)
+                return self._get_once(params, lane=lane, blocking=blocking)
             except MarketDataError as error:
-                if not error.transient or attempt == self._retry.max_attempts:
+                if not error.transient or attempt == attempts:
                     raise
                 last = error
                 self._sleep(min(self._retry.max_delay, self._retry.base_delay * 2 ** (attempt - 1)))
         raise last or MarketDataError("unreachable", transient=False)  # pragma: no cover
 
-    def _get_once(self, params: dict[str, str]) -> tuple[Json, datetime]:
-        self._limiter.acquire()
+    def _get_once(
+        self, params: dict[str, str], *, lane: RateLane, blocking: bool
+    ) -> tuple[Json, datetime]:
+        try:
+            lane.acquire(blocking=blocking)
+        except LaneExhaustedError as exc:
+            raise RateBudgetError(str(exc)) from None
         try:
             response = self._client.get(f"{self._base_url}{QUOTE_PATH}", params=params)
         except httpx.TransportError as exc:
             raise MarketDataError(f"network error: {type(exc).__name__}", transient=True) from None
         received = self._clock()
         status = response.status_code
+        if status == HTTPStatus.TOO_MANY_REQUESTS and not blocking:
+            raise RateBudgetError("Jupiter returned 429 (rate limited)")
         if status != HTTPStatus.OK:
             transient = status == HTTPStatus.TOO_MANY_REQUESTS or status >= 500
             raise MarketDataError(f"Jupiter returned {status}: {_detail(response)}"[:300],
@@ -268,6 +340,13 @@ class JupiterQuoteSource:
         except ValueError:
             raise MarketDataError("malformed response from Jupiter: not JSON",
                                   transient=False) from None  # fmt: skip
+
+
+def _price(symbol: str, leg: _Leg) -> PriceQuote:
+    bid, ask = leg.proceeds / leg.qty, leg.cost / leg.qty
+    if bid > ask:
+        raise MarketDataError(f"crossed Jupiter quote for {symbol}", transient=True)
+    return PriceQuote(VENUE, symbol, bid, ask, (bid + ask) / 2, leg.fetched, leg.fetched)
 
 
 def _detail(response: httpx.Response) -> str:

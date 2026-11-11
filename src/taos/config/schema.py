@@ -179,21 +179,21 @@ class VenueConfig(BaseModel):
         description="DEX: batas price impact/slippage swap pembuka (bps)",
     )
     quote_notional: Money = Field(
-        default=Decimal(100),
+        default=Decimal(500),
         gt=0,
-        description="DEX: ukuran acuan quote bid/ask, dalam token quote",
+        description="DEX: ukuran acuan quote bid/ask dan kedalaman book R13, dalam token quote",
     )
     book_multiples: tuple[StrictInt, ...] = Field(
-        default=(1, 10),
+        default=(1,),
         min_length=1,
         max_length=4,
-        description="DEX: level book sintetis = quote_notional x kelipatan ini (naik)",
+        description="DEX: level book sintetis = quote_notional x kelipatan (budget laju: 1 level)",
     )
     quote_ttl_s: int = Field(
-        default=5,
+        default=10,
         strict=True,
         gt=0,
-        description="DEX: umur cache quote Jupiter (s); hemat batas laju API gratis",
+        description="DEX: umur cache quote Jupiter (s); >= 10 agar muat budget laju API gratis",
     )
     priority_fee_lamports: int = Field(
         default=50_000,

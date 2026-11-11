@@ -43,12 +43,16 @@ class FakeJupiter:
     impact_per_quote: Decimal = Decimal("0.000001")
     statuses: list[int] = field(default_factory=list[int])  # status berikutnya (sekali pakai)
     requests: list[httpx.Request] = field(default_factory=list[httpx.Request])
+    network_down: bool = False
+    exact_out_drift: int = 0  # unit tambahan di outAmount ExactOut (review L1: jumlah tidak cocok)
 
     def client(self) -> httpx.Client:
         return httpx.Client(transport=httpx.MockTransport(self.handle))
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if self.network_down:
+            raise httpx.ReadTimeout("slow", request=request)
         if self.statuses:
             status = self.statuses.pop(0)
             return httpx.Response(status, json={"error": "rate limited", "errorCode": "X"})
@@ -67,7 +71,8 @@ class FakeJupiter:
             base = D(amount).scaleb(-DECIMALS[target])
             notional = base * self.price
             impact = notional * self.impact_per_quote
-            in_units, out_units = _units(notional * (1 + impact), source, ROUND_CEILING), amount
+            in_units = _units(notional * (1 + impact), source, ROUND_CEILING)
+            out_units = amount + self.exact_out_drift
         else:
             value = D(amount).scaleb(-DECIMALS[source])
             selling = source != USDC_MINT  # token selain USDC dihargai `price` (cukup untuk test)

@@ -282,39 +282,54 @@ sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init jup-paper
 `/var/lib/taos/profiles/jup-paper/config.yaml`:
 
 ```yaml
-base_currency: USDC               # = token quote
+base_currency: USDC               # = token quote (pasangan X/SOL tidak didukung)
 equity_allocation: 1000
 venues:
   jup:
     type: paper
     chain: solana                 # penanda venue DEX; bagi Risk Engine tetap spot (long saja)
     slippage_bps: 50              # batas price impact swap pembuka (<= emergency_slippage_pct)
-    quote_notional: 100           # ukuran acuan bid/ask, dalam USDC
-    book_multiples: [1, 10]       # book sintetis: quote 100 dan 1000 USDC (R7/R13)
-    quote_ttl_s: 5                # cache quote; wajib < risk.max_price_age_s
+    quote_notional: 500           # ukuran acuan bid/ask = kedalaman book R13, dalam USDC
+    quote_ttl_s: 10               # cache quote; >= 10 agar muat budget laju API gratis
     priority_fee_lamports: 50000  # + 5000 lamport fee dasar per swap
     tokens:
       SOL:  {mint: So11111111111111111111111111111111111111112, decimals: 9, reference: SOL/USDT}
       USDC: {mint: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v, decimals: 6}
 risk:
+  max_price_age_s: 15             # >= quote_ttl_s + marketdata.poll_interval_s + 2
+  stop_attach_timeout_s: 15       # >= quote_ttl_s + 1 + 2 (feed guardian)
   allowlist:
-    jup: [SOL/USDC]
+    jup: [SOL/USDC]               # satu simbol per venue Jupiter (budget laju)
 ```
 
 - **Stop di DEX hanya dijaga stop guardian dan hanya bekerja selama Pi (layanan `taos run`)
   hidup.** DEX tidak punya stop native: bila Pi mati, listrik padam, atau jaringan putus, tidak
   ada yang menutup posisi. Karena itu R8 membatasi order ke 1% ekuitas.
+- **Budget laju.** API quote Jupiter gratis ~5 permintaan per 10 detik. TAOS membaginya: 3 untuk
+  feed harga + feed guardian (quote di-cache `quote_ttl_s`, 2 permintaan per pembaruan) dan 2
+  untuk order (quote fill). Jalur order tidak pernah menunggu: bila habis, order ditahan
+  (`VenueBackoffError`, tidak ada swap) dan dicoba lagi nanti, sehingga feed guardian tidak
+  pernah kelaparan. `taos doctor`/loader menolak config yang tidak muat (lebih dari satu simbol,
+  `quote_ttl_s` < 10, book lebih dari satu level, batas basi terlalu ketat).
 - Hanya order market (swap). Fill = quote Jupiter untuk ukuran order sebenarnya: beli ExactOut
-  (qty SOL pasti), jual ExactIn. Order pembuka ditolak bila price impact > `slippage_bps`;
-  exit (guardian/panic) memakai batas `risk.emergency_slippage_pct`. Short dan jual melebihi
-  saldo ditolak; qty dibulatkan ke unit on-chain (lamport).
-- Fee jaringan (5000 + `priority_fee_lamports` lamport) dikonversi ke USDC dengan harga SOL dan
-  dicatat sebagai fee USDC per fill. Fee pool/route sudah ada di dalam quote Jupiter.
+  (qty SOL pasti), jual ExactIn; jumlah yang dikutip harus sama persis dengan qty. ExactOut lebih
+  sering tidak punya rute daripada ExactIn, jadi beli bisa ditolak "no route" lebih sering.
+- Order pembuka ditolak bila price impact atau deviasi dari mid > `slippage_bps`. Exit
+  (guardian/panic) hanya dinilai dari price impact terhadap `risk.emergency_slippage_pct` (mid
+  ter-cache bisa tertinggal saat crash). Exit yang terlalu besar diisi sebagian (potongan terbesar
+  yang muat batas); guardian menutup sisanya di putaran berikutnya. Exit yang tetap gagal menunggu
+  2, 4, 8 ... maks 30 detik per simbol sebelum mencoba lagi; kegagalan exit menyalakan kill switch
+  seperti biasa (order baru berhenti).
+- Bid adalah quote jual round-trip (beli lalu jual ukuran acuan), jadi stop guardian (bid <= stop)
+  terpicu kira-kira setengah spread round-trip lebih awal dari harga tengah: konservatif.
+- Kedalaman book untuk R13 = `quote_notional`, bukan kedalaman pool: order dibatasi
+  `max_book_share_pct` x `quote_notional` (default 5% x 500 = 25 USDC) walau pool jauh lebih
+  dalam. Naikkan `quote_notional` bila perlu order lebih besar (bid/ask jadi sedikit lebih lebar).
+- Fee jaringan (5000 + `priority_fee_lamports` lamport) dikonversi ke USDC (harga SOL dari fill,
+  atau dari pasar acuan untuk pasangan non-SOL) dan dicatat sebagai fee USDC per fill. Fee
+  pool/route sudah ada di dalam quote Jupiter.
 - Token wajib terdaftar di `tokens` (mint, decimals; token base juga `reference`); SOL native
   wajib ada karena fee dibayar dalam SOL. Simbol yang tidak terdaftar ditolak.
-- Batas laju API gratis Jupiter sekitar 5 permintaan per 10 detik: satu simbol per profil. Quote
-  bid/ask = 2 permintaan per `quote_ttl_s`, book penuh hanya saat order dinilai, fill 1
-  permintaan. 429 dicoba ulang dengan backoff; data basi berarti order ditolak (fail-closed).
 - `taos backtest` memakai candle acuan dengan fee/slippage konstan (`--fee-bps`, mis. 30, dan
   `--slippage-bps`); price impact Jupiter historis tidak tersedia (tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@jup-paper`.

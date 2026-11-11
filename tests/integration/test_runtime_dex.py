@@ -8,7 +8,7 @@ from taos.config.loader import load_config
 from taos.config.profile import ProfilePaths, init_profile
 from taos.config.schema import TaosConfig
 from taos.domain.onchain import Token
-from taos.domain.types import Candle, OrderIntent
+from taos.domain.types import Candle, OrderIntent, PriceQuote
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.jupiter import JupiterQuoteSource, JupiterSettings
 from taos.runtime import build_paper_runtime, dex_tokens, public_source
@@ -25,13 +25,14 @@ venues:
     type: paper
     chain: solana
     slippage_bps: 80
-    quote_notional: 50
-    book_multiples: [1, 20]
+    quote_notional: 400
     priority_fee_lamports: 10000
     tokens:
       SOL: {{mint: {SOL_MINT}, decimals: 9, reference: SOL/USDT}}
       USDC: {{mint: {USDC_MINT}, decimals: 6}}
 risk:
+  max_price_age_s: 15
+  stop_attach_timeout_s: 15
   allowlist:
     jup: [{SYMBOL}]
 """
@@ -60,6 +61,9 @@ class Reference:
         return [Candle("binance", symbol, timeframe, start + timedelta(hours=i), D(100), D(101),
                        D(99), D(100), D(5)) for i in range(limit)]  # fmt: skip
 
+    def quote(self, symbol: str) -> PriceQuote:
+        raise AssertionError("SOL/USDC values its fee at the fill price")
+
 
 def _profile() -> ProfilePaths:
     paths = init_profile("jup").paths
@@ -74,8 +78,8 @@ def test_public_source_for_dex_profile_is_jupiter_with_reference_candles() -> No
     assert isinstance(source, JupiterQuoteSource)
     assert isinstance(source.reference, BinancePublicSource)
     assert source.settings == JupiterSettings(
-        quote_notional=D(50), book_multiples=(1, 20), quote_ttl=timedelta(seconds=5),
-        slippage_bps=80, min_notional=D(1),
+        quote_notional=D(400), book_multiples=(1,), quote_ttl=timedelta(seconds=10),
+        slippage_bps=80, min_notional=D(1), max_quote_age=timedelta(seconds=15),
     )  # fmt: skip
     assert dex_tokens(config.venues["jup"])["SOL"].decimals == 9
 
@@ -108,7 +112,7 @@ def test_guardian_closes_dex_position_when_price_drops() -> None:
         assert runtime.venue.balances()["SOL"].free == D("0.09")
 
         fake.price = D(96)
-        clock.now += timedelta(seconds=6)  # cache quote kedaluwarsa
+        clock.now += timedelta(seconds=11)  # cache quote (TTL 10 s) kedaluwarsa
         runtime.guardian_feed.poll_once()
         runtime.guardian.tick()
 

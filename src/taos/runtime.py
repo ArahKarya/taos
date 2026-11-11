@@ -233,7 +233,7 @@ def public_source(
         return JupiterQuoteSource(
             dex_tokens(venue),
             binance,
-            settings=jupiter_settings(venue),
+            settings=jupiter_settings(venue, max_quote_age_s=config.risk.max_price_age_s),
             base_url=venue.base_url or JUPITER_BASE_URL,
             clock=clock,
         )
@@ -247,8 +247,9 @@ def dex_tokens(venue: VenueConfig) -> dict[str, Token]:
     }
 
 
-def jupiter_settings(venue: VenueConfig) -> JupiterSettings:
+def jupiter_settings(venue: VenueConfig, *, max_quote_age_s: int) -> JupiterSettings:
     return JupiterSettings(
+        max_quote_age=timedelta(seconds=max_quote_age_s),
         quote_notional=venue.quote_notional,
         book_multiples=venue.book_multiples,
         quote_ttl=timedelta(seconds=venue.quote_ttl_s),
