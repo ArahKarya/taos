@@ -127,6 +127,8 @@ class FakeChain:
     unfinalized: set[str] = field(default_factory=set[str])  # belum/tidak terlihat di finalized
     account_calls: list[list[str]] = field(default_factory=list[list[str]])
     bad_ata: AccountState | None = None  # pengganti ATA USDC (mis. pemilik salah)
+    finalized_calls: list[str] = field(default_factory=list[str])  # getTransaction(finalized)
+    extra_units: dict[str, int] = field(default_factory=dict[str, int])  # akun token bukan ATA
 
     def __post_init__(self) -> None:
         self.sleep = self.clock.sleep
@@ -146,6 +148,8 @@ class FakeChain:
         return SignatureStatus(500, "confirmed", None if err is None else str(err))  # pyright: ignore[reportUnknownArgumentType]
 
     def get_transaction(self, signature: str, commitment: Commitment | None = None) -> Json | None:
+        if commitment == "finalized":
+            self.finalized_calls.append(signature)
         if self.tx_error is not None:
             raise self.tx_error
         if commitment == "finalized" and signature in self.unfinalized:
@@ -202,11 +206,18 @@ class FakeChain:
         return self.lamports
 
     def token_balances(self, owner: str, mint: str) -> tuple[TokenAccount, ...]:
-        if mint == JUP_MINT:
-            return (TokenAccount(JUP_ATA, JUP_MINT, self.jup_units, 6),)
-        if mint != USDC_MINT:
+        """getTokenAccountsByOwner palsu: ATA + akun bukan-ATA (`extra_units`)."""
+        held = {USDC_MINT: (USDC_ATA, self.usdc_units, 6), JUP_MINT: (JUP_ATA, self.jup_units, 6),
+                NATIVE_MINT: ("OwnerWsolAta", self.wsol_units, 9)}  # fmt: skip
+        if mint not in held:
             return ()
-        return (TokenAccount(USDC_ATA, USDC_MINT, self.usdc_units, 6),)
+        address, units, decimals = held[mint]
+        found = (
+            [TokenAccount(address, mint, units, decimals)] if units or mint != NATIVE_MINT else []
+        )
+        if mint in self.extra_units:
+            found.append(TokenAccount("OwnerAuxAccount", mint, self.extra_units[mint], decimals))
+        return tuple(found)
 
     def accounts(self, pubkeys: Sequence[str]) -> tuple[AccountState | None, ...]:
         """getMultipleAccounts palsu; alamat pertama = wallet (urutan yang dipakai venue).

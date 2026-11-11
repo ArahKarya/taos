@@ -21,11 +21,12 @@ from taos.domain.types import Side
 from taos.journal.decimal_codec import from_db, from_db_optional, to_db, to_db_optional
 
 SwapStatus = Literal["pending", "confirmed", "failed", "expired", "rejected"]
-Finality = Literal["unchecked", "finalized", "suspect"]
+Finality = Literal["unchecked", "finalized", "suspect", "unverified", "legacy"]
 _COLUMNS = (
     "venue, client_order_id, symbol, side, qty, input_mint, output_mint, in_units,"
     " min_out_units, signature, blockhash, last_valid_block_height, status, reason, filled_qty,"
-    " price, fee, fee_asset, slot, created_at, settled_at, finality"
+    " price, fee, fee_asset, slot, created_at, settled_at, finality, finality_misses,"
+    " finality_alerted"
 )
 
 
@@ -74,6 +75,8 @@ class SwapRow:
     settled_at: datetime | None
     failed_fee: SwapFee | None = None
     finality: Finality = "unchecked"
+    finality_misses: int = 0
+    finality_alerted: bool = False
 
     @property
     def client_order_id(self) -> str:
@@ -116,9 +119,16 @@ class SwapStore:
             r for r in self.with_status("confirmed") if r.settled_at and r.settled_at >= since
         )
 
-    def unchecked_fills(self) -> tuple[SwapRow, ...]:
-        """Fill confirmed yang belum dicek ulang di finalized."""
-        return tuple(r for r in self.with_status("confirmed") if r.finality == "unchecked")
+    def finality_candidates(self, limit: int, max_misses: int = 5) -> tuple[SwapRow, ...]:
+        """Fill yang masih perlu dicek di finalized, terlama dulu, paling banyak `limit`: belum
+        diputuskan, atau suspect yang masih dicek ulang / peringatannya belum terkirim."""
+        rows = self._conn.execute(
+            f"SELECT {_COLUMNS} FROM solana_swaps WHERE venue = ? AND status = 'confirmed'"  # noqa: S608
+            " AND (finality = 'unchecked' OR (finality = 'suspect' AND (finality_misses < ?"
+            " OR finality_alerted = 0))) ORDER BY settled_at, created_at LIMIT ?",
+            (self._venue, max_misses, limit),
+        ).fetchall()
+        return tuple(_row(r) for r in rows)
 
     def failed_fees(self) -> dict[str, Decimal]:
         """Total fee swap FAILED per aset (tidak dibukukan OMS; lihat docstring modul)."""
@@ -138,14 +148,26 @@ class SwapStore:
         )
         return replace(row, reason=reason)
 
-    def mark_finality(self, row: SwapRow, finality: Finality, note: str = "") -> SwapRow:
-        reason = f"{row.reason}; finality: {note}".lstrip("; ") if note else row.reason
+    def mark_finality(
+        self, row: SwapRow, finality: Finality, note: str = "", *, misses: int | None = None
+    ) -> SwapRow:
+        """Simpan hasil cek finalized. Catatan baru ditambahkan ke `reason` (sekali per isi)."""
+        fresh = note and f"finality: {note}" not in row.reason
+        reason = f"{row.reason}; finality: {note}".lstrip("; ") if fresh else row.reason
+        count = row.finality_misses if misses is None else misses
         self._conn.execute(
-            "UPDATE solana_swaps SET finality = ?, reason = ? WHERE venue = ?"
+            "UPDATE solana_swaps SET finality = ?, reason = ?, finality_misses = ? WHERE venue = ?"
             " AND client_order_id = ? AND status = 'confirmed'",
-            (finality, reason, self._venue, row.client_order_id),
+            (finality, reason, count, self._venue, row.client_order_id),
         )
-        return replace(row, finality=finality, reason=reason)
+        return replace(row, finality=finality, reason=reason, finality_misses=count)
+
+    def mark_alerted(self, row: SwapRow) -> SwapRow:
+        self._conn.execute(
+            "UPDATE solana_swaps SET finality_alerted = 1 WHERE venue = ? AND client_order_id = ?",
+            (self._venue, row.client_order_id),
+        )
+        return replace(row, finality_alerted=True)
 
     def insert_rejected(self, order: SwapOrder, reason: str) -> SwapRow:
         return self._insert(order, "rejected", reason)
@@ -209,7 +231,7 @@ class SwapStore:
 def _row(row: tuple[object, ...]) -> SwapRow:
     (venue, cid, symbol, side, qty, input_mint, output_mint, in_units, min_out, signature,
      blockhash, last_valid, status, reason, filled, price, fee, fee_asset, slot, created,
-     settled, finality) = row  # fmt: skip
+     settled, finality, misses, alerted) = row  # fmt: skip
     order = SwapOrder(str(cid), str(symbol), cast("Side", side), from_db(str(qty)),
                       str(input_mint), str(output_mint), int(str(in_units)),
                       int(str(min_out)))  # fmt: skip
@@ -227,4 +249,5 @@ def _row(row: tuple[object, ...]) -> SwapRow:
         created_at=datetime.fromisoformat(str(created)),
         settled_at=datetime.fromisoformat(str(settled)) if settled else None,
         failed_fee=failed_fee, finality=cast("Finality", finality),
+        finality_misses=int(cast("int", misses)), finality_alerted=bool(alerted),
     )  # fmt: skip

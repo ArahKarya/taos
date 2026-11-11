@@ -86,10 +86,14 @@ from taos.venues.solana_confirm import (
     await_confirmation,
 )
 from taos.venues.solana_fills import TxBalanceChanges, fills_from_transaction
-from taos.venues.solana_finality import DEFAULT_MARGIN_SLOTS, FinalityRpc, check_finality
+from taos.venues.solana_finality import DEFAULT_MARGIN_SLOTS, FinalityChecker, FinalityRpc
 from taos.venues.solana_jupiter import PINNED_DEXES, BuiltSwap
 from taos.venues.solana_swaps import SwapFee, SwapFill, SwapOrder, SwapRow, SwapStore
-from taos.venues.solana_wallet import AccountsRpc, read_balances
+from taos.venues.solana_wallet import (
+    OwnerTokensRpc,
+    outside_ata_warnings,
+    read_balances,
+)
 
 _log = logging.getLogger("taos.venues.solana")
 _ZERO = Decimal(0)
@@ -134,7 +138,7 @@ class TxSigner(Protocol):
     def sign(self, unsigned_tx_b64: str, context: SignContext) -> str: ...
 
 
-class DexRpc(ConfirmationRpc, AccountsRpc, FinalityRpc, Protocol):
+class DexRpc(ConfirmationRpc, OwnerTokensRpc, FinalityRpc, Protocol):
     def send_transaction(self, signed_tx_b64: str) -> str: ...
 
 
@@ -194,6 +198,8 @@ class SolanaDexVenue:
         self._notify = notify
         self._alerted: set[str] = set()
         self._failures: dict[str, tuple[int, datetime]] = {}
+        self._finality = FinalityChecker(name, rpc=rpc, store=store, clock=clock, notify=notify,
+                                         margin_slots=settings.finality_margin_slots)  # fmt: skip
 
     # --- Venue: informasi ------------------------------------------------------------------
 
@@ -241,26 +247,16 @@ class SolanaDexVenue:
         return tuple(self._fill(row) for row in self._store.confirmed_since(since))
 
     def _check_finality(self) -> None:
-        """Fill confirmed yang hilang/berubah di finalized: tandai + peringatan, posisi tetap."""
-        margin = self._settings.finality_margin_slots
-        for row in self._store.unchecked_fills():
-            signature = row.signature or ""
-            slot = row.fill.slot if row.fill is not None else 0
-            try:
-                verdict = check_finality(self._rpc, signature, slot, margin_slots=margin)
-            except Exception as exc:
-                _log.warning("finality of swap %s unavailable: %s", signature, exc)
-                continue
-            if verdict is None:
-                continue
-            self._store.mark_finality(row, verdict.finality, verdict.note)
-            if verdict.finality == "suspect":
-                self._alert(f"finality:{signature}", (
-                    f"{self.name}: swap {row.client_order_id} ({signature}) was recorded as filled"
-                    f" at confirmed but is suspect at finalized: {verdict.note}. The journal"
-                    " position was NOT changed; check the wallet and reconciliation, then"
-                    " `taos baseline` if the balance really differs"
-                ))  # fmt: skip
+        """Fill confirmed yang hilang/berubah di finalized: tandai + peringatan, posisi tetap.
+        Terbatas per panggilan (`solana_finality`); error apa pun tidak menggagalkan sinkron."""
+        try:
+            self._finality.run()
+        except Exception:
+            _log.exception("finality check failed; retried on the next sync")
+
+    def token_account_warnings(self) -> tuple[str, ...]:
+        """Saldo token di akun milik wallet yang BUKAN ATA (tidak dihitung `balances`)."""
+        return outside_ata_warnings(self._rpc, self.wallet, self._source.tokens)
 
     def cancel(self, client_order_id: str) -> VenueAck:
         row = self._store.get(client_order_id)
@@ -457,9 +453,9 @@ class SolanaDexVenue:
             self._alert(f"funds:{row.signature}", (
                 f"{self.name}: swap {row.client_order_id} ({row.signature}) was refused by the RPC"
                 " preflight: insufficient_funds (not enough SOL for the network fee/rent, or not"
-                " enough of the input token). Nothing was broadcast; the order stays pending"
-                " until its blockhash expires (~1-2 min) and then ends EXPIRED, with no second"
-                " swap meanwhile. Check balances and fund the wallet before trading again"
+                " enough of the input token): this call did not broadcast; the order stays"
+                " pending until the blockhash expires (~1-2 min) and then ends EXPIRED, with no"
+                " second swap meanwhile. Check balances and fund the wallet before trading again"
             ))  # fmt: skip
         return noted
 

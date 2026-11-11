@@ -11,6 +11,7 @@ kill/panic tidak bisa menjual posisi DEX: venue menolak setiap swap dan operator
 posisi DEX secara manual (catatan startup dan `swaps_disabled_notice` menyebutkannya).
 """
 
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ from taos.venues.solana_selftest import (
 from taos.venues.solana_swaps import SwapStore
 
 EXPECTED_GENESIS = {"devnet": DEVNET_GENESIS, "mainnet": MAINNET_GENESIS}
+_log = logging.getLogger("taos.venues.solana")
 
 
 class LiveSolanaRpc(DexRpc, Protocol):
@@ -148,7 +150,19 @@ def connect_solana(  # noqa: PLR0913 - keyword-only selain identitas, injeksi te
                            rpc=parts.rpc, store=SwapStore(connection, name, clock=clock),
                            settings=settings, clock=clock, notify=notify)  # fmt: skip
     state = "ENABLED" if enabled else "DISABLED (orders are refused; close DEX positions manually)"
-    return venue, f"Solana {venue_config.cluster} wallet {wallet}; live swaps {state}"
+    note = f"Solana {venue_config.cluster} wallet {wallet}; live swaps {state}"
+    return venue, note + "".join(f"; WARNING {w}" for w in _token_account_warnings(name, venue))
+
+
+def _token_account_warnings(name: str, venue: SolanaDexVenue) -> tuple[str, ...]:
+    """Sekali saat start: saldo token di luar ATA tidak dihitung `balances` (diperingatkan)."""
+    try:
+        warnings = venue.token_account_warnings()
+    except VenueError as exc:
+        warnings = (f"token account check skipped: {exc}",)
+    for warning in warnings:
+        _log.warning("%s: %s", name, warning)
+    return warnings
 
 
 def _check_cluster(name: str, venue_config: VenueConfig, rpc: LiveSolanaRpc) -> None:

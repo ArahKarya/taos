@@ -330,6 +330,20 @@ def status_command(
         )
     for venue, outcome in result.reconciliation.items():
         _echo_reconciliation(profile, venue, outcome)
+    _echo_unbooked_fees(profile)
+
+
+def _echo_unbooked_fees(profile: str) -> None:
+    """Fee swap Solana FAILED yang tidak dibukukan OMS (dibaca dari tabel swap, tanpa RPC)."""
+    from taos.dex_ops import unbooked_fee_lines  # noqa: PLC0415
+
+    try:
+        lines = unbooked_fee_lines(profile)
+    except (ConfigError, ProfileError, OSError) as exc:
+        typer.echo(f"unbooked swap fees unavailable: {exc}")
+        return
+    for line in lines:
+        typer.echo(line)
 
 
 @app.command("memory")
@@ -452,6 +466,21 @@ def dex_swaps_command(profile: ProfileOption) -> None:
     burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
     if burned:
         typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
+    _echo_token_account_check(profile)
+
+
+def _echo_token_account_check(profile: str) -> None:
+    """Saldo token di luar ATA wallet: diperingatkan, tidak pernah dihitung diam-diam."""
+    from taos.dex_ops import token_account_check  # noqa: PLC0415
+    from taos.signer.client import SignerUnavailableError  # noqa: PLC0415
+
+    try:
+        warnings = token_account_check(profile)
+    except (SignerUnavailableError, VenueError, RuntimeConfigError) as exc:
+        typer.echo(f"token account check skipped: {exc}")
+        return
+    for warning in warnings:
+        typer.echo(f"warning: {warning}")
 
 
 @dex_app.command("resolve")

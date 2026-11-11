@@ -20,7 +20,13 @@ from taos.runtime import RuntimeConfigError
 from taos.venues.base import OrderRequest
 from taos.venues.solana_selftest import MAINNET_GENESIS, SelftestRefusedError
 from tests.acceptance.test_s8_dex import REGISTRY, RISK, DevnetChain, _source
-from tests.integration.venues.solana_live_fakes import Clock, FakeBuilder, FakeChain, FakeSigner
+from tests.integration.venues.solana_live_fakes import (
+    USDC_MINT,
+    Clock,
+    FakeBuilder,
+    FakeChain,
+    FakeSigner,
+)
 from tests.unit.marketdata.jupiter_fake import FakeJupiter
 
 D = Decimal
@@ -97,6 +103,23 @@ def test_both_flags_enable_live_swaps() -> None:
     runtime.close()
 
     assert "live swaps ENABLED" in note
+    assert "WARNING" not in note
+
+
+def test_start_warns_about_tokens_outside_the_ata() -> None:
+    _profile("    cluster: mainnet\n")
+    clock = Clock()
+    chain = FakeChain(clock, genesis=MAINNET_GENESIS)
+    chain.extra_units[USDC_MINT] = 5_000_000  # USDC di akun token bukan ATA
+    parts = SolanaParts(FakeSigner(), chain, FakeBuilder())
+    runtime, note = build_live_runtime(
+        "sl", source=_source(FakeJupiter(), clock), clock=clock, with_cache=False,
+        solana_factory=lambda _p, _v: parts,
+    )  # fmt: skip
+    runtime.close()
+
+    assert "WARNING USDC" in note
+    assert "NOT counted" in note
 
 
 def test_selftest_uses_the_profile_rpc_and_refuses_mainnet() -> None:

@@ -8,13 +8,14 @@ from typer.testing import CliRunner
 from taos import operator
 from taos.cli import app
 from taos.config.profile import init_profile, profile_paths
-from taos.dex_ops import DexOpsError, list_swaps, resolve_swap
+from taos.dex_ops import DexOpsError, list_swaps, resolve_swap, token_account_check
 from taos.journal import db
 from taos.venues.solana_swaps import SwapFee, SwapFill, SwapOrder, SwapStore
 from tests.acceptance.test_s8_dex import REGISTRY, RISK
 from tests.integration.venues.solana_live_fakes import (
     LAST_VALID,
     USDC_MINT,
+    WALLET,
     Clock,
     Effect,
     FakeChain,
@@ -164,3 +165,45 @@ def test_cli_lists_unbooked_failed_fees_and_suspect_fills(chain: FakeChain) -> N
     assert listed.exit_code == 0
     assert "not booked in journal PnL): 0.000025 SOL" in listed.output
     assert "[SUSPECT at finalized]" in listed.output
+
+
+def test_resolve_failed_records_the_fee_when_it_landed_with_an_error(chain: FakeChain) -> None:
+    chain.land(sig(1), Effect(0, 0, err={"InstructionError": [3, {"Custom": 6001}]}))
+
+    note = resolve_swap(PROFILE, "c1", as_="failed", yes=True, rpc=chain)
+
+    assert "err=" in note
+    paths = profile_paths(PROFILE)
+    connection = db.open_database(paths.trades_db, "trades")
+    try:
+        row = SwapStore(connection, "jup", clock=Clock()).get("c1")
+    finally:
+        connection.close()
+    assert row is not None
+    assert row.status == "failed"
+    assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")
+
+
+def test_status_shows_unbooked_failed_swap_fees(chain: FakeChain) -> None:
+    paths = profile_paths(PROFILE)
+    connection = db.open_database(paths.trades_db, "trades")
+    store = SwapStore(connection, "jup", clock=Clock())
+    pending = store.get("c1")
+    assert pending is not None
+    store.finish(pending, "failed", reason="failed on-chain", fee=SwapFee(D("0.000025"), "SOL"))
+    connection.close()
+
+    result = CliRunner().invoke(app, ["status", "--profile", PROFILE])
+
+    assert result.exit_code == 0, result.output
+    assert "jup: fees of failed swaps not booked in PnL: 0.000025 SOL" in result.output
+
+
+def test_dex_swaps_warns_about_token_accounts_outside_the_ata(chain: FakeChain) -> None:
+    assert token_account_check(PROFILE, rpc=chain, wallet=WALLET) == ()
+    chain.extra_units[USDC_MINT] = 5_000_000
+
+    warnings = token_account_check(PROFILE, rpc=chain, wallet=WALLET)
+
+    assert len(warnings) == 1
+    assert "USDC" in warnings[0]

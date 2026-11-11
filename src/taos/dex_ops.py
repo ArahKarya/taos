@@ -15,16 +15,21 @@ sebelum menulis, butuh `--yes`, dan alasan + hasil cek dicatat di baris swap (`r
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 from taos.config.loader import load_config
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
+from taos.domain.onchain import NATIVE_SOL_MINT, from_units
 from taos.journal import db
 from taos.live_solana import is_solana, resolve_rpc_url
-from taos.runtime import ProfileBusyError, profile_lock
-from taos.venues.solana_rpc import SignatureStatus, SolanaRpc
-from taos.venues.solana_swaps import SwapFill, SwapRow, SwapStore
+from taos.runtime import ProfileBusyError, dex_tokens, profile_lock
+from taos.signer.client import SignerClient
+from taos.venues.base import VenueError
+from taos.venues.solana_codec import SOL_DECIMALS, strict_int
+from taos.venues.solana_rpc import Commitment, SignatureStatus, SolanaRpc
+from taos.venues.solana_swaps import SwapFee, SwapFill, SwapRow, SwapStore
+from taos.venues.solana_wallet import OwnerTokensRpc, outside_ata_warnings
 
 Resolution = Literal["failed", "confirmed"]
 
@@ -37,6 +42,10 @@ class StatusRpc(Protocol):
     def signature_status(self, signature: str) -> SignatureStatus | None: ...
 
     def is_blockhash_valid(self, blockhash: str) -> bool: ...
+
+    def get_transaction(
+        self, signature: str, commitment: Commitment | None = None
+    ) -> dict[str, object] | None: ...
 
 
 @dataclass(frozen=True)
@@ -129,11 +138,63 @@ def _resolve(  # noqa: PLR0913 - konteks profil + permintaan
             quote = row.order.symbol.partition("/")[2]  # fee operator dalam token quote
             fill = SwapFill(qty, price, request.fee, quote, 0)
             store.finish(row, "confirmed", reason=reason, fill=fill)
+        elif note.startswith("landed"):  # mendarat dengan error: fee jaringan terbakar
+            fee = _landed_fee(client, row.signature, config, name)
+            store.finish(row, "failed", reason=reason, fee=fee)
         else:
             store.finish(row, "expired", reason=reason)
         return note
     finally:
         connection.close()
+
+
+def _landed_fee(rpc: StatusRpc, signature: str, config: TaosConfig, name: str) -> SwapFee | None:
+    """Fee transaksi FAILED dari meta (dalam SOL: CLI tidak punya harga SOL). Fee payer swap
+    TAOS selalu wallet signer (kebijakan signer). Tak terbaca = None (dicatat tanpa fee)."""
+    try:
+        tx = rpc.get_transaction(signature)
+        meta = tx.get("meta") if tx is not None else None
+        if not isinstance(meta, dict):
+            return None
+        lamports = strict_int(cast("dict[str, object]", meta).get("fee"), "fee")
+    except VenueError:
+        return None
+    sol = next((s for s, t in dex_tokens(config.venues[name]).items()
+                if t.mint == NATIVE_SOL_MINT), "SOL")  # fmt: skip
+    return SwapFee(from_units(lamports, SOL_DECIMALS), sol)
+
+
+def unbooked_fee_lines(profile: str) -> tuple[str, ...]:
+    """Untuk `taos status`: total fee swap FAILED per venue Solana (tidak masuk PnL journal)."""
+    paths = profile_paths(profile)
+    config = load_config(paths.config)
+    names = [n for n, v in config.venues.items() if is_solana(v)]
+    if not names:
+        return ()
+    connection = db.open_database(paths.trades_db, "trades")
+    try:
+        lines: list[str] = []
+        for name in names:
+            fees = SwapStore(connection, name, clock=_utcnow).failed_fees()
+            if fees:
+                total = ", ".join(f"{amount} {asset}" for asset, amount in sorted(fees.items()))
+                lines.append(f"{name}: fees of failed swaps not booked in PnL: {total}")
+        return tuple(lines)
+    finally:
+        connection.close()
+
+
+def token_account_check(
+    profile: str, *, rpc: OwnerTokensRpc | None = None, wallet: str | None = None
+) -> tuple[str, ...]:
+    """Peringatan saldo token di luar ATA wallet (lihat `solana_wallet.outside_ata_warnings`).
+    Wallet dari `taos signer` (harus berjalan); RPC dibuat sesudahnya."""
+    paths = profile_paths(profile)
+    config = load_config(paths.config)
+    name = _venue(config)
+    owner = wallet or SignerClient.for_profile(paths).pubkey()
+    client = rpc or SolanaRpc(resolve_rpc_url(paths, config.venues[name]))
+    return outside_ata_warnings(client, owner, dex_tokens(config.venues[name]))
 
 
 def _recheck(rpc: StatusRpc, row: SwapRow, as_: Resolution) -> str:
