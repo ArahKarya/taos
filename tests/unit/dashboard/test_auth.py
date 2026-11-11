@@ -68,3 +68,22 @@ def test_session_store_is_bounded() -> None:
     auth.new_session(("a",))
 
     assert auth.check_session(first) == ()
+
+
+def test_failure_store_is_bounded_lru() -> None:
+    auth = _auth(Clock(), max_failures=1, max_clients=2)
+    for client in ("10.0.0.1", "10.0.0.2", "10.0.0.3"):
+        auth.record_failure(client)
+
+    assert not auth.blocked("10.0.0.1")  # tergusur paling lama
+    assert auth.blocked("10.0.0.3")
+
+
+def test_ipv6_clients_are_keyed_by_64_prefix() -> None:
+    auth = _auth(Clock(), max_failures=2)
+    auth.record_failure("2001:db8:1:2::1")
+    auth.record_failure("2001:db8:1:2::abcd")
+
+    assert auth.blocked("2001:db8:1:2:ffff::9")
+    assert not auth.blocked("2001:db8:1:3::1")
+    assert not auth.blocked("10.0.0.1")

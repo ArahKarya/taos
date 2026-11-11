@@ -43,6 +43,8 @@ RULES = (
     ("taos.dashboard", "taos.rpc"),
     ("taos.dashboard", "taos.oms.oms"),
     ("taos.dashboard", "taos.operator"),
+    # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
+    ("taos.dashboard", "taos.config.secrets"),
 )
 
 

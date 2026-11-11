@@ -1,12 +1,14 @@
 """Token akses, sesi cookie, dan pembatas percobaan gagal dashboard (B46).
 
-Token berasal dari `.env` tiap profil (`DASHBOARD_TOKEN`). Satu token hanya membuka profil yang
-token-nya sama, sehingga token profil paper tidak memperlihatkan profil live. Cookie berisi id
-sesi acak (bukan token), disimpan di memori proses dan kedaluwarsa.
+Token per profil berasal dari `<profil>/dashboard.token` (bukan `.env`, review #138 M3). Satu
+token hanya membuka profilnya sendiri; token ganda antar profil ditolak saat start. Cookie berisi
+id sesi acak (bukan token), disimpan di memori proses, kedaluwarsa, dan bisa mengumpulkan
+beberapa profil bila operator membuka tautan `?token=` tiap profil di browser yang sama.
 """
 
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import threading
 import time
@@ -15,18 +17,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from taos.config.profile import ProfileError, profile_paths
-from taos.config.secrets import SecretsError, load_secrets
+from taos.dashboard.token import TokenFileError, read_token
 
 SESSION_COOKIE = "taos_dash"
-MIN_TOKEN_LENGTH = 20
-
-
-TOKEN_NAME = "DASHBOARD_TOKEN"  # noqa: S105 - nama variabel .env, bukan nilai
-_GENERATE_HINT = "python3 -c 'import secrets; print(secrets.token_urlsafe(32))'"
 
 
 class DashboardError(Exception):
-    """Dashboard tidak boleh start (token tidak ada/lemah, profil tidak ada, bind tidak sah)."""
+    """Dashboard tidak boleh start: token tidak ada/lemah/ganda, profil hilang, bind tidak sah."""
 
 
 def load_tokens(profiles: Sequence[str]) -> dict[str, str]:
@@ -34,23 +31,23 @@ def load_tokens(profiles: Sequence[str]) -> dict[str, str]:
     tokens: dict[str, str] = {}
     for name in profiles:
         try:
-            paths = profile_paths(name)
-            secrets_ = load_secrets(paths.env)
-        except (ProfileError, SecretsError) as exc:
+            tokens[name] = read_token(profile_paths(name))
+        except (ProfileError, TokenFileError) as exc:
             raise DashboardError(f"profile {name!r}: {exc}") from None
-        if not secrets_.has(TOKEN_NAME):
-            raise DashboardError(
-                f"profile {name!r}: {TOKEN_NAME} is not set in {paths.env}; the dashboard never"
-                f" runs without a token. Generate one with: {_GENERATE_HINT}"
-            )
-        token = secrets_.get(TOKEN_NAME)
-        if len(token.strip()) < MIN_TOKEN_LENGTH:
-            raise DashboardError(
-                f"profile {name!r}: {TOKEN_NAME} must be at least {MIN_TOKEN_LENGTH} characters;"
-                f" generate one with: {_GENERATE_HINT}"
-            )
-        tokens[name] = token.strip()
+    _refuse_duplicates(tokens)
     return tokens
+
+
+def _refuse_duplicates(tokens: Mapping[str, str]) -> None:
+    # Token sama di dua profil menghapus isolasi profil (mis. paper membuka live).
+    seen: dict[str, str] = {}
+    for name, token in tokens.items():
+        if token in seen:
+            raise DashboardError(
+                f"profiles {seen[token]!r} and {name!r} use the same token; give each profile"
+                " its own dashboard.token"
+            )
+        seen[token] = name
 
 
 @dataclass(frozen=True)
@@ -63,6 +60,19 @@ def _digest(value: str) -> bytes:
     return hashlib.sha256(value.encode("utf-8")).digest()
 
 
+def client_key(client: str) -> str:
+    """IPv6 dikelompokkan per /64: satu klien biasanya memegang seluruh prefiks itu."""
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return client
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return str(address.ipv4_mapped)
+        return str(ipaddress.ip_network(f"{address}/64", strict=False))
+    return str(address)
+
+
 class Authenticator:
     def __init__(  # noqa: PLR0913 - batas-batas keamanan, semua keyword-only
         self,
@@ -73,6 +83,7 @@ class Authenticator:
         window_s: float = 300,
         session_ttl_s: float = 12 * 3600,
         max_sessions: int = 256,
+        max_clients: int = 4096,
     ) -> None:
         self._tokens = tuple((name, _digest(token)) for name, token in sorted(tokens.items()))
         self._clock = clock
@@ -80,8 +91,9 @@ class Authenticator:
         self._window_s = window_s
         self._session_ttl_s = session_ttl_s
         self._max_sessions = max_sessions
+        self._max_clients = max_clients
         self._lock = threading.Lock()
-        self._failures: dict[str, deque[float]] = {}
+        self._failures: OrderedDict[str, deque[float]] = OrderedDict()
         self._sessions: OrderedDict[str, tuple[tuple[str, ...], float]] = OrderedDict()
 
     def check_token(self, presented: str, client: str) -> AuthResult:
@@ -116,23 +128,28 @@ class Authenticator:
             return profiles
 
     def record_failure(self, client: str) -> None:
+        key = client_key(client)
         with self._lock:
-            attempts = self._failures.setdefault(client, deque())
+            attempts = self._failures.setdefault(key, deque())
+            self._failures.move_to_end(key)
             attempts.append(self._clock())
-            self._prune(client)
+            self._prune(key)
+            while len(self._failures) > self._max_clients:
+                self._failures.popitem(last=False)  # LRU: memori pembatas tetap terbatas
 
     def blocked(self, client: str) -> bool:
+        key = client_key(client)
         with self._lock:
-            self._prune(client)
-            attempts = self._failures.get(client)
+            self._prune(key)
+            attempts = self._failures.get(key)
             return attempts is not None and len(attempts) >= self._max_failures
 
-    def _prune(self, client: str) -> None:
-        attempts = self._failures.get(client)
+    def _prune(self, key: str) -> None:
+        attempts = self._failures.get(key)
         if attempts is None:
             return
         horizon = self._clock() - self._window_s
         while attempts and attempts[0] <= horizon:
             attempts.popleft()
         if not attempts:
-            del self._failures[client]
+            del self._failures[key]

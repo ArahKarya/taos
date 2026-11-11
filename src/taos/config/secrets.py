@@ -28,8 +28,6 @@ KNOWN_SECRETS: Final = (
     # Hyperliquid (F6L, B38): alamat akun utama + private key API wallet (agent) akun itu.
     "HYPERLIQUID_ACCOUNT_ADDRESS",
     "HYPERLIQUID_API_WALLET_KEY",
-    # Dashboard web hanya-baca (F8, B46): token akses wajib, per profil.
-    "DASHBOARD_TOKEN",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),

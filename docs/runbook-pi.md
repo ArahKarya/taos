@@ -358,24 +358,27 @@ hari ini vs budget, dan notice terbaru. Halaman memuat ulang sendiri tiap 15 det
 
 Dashboard **hanya membaca**: tidak ada tombol kill/panic/order, setiap metode selain GET/HEAD
 dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/panic` atau Telegram.
+Dashboard **tidak membaca `.env`** profil: kunci API venue/LLM tidak pernah dimuat ke prosesnya.
 
-1. Buat token (wajib; tanpa token dashboard menolak start) dan simpan di `.env` profil:
+1. Buat token per profil di berkas khusus `dashboard.token` (wajib; tanpa token, token pendek,
+   izin longgar, symlink, atau token yang sama di dua profil, dashboard menolak start):
 
    ```bash
-   python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-   sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
-   #   DASHBOARD_TOKEN=<hasil di atas>
-   sudo -u taos chmod 600 /var/lib/taos/profiles/binance-live/.env
+   sudo -u taos sh -c "umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(32))' \
+     > /var/lib/taos/profiles/binance-live/dashboard.token"
+   sudo -u taos cat /var/lib/taos/profiles/binance-live/dashboard.token   # salin ke password manager
    ```
 
-   Token hanya membuka profil yang token-nya sama. Pakai token berbeda per profil bila profil
-   paper boleh dilihat orang lain tetapi profil live tidak.
+   Berkas harus milik user yang menjalankan dashboard dan berizin 600. Token hanya membuka
+   profilnya sendiri, jadi profil paper boleh dilihat orang lain tanpa membuka profil live.
+   (Versi awal PR ini memakai `DASHBOARD_TOKEN` di `.env`; itu sudah tidak dipakai. Hapus baris
+   itu dari `.env` bila sempat ditambahkan, karena `.env` hanya menerima rahasia yang dikenal.)
 
 2. Jalankan (foreground, Ctrl-C berhenti) atau sebagai layanan:
 
    ```bash
    taos dashboard --profile binance-live                 # 127.0.0.1:8787
-   taos dashboard --profile binance-live --profile paper # beberapa profil
+   taos dashboard --profile binance-live --profile paper # beberapa profil, token masing-masing
    taos dashboard --all                                  # semua profil
    # layanan (satu profil):
    sudo install -m 644 /opt/taos/deploy/taos-dashboard@.service /etc/systemd/system/
@@ -387,12 +390,13 @@ dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/pa
 
    ```bash
    ssh -N -L 8787:127.0.0.1:8787 yay@<pi>
-   # browser laptop: http://127.0.0.1:8787/?token=<DASHBOARD_TOKEN>
+   # browser laptop: http://127.0.0.1:8787/?token=<isi dashboard.token>
    ```
 
    `?token=` hanya sekali: server menukarnya dengan cookie sesi acak (HttpOnly, SameSite=Strict,
-   12 jam) lalu mengalihkan ke `/` agar token hilang dari address bar. Dari skrip:
-   `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/summary.json`.
+   12 jam, hilang saat dashboard restart) lalu mengalihkan ke `/`. Untuk memantau beberapa
+   profil di satu halaman, buka tautan `?token=` tiap profil bergantian di browser yang sama;
+   sesinya digabung. Bila sesi kedaluwarsa, halaman meminta tautan `?token=` dibuka lagi.
 
    **Lewat Tailscale** (tanpa SSH): set alamat Tailscale Pi di config profil pertama, lalu buka
    `http://<ip-tailscale-pi>:8787/?token=...` dari perangkat di tailnet yang sama.
@@ -401,14 +405,42 @@ dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/pa
    dashboard:
      bind: 100.x.y.z   # `tailscale ip -4` di Pi; config hanya menerima loopback atau 100.64.0.0/10
      port: 8787
+     allowed_hosts: [pi.tailnet-xxxx.ts.net]   # opsional: nama MagicDNS bila dibuka lewat nama
    ```
 
-   Alamat lain (LAN, `0.0.0.0`) hanya bisa lewat `--bind` eksplisit di baris perintah dan
-   dicetak peringatan. HTTP polos: jangan pernah membukanya ke internet atau Wi-Fi umum.
+   Header `Host` dibatasi (anti DNS rebinding): hanya loopback, `localhost`, IP bind, atau nama
+   di `allowed_hosts`; selain itu 421. Request yang ditandai browser `Sec-Fetch-Site: cross-site`
+   ditolak 403. Alamat LAN hanya lewat `--bind <ip>` eksplisit (dicetak peringatan); `0.0.0.0`
+   atau `::` butuh tambahan `--allow-wildcard`. Unit systemd hanya mengizinkan koneksi dari
+   loopback dan Tailscale (`IPAddressAllow`); bind LAN butuh override `systemctl edit`.
 
-Catatan: 10 percobaan token gagal dalam 5 menit dari satu alamat membuat alamat itu ditolak (429)
-selama 5 menit. Profil yang DB-nya terkunci, sedang dimigrasi, atau config-nya rusak tampil
-sebagai kotak error; profil lain tetap tampil. Log akses ke stderr/journalctl tidak memuat token.
+**Catatan keamanan**
+
+- **HTTP polos, tanpa flag `Secure`** pada cookie: disengaja. Lewat SSH tunnel lalu lintas
+  terenkripsi SSH, lewat Tailscale terenkripsi WireGuard, dan browser menolak cookie `Secure` di
+  `http://`. Jangan pernah membuka dashboard ke internet atau Wi-Fi umum.
+- **Token di URL awal tercatat di riwayat browser.** Setelah login pertama, hapus entri itu dari
+  riwayat (atau pakai jendela privat). Untuk skrip selalu pakai header:
+  `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/summary.json`. Ganti token
+  (tulis ulang `dashboard.token`, restart dashboard) bila riwayat browser mungkin terbaca orang
+  lain.
+- 10 percobaan token gagal dalam 5 menit dari satu alamat (IPv6 per /64) membuat alamat itu
+  ditolak (429) selama 5 menit. Cookie sesi yang kedaluwarsa tidak dihitung gagal.
+- Koneksi lambat: tiap koneksi diberi waktu 10 detik, maksimum 16 koneksi serentak (kelebihan
+  langsung ditutup), baris permintaan maks 8 KiB dan header maks 16 KiB.
+- Profil yang DB-nya terkunci, sedang dimigrasi, atau config-nya rusak tampil sebagai kotak
+  error (kelas error + pesan tanpa path absolut); profil lain tetap tampil. Log akses ke
+  stderr/journalctl tidak memuat token.
+
+**Opsional: dashboard sebagai user terpisah.** Agar proses dashboard bahkan tidak bisa membaca
+`.env`, jalankan sebagai user lain (mis. `taos-dash`) yang tergabung di grup `taos` dan hanya
+diberi baca ke `config.yaml`, `skills/`, `run.lock`, dan journal; `.env` tetap 600 milik `taos`.
+Berkas `dashboard.token` dibuat milik `taos-dash` (600). Ganti `User=`/`Group=` di unit lewat
+`systemctl edit taos-dashboard@<profil>`. **Caveat WAL:** SQLite tetap perlu menulis `trades.db-shm`
+(memori bersama pembaca) dan bisa perlu membuat `-shm`/`-wal` bila belum ada, walaupun DB dibuka
+`mode=ro`; beri grup itu izin tulis pada kedua berkas tersebut (atau folder profil). Tanpa itu
+profil tampil sebagai kotak error `unable to open database file`. DB utama tetap tidak bisa
+ditulis lewat koneksi `mode=ro`.
 
 ## 7. Upgrade
 

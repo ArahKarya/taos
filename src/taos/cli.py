@@ -457,7 +457,7 @@ def skill_activate_command(
 
 
 @app.command("dashboard")
-def dashboard_command(
+def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     profile: Annotated[
         list[str] | None, typer.Option("--profile", "-p", help="Profil ditampilkan (bisa diulang).")
     ] = None,
@@ -468,11 +468,14 @@ def dashboard_command(
     ] = None,
     port: Annotated[int | None, typer.Option("--port", min=1, max=65535, help="Port HTTP.")] = None,
     refresh: Annotated[int, typer.Option("--refresh", min=5, help="Auto-refresh, detik.")] = 15,
+    allow_wildcard: Annotated[
+        bool, typer.Option("--allow-wildcard", help="Izinkan --bind 0.0.0.0 / ::.")
+    ] = False,
 ) -> None:
-    """Dashboard web hanya-baca (token DASHBOARD_TOKEN dari .env profil wajib)."""
+    """Dashboard web hanya-baca (token wajib di <profil>/dashboard.token, izin 600)."""
     options = dashboard.DashboardOptions(
         profiles=tuple(profile or ()), all_profiles=all_profiles, bind=bind, port=port,
-        refresh_s=refresh,
+        refresh_s=refresh, allow_wildcard=allow_wildcard,
     )  # fmt: skip
     try:
         plan = dashboard.prepare(options)
@@ -486,7 +489,7 @@ def dashboard_command(
             err=True,
         )
     typer.echo(f"Read-only dashboard for {', '.join(plan.app.profiles)} at {plan.url}")
-    typer.echo("Open it with ?token=<DASHBOARD_TOKEN> once, or send 'Authorization: Bearer'.")
+    typer.echo("Open it once with ?token=<dashboard.token>, or send 'Authorization: Bearer'.")
     try:
         dashboard.serve(plan)
     except OSError as exc:

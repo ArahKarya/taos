@@ -1,6 +1,7 @@
 """Satu `ProfileView` per profil. Kegagalan membaca satu profil menjadi kotak error, bukan 500."""
 
 import logging
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -41,8 +42,13 @@ def collect_profile(name: str, options: CollectOptions, now: datetime | None = N
         return ProfileView(name=name, error="unexpected error while reading this profile (see log)")
 
 
+# Path absolut (mis. /var/lib/taos/profiles/x/trades.db) diringkas ke nama berkasnya (L7).
+_ABSOLUTE_PATH = re.compile(r"(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
+
+
 def _describe(exc: BaseException) -> str:
-    return redact(f"{type(exc).__name__}: {exc}")
+    message = _ABSOLUTE_PATH.sub(r"\1", str(exc))
+    return redact(f"{type(exc).__name__}: {message}")
 
 
 def _collect(paths: ProfilePaths, options: CollectOptions, now: datetime) -> ProfileView:

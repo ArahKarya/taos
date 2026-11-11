@@ -184,6 +184,16 @@ def _notices(notices: Sequence[str]) -> str:
     return f"<h3>Recent notices</h3><ul>{items}</ul>"
 
 
+def session_expired_page() -> str:
+    return (
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        f"<title>TAOS dashboard</title><style>{_STYLE}</style></head><body>"
+        "<h1>TAOS dashboard</h1><p>Your session expired or the server restarted."
+        " Open the <code>?token=</code> link again (or send an"
+        " <code>Authorization: Bearer</code> header).</p></body></html>"
+    )
+
+
 def summary_json(views: Sequence[ProfileView], *, now: datetime) -> bytes:
     payload = {
         "generated_at": now.isoformat(),

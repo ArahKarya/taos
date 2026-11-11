@@ -6,7 +6,14 @@
 #   sudo systemctl enable --now taos-dashboard@<profil>
 #
 # Bind mengikuti `dashboard:` di config profil (default 127.0.0.1:8787). Start ditolak bila
-# DASHBOARD_TOKEN belum ada di .env profil.
+# <profil>/dashboard.token (izin 600, milik user layanan ini) belum ada. Dashboard tidak membaca
+# .env profil (kunci API).
+#
+# Opsional, isolasi lebih ketat: jalankan sebagai user terpisah (mis. `taos-dash`) yang hanya
+# punya akses baca ke config.yaml, skills/, dan journal profil, plus berkas dashboard.token
+# miliknya sendiri. Catatan WAL: SQLite tetap butuh menulis berkas `trades.db-shm` (shared
+# memory pembaca) walaupun DB dibuka `mode=ro`; user itu perlu izin tulis pada `-shm`/`-wal`
+# atau folder profil. Lihat runbook untuk langkahnya.
 
 [Unit]
 Description=TAOS read-only dashboard (profile %i)
@@ -28,6 +35,7 @@ UMask=0077
 # Pengerasan. DB dibuka SQLite `mode=ro`; TAOS_HOME tetap rw karena SQLite WAL butuh berkas
 # -shm/-wal di samping DB walaupun pembacanya hanya membaca.
 NoNewPrivileges=yes
+CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
 ReadWritePaths=/var/lib/taos
@@ -35,10 +43,25 @@ PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
+ProtectKernelLogs=yes
 ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
 RestrictSUIDSGID=yes
+RestrictNamespaces=yes
 LockPersonality=yes
-RestrictAddressFamilies=AF_INET AF_INET6
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+# AF_UNIX tetap untuk NSS/journald; AF_INET(6) untuk socket HTTP.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Hanya loopback dan Tailscale (100.64.0.0/10) yang bisa terhubung. Bind LAN lewat --bind
+# membutuhkan override (`systemctl edit`) yang menambah subnet LAN di IPAddressAllow.
+IPAddressDeny=any
+IPAddressAllow=127.0.0.0/8 ::1 100.64.0.0/10
 
 [Install]
 WantedBy=multi-user.target

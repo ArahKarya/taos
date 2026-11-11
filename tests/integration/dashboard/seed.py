@@ -4,6 +4,7 @@ import json
 import sqlite3
 import uuid
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from taos.config.profile import ProfilePaths, init_profile
 from taos.journal import db
@@ -12,6 +13,9 @@ TOKEN = "dash-token-0123456789-abcdefghij"
 API_KEY = "binance-key-SHOULD-NEVER-RENDER-9f8e7d"
 XSS_NAME = '<script>alert("x")</script>'
 XSS_RATIONALE = '<img src=x onerror=alert(1)> & "quoted"'
+# Jam tetap 12:00 WIB: semua baris seed jatuh di hari trading WIB yang sama dengan "now"
+# dashboard, berapa pun jam test dijalankan (sebelumnya flaky di 00:00-00:30 WIB).
+FIXED_NOW = datetime(2026, 11, 11, 5, 0, tzinfo=UTC)
 
 
 def make_profile(name: str, *, token: str | None = TOKEN, config: str = "") -> ProfilePaths:
@@ -20,16 +24,26 @@ def make_profile(name: str, *, token: str | None = TOKEN, config: str = "") -> P
         config or "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n",
         encoding="utf-8",
     )
-    lines = [f"BINANCE_API_KEY={API_KEY}"]
-    if token is not None:
-        lines.append(f"DASHBOARD_TOKEN={token}")
-    paths.env.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    paths.env.write_text(f"BINANCE_API_KEY={API_KEY}\n", encoding="utf-8")
     paths.env.chmod(0o600)
+    if token is not None:
+        write_token(paths, token)
     return paths
 
 
+def token_file(paths: ProfilePaths) -> Path:
+    return paths.root / "dashboard.token"
+
+
+def write_token(paths: ProfilePaths, token: str, mode: int = 0o600) -> Path:
+    path = token_file(paths)
+    path.write_text(token + "\n", encoding="utf-8")
+    path.chmod(mode)
+    return path
+
+
 def _now(offset_min: int = 0) -> str:
-    return (datetime.now(UTC) - timedelta(minutes=offset_min)).isoformat()
+    return (FIXED_NOW - timedelta(minutes=offset_min)).isoformat()
 
 
 def _id() -> str:

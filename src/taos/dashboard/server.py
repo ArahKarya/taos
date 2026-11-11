@@ -1,26 +1,31 @@
 """Server HTTP stdlib dashboard (B46): hanya GET/HEAD, setiap metode lain 405.
 
 Tidak ada route yang menulis: handler hanya membaca journal lewat koneksi `mode=ro`
-(`taos.dashboard.readonly`). Token di URL tidak pernah masuk log akses.
+(`taos.dashboard.readonly`). Token di URL tidak pernah masuk log akses. Koneksi lambat dibatasi
+timeout per socket dan jumlah koneksi serentak (review #138 M1).
 """
 
+import contextlib
+import http.client
 import re
 import socket
 import sys
-from collections.abc import Callable, Sequence
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
-from taos.dashboard.auth import SESSION_COOKIE, Authenticator, load_tokens
-from taos.dashboard.collect import CollectOptions, collect_profile
-from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
-from taos.dashboard.render import render_page, summary_json
-from taos.dashboard.views import ProfileView
+from taos.dashboard.app import DashboardApp
+from taos.dashboard.auth import SESSION_COOKIE
+from taos.dashboard.guards import MAX_HEADER_BYTES, MAX_REQUEST_LINE, cross_site, host_allowed
+from taos.dashboard.render import render_page, session_expired_page, summary_json
 from taos.obs.logging import redact
+
+__all__ = ["DashboardApp", "DashboardHandler", "make_server"]
 
 PAGE = "/"
 SUMMARY = "/api/summary.json"
@@ -35,35 +40,7 @@ _SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
 )  # fmt: skip
 _TOKEN_IN_TEXT = re.compile(r"token=[^&\s\"]*")
-
-
-@dataclass(frozen=True)
-class DashboardApp:
-    profiles: tuple[str, ...]
-    auth: Authenticator
-    collect: CollectOptions
-    refresh_s: int = 15
-
-    @classmethod
-    def create(
-        cls,
-        profiles: Sequence[str],
-        *,
-        timeout_s: float = DEFAULT_TIMEOUT_S,
-        max_failures: int = 10,
-        refresh_s: int = 15,
-    ) -> "DashboardApp":
-        """Memuat token dari `.env` tiap profil; profil tanpa token membuat start ditolak."""
-        tokens = load_tokens(profiles)
-        return cls(
-            profiles=tuple(profiles),
-            auth=Authenticator(tokens, max_failures=max_failures),
-            collect=CollectOptions(timeout_s=timeout_s),
-            refresh_s=refresh_s,
-        )
-
-    def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:
-        return [collect_profile(p, self.collect, now) for p in self.profiles if p in allowed]
+_CLEAR_COOKIE = f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
 
 
 @dataclass(frozen=True)
@@ -74,10 +51,22 @@ class _Response:
     headers: tuple[tuple[str, str], ...] = ()
 
 
+@dataclass(frozen=True)
+class _Credentials:
+    profiles: tuple[str, ...]
+    stale_cookie: bool = False
+
+
+def _text(status: HTTPStatus, text: str, *headers: tuple[str, str]) -> _Response:
+    return _Response(status, text.encode("utf-8"), headers=headers)
+
+
 class DashboardHandler(BaseHTTPRequestHandler):
     server_version = "taos-dashboard"
     sys_version = ""
     app: DashboardApp  # diisi subclass dari `make_server`
+    bound_host: str
+    raw_requestline: bytes
 
     def do_GET(self) -> None:
         self._send(self._handle(), head=False)
@@ -92,42 +81,73 @@ class DashboardHandler(BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def _not_allowed(self) -> None:
-        response = _Response(HTTPStatus.METHOD_NOT_ALLOWED, b"read-only dashboard\n",
-                             headers=(("Allow", ALLOWED),))  # fmt: skip
-        self._send(response, head=False)
+        allow = ("Allow", ALLOWED)
+        self._send(_text(HTTPStatus.METHOD_NOT_ALLOWED, "read-only dashboard\n", allow), head=False)
+
+    def parse_request(self) -> bool:
+        if len(self.raw_requestline) > MAX_REQUEST_LINE:
+            # Baris tidak diparse: atribut yang dibaca send_error/log_request diisi aman.
+            self.command, self.requestline = None, "(request line too long)"  # pyright: ignore[reportAttributeAccessIssue]
+            self.request_version = "HTTP/1.0"  # default HTTP/0.9 akan menghapus baris status
+            self._drain_headers()
+            self.close_connection = True
+            self.send_error(HTTPStatus.REQUEST_URI_TOO_LONG)
+            return False
+        if not super().parse_request():
+            return False
+        if sum(len(k) + len(v) for k, v in self.headers.items()) > MAX_HEADER_BYTES:
+            self.close_connection = True
+            self.send_error(HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)
+            return False
+        return True
+
+    def _drain_headers(self) -> None:
+        # Header yang belum dibaca membuat close() mengirim RST dan klien kehilangan 414-nya.
+        with contextlib.suppress(OSError, http.client.HTTPException):
+            http.client.parse_headers(self.rfile)
 
     def _handle(self) -> _Response:
+        if not host_allowed(self.headers.get("Host"), self.bound_host, self.app.allowed_hosts):
+            return _text(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed\n")
+        if cross_site(self.headers.get("Sec-Fetch-Site")):
+            return _text(HTTPStatus.FORBIDDEN, "cross-site requests are refused\n")
         client = self.client_address[0]
         if self.app.auth.blocked(client):
-            return _Response(HTTPStatus.TOO_MANY_REQUESTS, b"too many failed attempts\n",
-                             headers=(("Retry-After", "300"),))  # fmt: skip
+            retry = ("Retry-After", "300")
+            return _text(HTTPStatus.TOO_MANY_REQUESTS, "too many failed attempts\n", retry)
         url = urlsplit(self.path)
         query_token = parse_qs(url.query).get("token", [None])[0]
-        profiles = self._authenticate(client, query_token)
-        if not profiles:
-            return _Response(HTTPStatus.UNAUTHORIZED, b"unauthorized\n",
-                             headers=(("WWW-Authenticate", 'Bearer realm="taos"'),))  # fmt: skip
+        credentials = self._authenticate(client, query_token)
+        if not credentials.profiles:
+            return self._unauthorized(stale=credentials.stale_cookie)
         if query_token is not None:
-            return self._login_redirect(url.path, profiles)
-        return self._route(url.path, profiles)
+            return self._login_redirect(url.path, credentials.profiles)
+        return self._route(url.path, credentials.profiles)
 
-    def _authenticate(self, client: str, query_token: str | None) -> tuple[str, ...]:
+    def _authenticate(self, client: str, query_token: str | None) -> _Credentials:
         header = self.headers.get("Authorization", "")
         if header:
             scheme, _, token = header.partition(" ")
             if scheme.lower() != "bearer":
                 self.app.auth.record_failure(client)
-                return ()
-            return self.app.auth.check_token(token.strip(), client).profiles
+                return _Credentials(())
+            return _Credentials(self.app.auth.check_token(token.strip(), client).profiles)
         if query_token is not None:
-            return self.app.auth.check_token(query_token, client).profiles
+            return _Credentials(self.app.auth.check_token(query_token, client).profiles)
         session = self._cookie()
         if session is None:
-            return ()
+            return _Credentials(())
+        # Cookie basi/asing bukan tebakan token (id sesi 256 bit): tidak dihitung gagal (L6).
         profiles = self.app.auth.check_session(session)
-        if not profiles:
-            self.app.auth.record_failure(client)
-        return profiles
+        return _Credentials(profiles, stale_cookie=not profiles)
+
+    def _unauthorized(self, *, stale: bool) -> _Response:
+        challenge = ("WWW-Authenticate", 'Bearer realm="taos"')
+        if not stale:
+            return _text(HTTPStatus.UNAUTHORIZED, "unauthorized\n", challenge)
+        body = session_expired_page().encode("utf-8")
+        headers = (challenge, ("Set-Cookie", _CLEAR_COOKIE))
+        return _Response(HTTPStatus.UNAUTHORIZED, body, "text/html; charset=utf-8", headers)
 
     def _cookie(self) -> str | None:
         raw = self.headers.get("Cookie")
@@ -137,25 +157,30 @@ class DashboardHandler(BaseHTTPRequestHandler):
             morsel = SimpleCookie(raw).get(SESSION_COOKIE)
         except CookieError:
             return None
-        return morsel.value if morsel is not None else None
+        return morsel.value if morsel is not None and morsel.value else None
 
     def _login_redirect(self, path: str, profiles: tuple[str, ...]) -> _Response:
-        # Token di URL ditukar dengan cookie sesi, lalu dialihkan agar token hilang dari URL.
-        session = self.app.auth.new_session(profiles)
+        # Token di URL ditukar dengan cookie sesi lalu dialihkan agar token hilang dari URL.
+        # Sesi yang masih berlaku digabung: satu browser bisa memantau beberapa profil.
+        existing = self._cookie()
+        earlier = self.app.auth.check_session(existing) if existing else ()
+        merged = tuple(dict.fromkeys((*earlier, *profiles)))
+        session = self.app.auth.new_session(merged)
         cookie = f"{SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"
         target = path if path in {PAGE, SUMMARY} else PAGE
-        headers = (("Location", target), ("Set-Cookie", cookie))
-        return _Response(HTTPStatus.SEE_OTHER, headers=headers)
+        return _Response(
+            HTTPStatus.SEE_OTHER, headers=(("Location", target), ("Set-Cookie", cookie))
+        )
 
     def _route(self, path: str, profiles: tuple[str, ...]) -> _Response:
-        now = datetime.now(UTC)
+        now = self.app.clock()
         if path == PAGE:
             html = render_page(self.app.views(profiles, now), now=now, refresh_s=self.app.refresh_s)
             return _Response(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         if path == SUMMARY:
             body = summary_json(self.app.views(profiles, now), now=now)
             return _Response(HTTPStatus.OK, body, "application/json; charset=utf-8")
-        return _Response(HTTPStatus.NOT_FOUND, b"not found\n")
+        return _text(HTTPStatus.NOT_FOUND, "not found\n")
 
     def _send(self, response: _Response, *, head: bool) -> None:
         self.send_response(response.status)
@@ -174,7 +199,37 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 class _Server(ThreadingHTTPServer):
+    """Koneksi serentak dibatasi semaphore; kelebihan langsung ditutup, tidak antre (M1)."""
+
     daemon_threads = True
+    request_queue_size = 16
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        handler: type[BaseHTTPRequestHandler],
+        *,
+        max_connections: int,
+    ) -> None:
+        self._slots = threading.BoundedSemaphore(max_connections)
+        super().__init__(address, handler)
+
+    def process_request(self, request: object, client_address: object) -> None:
+        conn = cast("socket.socket", request)
+        if not self._slots.acquire(blocking=False):
+            self.shutdown_request(conn)
+            return
+        try:
+            super().process_request(conn, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request: object, client_address: object) -> None:
+        try:
+            super().process_request_thread(cast("socket.socket", request), client_address)
+        finally:
+            self._slots.release()
 
 
 class _Server6(_Server):
@@ -182,6 +237,7 @@ class _Server6(_Server):
 
 
 def make_server(app: DashboardApp, host: str, port: int) -> ThreadingHTTPServer:
-    handler = type("BoundDashboardHandler", (DashboardHandler,), {"app": app})
+    attrs = {"app": app, "bound_host": host, "timeout": app.request_timeout_s}
+    handler = type("BoundDashboardHandler", (DashboardHandler,), attrs)
     server_class = _Server6 if ":" in host else _Server
-    return server_class((host, port), handler)
+    return server_class((host, port), handler, max_connections=app.max_connections)

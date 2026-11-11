@@ -1,7 +1,8 @@
 """`taos dashboard`: pilih profil, tentukan alamat bind, muat token, lalu layani (B46).
 
 Bind default 127.0.0.1. Config profil pertama boleh memilih loopback atau IP Tailscale; alamat
-lain (LAN, 0.0.0.0) hanya lewat `--bind` eksplisit di baris perintah.
+lain (LAN) hanya lewat `--bind` eksplisit, dan wildcard (0.0.0.0, ::) juga butuh
+`--allow-wildcard`.
 """
 
 import ipaddress
@@ -10,8 +11,10 @@ from dataclasses import dataclass
 
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, profile_paths, taos_home
+from taos.config.schema import DashboardConfig
+from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import DashboardError
-from taos.dashboard.server import DashboardApp, make_server
+from taos.dashboard.server import make_server
 
 __all__ = ["DashboardError", "DashboardOptions", "DashboardPlan", "prepare", "serve"]
 
@@ -23,6 +26,7 @@ class DashboardOptions:
     bind: str | None = None
     port: int | None = None
     refresh_s: int = 15
+    allow_wildcard: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,8 +48,12 @@ class DashboardPlan:
 def prepare(options: DashboardOptions) -> DashboardPlan:
     """Semua pemeriksaan sebelum socket dibuka; gagal = `DashboardError` berpesan jelas."""
     profiles = _select(options)
-    host, port = _address(profiles[0], options)
-    app = DashboardApp.create(profiles, refresh_s=options.refresh_s)
+    settings = _settings(profiles[0])
+    host = _host(settings, options)
+    port = options.port if options.port is not None else settings.port
+    app = DashboardApp.create(
+        profiles, refresh_s=options.refresh_s, allowed_hosts=settings.allowed_hosts
+    )
     return DashboardPlan(app=app, host=host, port=port)
 
 
@@ -61,20 +69,27 @@ def _select(options: DashboardOptions) -> tuple[str, ...]:
     return tuple(dict.fromkeys(options.profiles))
 
 
-def _address(first: str, options: DashboardOptions) -> tuple[str, int]:
+def _settings(first: str) -> DashboardConfig:
     try:
-        config = load_config(profile_paths(first).config)
+        return load_config(profile_paths(first).config).dashboard
     except (ConfigError, ProfileError, OSError) as exc:
         # Pesan validasi pydantic untuk dashboard.bind ikut di sini (mis. 0.0.0.0 di config).
         raise DashboardError(f"profile {first!r}: {exc}") from None
-    port = options.port if options.port is not None else config.dashboard.port
+
+
+def _host(settings: DashboardConfig, options: DashboardOptions) -> str:
     if options.bind is None:
-        return config.dashboard.bind, port
+        return settings.bind
     try:
-        ipaddress.ip_address(options.bind)
+        address = ipaddress.ip_address(options.bind)
     except ValueError:
         raise DashboardError(f"--bind must be an IP address, got {options.bind!r}") from None
-    return options.bind, port
+    if address.is_unspecified and not options.allow_wildcard:
+        raise DashboardError(
+            f"--bind {options.bind} listens on every interface; add --allow-wildcard if you"
+            " really mean it (prefer 127.0.0.1 with an SSH tunnel, or the Tailscale IP)"
+        )
+    return options.bind
 
 
 def serve(plan: DashboardPlan) -> None:

@@ -359,6 +359,11 @@ class HeartbeatConfig(BaseModel):
     )
 
 
+# Nama DNS (huruf kecil), mis. `pi.tailnet-abc.ts.net`; bukan IP, bukan wildcard.
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+HostName = Annotated[str, Field(pattern=rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*$", max_length=253)]
+
+
 class DashboardConfig(BaseModel):
     """Dashboard web hanya-baca (F8, B46). Alamat lain (mis. LAN) hanya lewat `--bind` eksplisit."""
 
@@ -368,6 +373,11 @@ class DashboardConfig(BaseModel):
         default="127.0.0.1", description="alamat bind: loopback atau IP Tailscale (100.64.0.0/10)"
     )
     port: int = Field(default=8787, ge=1, le=65535, description="port HTTP dashboard")
+    allowed_hosts: tuple[HostName, ...] = Field(
+        default=(),
+        max_length=10,
+        description="nama Host tambahan yang diterima, mis. nama MagicDNS Tailscale",
+    )
 
     @model_validator(mode="after")
     def _loopback_or_tailscale(self) -> Self:
