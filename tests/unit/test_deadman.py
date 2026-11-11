@@ -256,3 +256,71 @@ def test_clear_is_attempted_after_an_ambiguous_beat() -> None:
     loop.stop()
 
     assert venue.calls[-1] is None
+
+
+# --- notifikasi Telegram (#126) ----------------------------------------------------------
+
+
+def _noisy(venue: Venue, clock: Clock) -> tuple[DeadManLoop, list[str]]:
+    sent: list[str] = []
+    loop = DeadManLoop(venue, interval_s=60, deadline_s=180, clock=clock, notify=sent.append)
+    return loop, sent
+
+
+def test_operator_is_told_once_per_failure_episode_and_on_recovery() -> None:
+    venue, clock = Venue(), Clock()
+    loop, sent = _noisy(venue, clock)
+    loop.tick()
+    venue.fail = [VenueError("down", transient=True) for _ in range(5)]
+
+    for _ in range(5):  # gagal 5x: peringatan pada kegagalan ke-3, lalu satu soal tenggat lewat
+        clock.advance(60)
+        loop.tick()
+    clock.advance(60)
+    loop.tick()  # pulih
+
+    assert len(sent) == 3
+    assert "3 kali" in sent[0]
+    assert "hl" in sent[0]
+    assert "stop" in sent[1].lower()
+    assert "pulih" in sent[2].lower()
+
+
+def test_a_single_blip_does_not_notify() -> None:
+    venue, clock = Venue(), Clock()
+    loop, sent = _noisy(venue, clock)
+    venue.fail = [VenueError("blip", transient=True)]
+
+    loop.tick()
+    clock.advance(60)
+    loop.tick()
+
+    assert sent == []
+
+
+def test_a_failing_notifier_never_breaks_the_heartbeat() -> None:
+    venue, clock = Venue(), Clock()
+
+    def broken(_text: str) -> None:
+        raise OSError("state.db locked")
+
+    loop = DeadManLoop(venue, interval_s=60, deadline_s=180, clock=clock, notify=broken)
+    venue.fail = [VenueError("down", transient=True) for _ in range(3)]
+    for _ in range(4):
+        loop.tick()
+        clock.advance(60)
+
+    assert loop.armed_until is not None  # heartbeat ke-4 tetap berhasil
+
+
+def test_notices_never_carry_exception_text() -> None:
+    """Pesan error venue bisa memuat detail mentah; notifikasi hanya menyebut jenisnya."""
+    venue, clock = Venue(), Clock()
+    loop, sent = _noisy(venue, clock)
+    venue.fail = [VenueError("secret-ish detail 0xdeadbeef", transient=True) for _ in range(3)]
+    for _ in range(3):
+        loop.tick()
+        clock.advance(60)
+
+    assert sent
+    assert all("0xdeadbeef" not in text for text in sent)

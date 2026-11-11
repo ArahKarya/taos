@@ -39,6 +39,7 @@ from taos.venues.base import VenueCapabilities, VenueError
 
 _log = logging.getLogger("taos.deadman")
 MIN_DEADLINE_S = 5  # batas Hyperliquid: tenggat minimal 5 detik ke depan
+ALERT_AFTER_FAILURES = 3  # notifikasi operator setelah kegagalan heartbeat beruntun ini (#126)
 
 
 class _Capable(Protocol):
@@ -53,7 +54,11 @@ class ScheduleCancelVenue(Protocol):
 
 
 def dead_man_for(
-    venue: _Capable, config: VenueConfig, *, clock: Callable[[], datetime] = utcnow
+    venue: _Capable,
+    config: VenueConfig,
+    *,
+    clock: Callable[[], datetime] = utcnow,
+    notify: Callable[[str], None] | None = None,
 ) -> "DeadManLoop | None":
     """Loop hanya untuk venue yang membatalkan order saat putus DAN punya `schedule_cancel`."""
     if not venue.capabilities().cancel_on_disconnect:
@@ -65,11 +70,12 @@ def dead_man_for(
         interval_s=config.dead_man_interval_s,
         deadline_s=config.dead_man_deadline_s,
         clock=clock,
+        notify=notify,
     )
 
 
 class DeadManLoop(Periodic):
-    def __init__(
+    def __init__(  # noqa: PLR0913 - semua keyword-only selain venue
         self,
         venue: ScheduleCancelVenue,
         *,
@@ -77,6 +83,7 @@ class DeadManLoop(Periodic):
         deadline_s: int,
         clock: Callable[[], datetime] = utcnow,
         check_interval_s: int = 1,
+        notify: Callable[[str], None] | None = None,
     ) -> None:
         if interval_s <= 0 or deadline_s < MIN_DEADLINE_S or interval_s >= deadline_s:
             raise ValueError(
@@ -97,6 +104,8 @@ class DeadManLoop(Periodic):
         self._before_clear: Callable[[], bool] | None = None
         self._failures = 0
         self._lapse_reported = False
+        self._notify_hook = notify
+        self._alerted = False  # operator sudah diberi tahu episode gagal ini
 
     def guard(self, cancel_entries: Callable[[], bool]) -> None:
         """Dipanggil sebelum jadwal dihapus; False/exception = jadwal dibiarkan terpasang."""
@@ -120,6 +129,10 @@ class DeadManLoop(Periodic):
             if self._failures:
                 _log.warning("dead-man heartbeat on %s recovered after %d failure(s)",
                              self._venue.name, self._failures)  # fmt: skip
+            if self._alerted:
+                self._notify(f"✅ Dead-man switch {self._venue.name} pulih setelah"
+                             f" {self._failures} kali gagal; tenggat diperbarui.")  # fmt: skip
+                self._alerted = False
             self.armed_until = now + self._deadline
             self._failures = 0
             self._lapse_reported = False
@@ -127,17 +140,37 @@ class DeadManLoop(Periodic):
 
     def _failed(self, now: datetime, exc: Exception) -> None:
         self._failures += 1
+        if self._failures == ALERT_AFTER_FAILURES:
+            # Satu blip jaringan tidak perlu membangunkan operator; 3x beruntun perlu.
+            self._alerted = True
+            self._notify(f"⚠️ Dead-man switch {self._venue.name}: heartbeat gagal"
+                         f" {self._failures} kali beruntun ({type(exc).__name__}). Order masih"
+                         " aman sampai tenggat; cek koneksi Pi ke venue.")  # fmt: skip
         _log.warning("dead-man heartbeat failed on %s (%d in a row): %s: %s", self._venue.name,
                      self._failures, type(exc).__name__, exc)  # fmt: skip
         lapsed = self.armed_until is not None and now >= self.armed_until
         if lapsed and not self._lapse_reported:
             self._lapse_reported = True
+            self._alerted = True
+            self._notify(f"🚨 Tenggat dead-man switch {self._venue.name} terlewat: venue"
+                         " kemungkinan sudah membatalkan semua order, termasuk stop proteksi."
+                         " TAOS memasang ulang stop begitu venue menjawab lagi.")  # fmt: skip
             _log.error(
                 "dead-man deadline %s passed without renewal on %s: the venue has probably"
                 " cancelled every open order, including protective stops; they are re-placed"
                 " from the journal as soon as the venue answers again",
                 self.armed_until, self._venue.name,
             )  # fmt: skip
+
+    def _notify(self, text: str) -> None:
+        """Notifikasi operator (outbox Telegram); gagal = log, heartbeat tidak terganggu.
+        Hanya jenis exception yang disebut: pesan mentah venue tidak pernah dikirim (#126)."""
+        if self._notify_hook is None:
+            return
+        try:
+            self._notify_hook(text)
+        except Exception:
+            _log.exception("dead-man notice could not be queued")
 
     def stop(self, timeout_s: int = 10) -> None:
         super().stop(timeout_s)

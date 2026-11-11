@@ -326,6 +326,9 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
   (harga stop yang sama, tidak pernah dilonggarkan), dan order pembuka baru ditolak sampai setiap
   posisi punya stop yang terkonfirmasi hidup. Heartbeat gagal hanya peringatan di log
   (`taos.deadman`), tidak menghentikan trading; tenggat yang terlewat dicatat ERROR sekali.
+  Bila Telegram aktif (`notify_level` bukan `none`), operator menerima pesan saat heartbeat gagal
+  3 kali beruntun, saat tenggat terlewat, dan saat pulih — sekali per episode (#126). Pesan hanya
+  menyebut jenis error, bukan pesan mentah venue.
 - Satu posisi tanpa stop terverifikasi menahan order pembuka di **semua** simbol venue itu, dan
   setiap order pembuka di Hyperliquid didahului satu sync penuh dengan venue (lebih lambat, tetapi
   stop yang hilang terpasang ulang lebih dulu). Penolakan ini tidak memicu cooldown: menutup atau
