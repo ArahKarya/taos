@@ -66,11 +66,14 @@ def test_socket_path_is_absent_until_ready(
 def test_signer_that_loses_the_publish_race_refuses_to_start(
     short_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Signer lain mempublikasikan socket di antara pemeriksaan path dan link: start gagal,
-    # socket milik signer pertama tidak disentuh.
+    # Lapis terakhir di bawah kunci signer.lock: bila kedua pemeriksaan lolos (kunci dan probe
+    # dimatikan di sini), link yang tidak menimpa tetap membuat start kedua gagal.
     final = short_dir / "s.sock"
     stop_first = _signer(final)
     monkeypatch.setattr("taos.signer.server.prepare_socket_path", lambda _p: None)
+    monkeypatch.setattr(
+        "taos.signer.server.acquire_startup_lock", lambda _p: os.open("/dev/null", os.O_RDONLY)
+    )
     try:
         inode = final.stat().st_ino
         with pytest.raises(SignerStartupError, match="already listening"):
@@ -78,6 +81,42 @@ def test_signer_that_loses_the_publish_race_refuses_to_start(
         assert final.stat().st_ino == inode
     finally:
         stop_first()
+
+
+@pytest.mark.parametrize(("group_access", "expected"), [(False, 0o600), (True, 0o660)])
+def test_signer_socket_mode_is_exact(short_dir: Path, *, group_access: bool, expected: int) -> None:
+    final = short_dir / "s.sock"
+    uids = frozenset({os.geteuid()})
+    server = SignerServer(
+        final, lambda _l: {}, timeout_s=1, allowed_uids=uids, group_access=group_access
+    )
+    server.start()
+    try:
+        assert final.stat().st_mode & 0o777 == expected
+    finally:
+        server.stop()
+
+
+def test_rpc_staging_socket_is_bound_under_umask_077(
+    short_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_chmod = os.chmod
+    staged_modes: list[int] = []
+
+    def spy(path: Path, mode: int) -> None:
+        staged_modes.append(Path(path).stat().st_mode & 0o777)
+        real_chmod(path, mode)
+
+    previous = os.umask(0o022)  # umask longgar yang lazim di proses daemon
+    try:
+        monkeypatch.setattr(os, "chmod", spy)
+        stop = _rpc(short_dir / "s.sock")
+        monkeypatch.undo()
+        stop()
+    finally:
+        assert os.umask(previous) == 0o022  # dipulihkan sesudah bind
+
+    assert staged_modes == [0o700]
 
 
 def test_rpc_client_reads_busy_even_when_its_request_is_cut_off(

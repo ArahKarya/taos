@@ -15,12 +15,10 @@ from pathlib import Path
 
 from taos.config.profile import ProfilePaths
 from taos.rpc.protocol import MAX_LINE, ProtocolError, decode_request, encode
-from taos.unixsock import drain_and_close, listen_unix
+from taos.unixsock import SocketPathTooLongError, check_path_length, drain_and_close, listen_unix
 
 _log = logging.getLogger("taos.rpc")
 SOCKET_FILE = "rpc.sock"
-# sun_path: 104 byte di macOS, 108 di Linux (termasuk NUL).
-MAX_SOCKET_PATH = 100
 CONNECTION_TIMEOUT_S = 5
 MAX_CONNECTIONS = 8
 # Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup. Satu
@@ -50,12 +48,14 @@ class RpcServer:
         self._workers_lock = threading.Lock()
 
     def start(self) -> None:
-        if len(str(self._path).encode()) > MAX_SOCKET_PATH:
-            raise RpcUnavailableError(f"socket path too long for AF_UNIX: {self._path}")
+        try:
+            check_path_length(self._path)
+        except SocketPathTooLongError as exc:
+            raise RpcUnavailableError(str(exc)) from None
         with contextlib.suppress(FileNotFoundError):
             self._path.unlink()
-        # chmod, bukan umask (umask berlaku untuk seluruh proses dan thread lain). Path akhir baru
-        # muncul setelah chmod + listen: klien tidak pernah melihat socket setengah jadi.
+        # listen_unix: bind di bawah umask 077 (hanya selama bind; thread lain paling-paling dapat
+        # izin lebih ketat), chmod 600, listen, lalu link. Path akhir tidak pernah setengah jadi.
         sock = listen_unix(self._path, mode=0o600, backlog=MAX_CONNECTIONS)
         sock.settimeout(0.5)  # agar loop accept memeriksa permintaan berhenti
         self._sock = sock
@@ -102,12 +102,13 @@ class RpcServer:
             worker.start()
 
     def _serve(self, conn: socket.socket) -> None:
+        deadline = time.monotonic() + CONNECTION_TIMEOUT_S  # drain tidak memperpanjang koneksi
         try:
             conn.settimeout(CONNECTION_TIMEOUT_S)
             line = conn.makefile("rb").readline(MAX_LINE + 1)
             self._reply(conn, self._dispatch(line))
             if line and not line.endswith(b"\n"):  # permintaan tidak terbaca utuh (mis. kebesaran)
-                drain_and_close(conn)
+                drain_and_close(conn, deadline=deadline)
         except OSError:
             _log.warning("rpc client went away")
         finally:
