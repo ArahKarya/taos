@@ -11,11 +11,13 @@ import logging
 from dataclasses import replace
 from decimal import Decimal
 
+from taos.domain.perps import liquidation_price
 from taos.domain.types import Fill, Position
 from taos.oms.positions import PositionUpdate
 
 _ZERO = Decimal(0)
 _ONE = Decimal(1)
+__all__ = ["apply_perp_fill", "funding_payment", "liquidation_price", "margin", "unrealized"]
 DEFAULT_MAINTENANCE = Decimal("0.005")  # fallback bila metadata aset tidak tersedia
 _log = logging.getLogger("taos.oms")
 
@@ -72,14 +74,6 @@ def _reduce(position: Position, delta: Decimal, fill: Fill) -> PositionUpdate:
         liquidation_price=position.liquidation_price if open_ else None,
     )
     return PositionUpdate(updated, realized, fill.qty, _ZERO)
-
-
-def liquidation_price(entry: Decimal, leverage: Decimal, long: bool, mm: Decimal) -> Decimal:
-    if leverage <= 0:
-        raise ValueError("leverage must be positive")
-    if long:
-        return entry * (_ONE - _ONE / leverage + mm)
-    return entry * (_ONE + _ONE / leverage - mm)
 
 
 def margin(notional: Decimal, leverage: Decimal) -> Decimal:

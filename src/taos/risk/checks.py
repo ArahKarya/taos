@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
+from taos.domain.perps import liquidation_price
 from taos.domain.rounding import validate_order
 from taos.domain.types import OrderIntent, PriceQuote
 from taos.risk.snapshot import RiskLimits, RiskSnapshot
@@ -19,6 +20,8 @@ IntentKind = Literal["opening", "reducing_agent", "reducing_trusted"]
 
 _ZERO = Decimal(0)
 _HUNDRED = Decimal(100)
+_ONE = Decimal(1)
+_HOURS_PER_DAY = Decimal(24)
 _INFINITE = Decimal("Infinity")
 _LIQUIDITY_BAND_PCT = Decimal(1)
 _MICRO_NOTIONAL_FLOOR = Decimal("1.25")
@@ -385,25 +388,64 @@ def check_r10_gross_exposure(ctx: CheckContext) -> CheckResult:
         return _skip("R10", "policy", "not applied to risk-reducing orders")
     notional = ctx.notional
     after = None if notional is None else committed_exposure(ctx.snap) + notional
-    allowed = ctx.snap.equity * ctx.limits.config.max_gross_exposure_pct / _HUNDRED
+    config = ctx.limits.config
+    # Perps (PRD 8.2): <= 100% notional; spot: 30% ekuitas.
+    pct = config.max_gross_exposure_perp_pct if _is_perp(ctx) else config.max_gross_exposure_pct
+    allowed = ctx.snap.equity * pct / _HUNDRED
     return _bounded("R10", "policy", after, allowed, "committed gross exposure")
 
 
+def _is_perp(ctx: CheckContext) -> bool:
+    return ctx.snap.venue_markets.get(ctx.intent.venue, "spot") == "perp"
+
+
 def check_r11_leverage(ctx: CheckContext) -> CheckResult:
-    """Leverage order <= `risk.max_leverage` (B11/B35). Leverage efektif kumulatif: #106."""
+    """R11 (B11/B35): leverage order dan leverage efektif kumulatif (notional terikat setelah
+    order / ekuitas) <= `risk.max_leverage`."""
     leverage = ctx.intent.leverage
-    market = ctx.snap.venue_markets.get(ctx.intent.venue, "spot")
-    if market == "spot":
+    if not _is_perp(ctx):
         if leverage is not None and leverage != 1:
             return _fail("R11", "policy", "spot venues do not support leverage")
         return _skip("R11", "policy", "spot: no leverage")
     limit = ctx.limits.config.max_leverage
-    return _bounded("R11", "policy", leverage or Decimal(1), limit, "order leverage")
+    if (leverage or _ONE) > limit:
+        return _fail("R11", "policy", f"order leverage {_fmt(leverage)} exceeds {_fmt(limit)}",
+                     value=_fmt(leverage), limit=_fmt(limit))  # fmt: skip
+    if ctx.kind != "opening":
+        return _skip("R11", "policy", "risk-reducing order")
+    notional = ctx.notional
+    if notional is None or ctx.snap.equity <= 0:
+        return _fail("R11", "policy", "effective leverage cannot be valued")
+    effective = (committed_exposure(ctx.snap) + notional) / ctx.snap.equity
+    return _bounded("R11", "policy", effective, limit, "effective leverage")
 
 
 def check_r12_liquidation(ctx: CheckContext) -> CheckResult:
-    del ctx
-    return _skip("R12", "policy", "spot: no liquidation (perps in F6)")
+    """R12: jarak entry ke harga likuidasi >= `liquidation_atr_mult` x ATR harian, dan stop
+    harus tersentuh sebelum likuidasi (stop di antara entry dan harga likuidasi)."""
+    if not _is_perp(ctx):
+        return _skip("R12", "policy", "spot: no liquidation")
+    if ctx.kind != "opening":
+        return _skip("R12", "policy", "risk-reducing order")
+    entry, rules = ctx.entry_price, ctx.snap.market_rules.get(ctx.intent.symbol)
+    atr = ctx.snap.atr.get(ctx.intent.symbol)
+    if entry is None or rules is None or atr is None:
+        return _fail("R12", "transient", "liquidation distance cannot be valued (no price/ATR)")
+    long = ctx.intent.side == "buy"
+    liq = liquidation_price(entry, ctx.intent.leverage or _ONE, long, rules.maintenance_margin)
+    stop = ctx.intent.attached_stop_loss
+    if stop is not None and ((long and stop <= liq) or (not long and stop >= liq)):
+        return _fail("R12", "policy", f"stop {_fmt(stop)} is beyond the liquidation price "
+                     f"{_fmt(liq)}", value=_fmt(stop), limit=_fmt(liq))  # fmt: skip
+    # ATR snapshot berbasis candle 1 jam; ATR harian ~ ATR 1 jam x sqrt(24) (pendekatan).
+    daily_atr = atr * _HOURS_PER_DAY.sqrt()
+    required = daily_atr * ctx.limits.config.liquidation_atr_mult
+    distance = abs(entry - liq)
+    if distance < required:
+        return _fail("R12", "policy", f"liquidation {_fmt(liq)} is closer than "
+                     f"{_fmt(ctx.limits.config.liquidation_atr_mult)} x daily ATR",
+                     value=_fmt(distance), limit=_fmt(required))  # fmt: skip
+    return _ok("R12", "policy", value=_fmt(distance), limit=_fmt(required))
 
 
 def check_r13_liquidity(ctx: CheckContext) -> CheckResult:
