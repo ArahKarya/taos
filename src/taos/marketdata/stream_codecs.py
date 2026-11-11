@@ -50,6 +50,7 @@ MAX_FUTURE_SKEW = timedelta(seconds=2)
 MIN_EXCHANGE_MS = 1_500_000_000_000  # 2017-07: lebih tua = bukan waktu event yang wajar
 MAX_EXCHANGE_MS = 4_102_444_800_000  # 2100-01-01
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+MAX_JSON_DEPTH = 32  # pesan stream yang sah hanya bersarang beberapa tingkat
 
 Json = dict[str, object]
 
@@ -74,9 +75,36 @@ def _reject_constant(name: str) -> object:
     raise ValueError(f"non-finite number {name} in stream message")
 
 
+def _too_deep(raw: str) -> bool:
+    """Batas kedalaman eksplisit: Python 3.14 tidak lagi melempar RecursionError untuk JSON
+    bersarang dalam, jadi penolakan tidak boleh bergantung pada parser. Kurung di dalam string
+    tidak dihitung."""
+    depth = 0
+    in_string = escaped = False
+    for char in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "[{":
+            depth += 1
+            if depth > MAX_JSON_DEPTH:
+                return True
+        elif char in "]}":
+            depth -= 1
+    return False
+
+
 def load_message(raw: str | bytes) -> Json:
     if not isinstance(raw, str):
         raise ValueError("binary frame is not expected on this stream")
+    if _too_deep(raw):
+        raise ValueError("stream message is nested too deeply")
     try:
         # parse_float=Decimal: angka JSON tidak pernah lewat float walau nantinya ditolak.
         body = json.loads(raw, parse_float=Decimal, parse_constant=_reject_constant)

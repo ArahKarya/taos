@@ -324,6 +324,13 @@ def test_deeply_nested_json_is_malformed_not_recursion_error() -> None:
         load_message(raw)
 
 
+def test_depth_limit_ignores_brackets_inside_strings() -> None:
+    body = load_message('{"a": "' + "[" * 100 + '\\"{{", "b": [[1]]}')
+    assert body["b"] == [[1]]
+    with pytest.raises(ValueError, match="nested"):
+        load_message("{" + '"a": [' * 40 + "]" * 40 + "}")
+
+
 # --- L5: dua simbol ke kunci stream yang sama ------------------------------------------------
 
 
