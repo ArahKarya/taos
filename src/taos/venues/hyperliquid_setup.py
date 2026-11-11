@@ -70,9 +70,23 @@ def info_url(config: VenueConfig) -> str:
     return HL_TESTNET_URL
 
 
+class _NoSideActions(ccxt.hyperliquid):  # pyright: ignore[reportUntypedBaseClass]
+    """`ccxt.hyperliquid` tanpa aksi bertanda tangan tersembunyi.
+
+    CCXT memanggil `initialize_client()` di tiap method privat. Di sana ia mencoba
+    `approveBuilderFee` ke alamat builder CCXT (pihak ketiga); untuk agent wallet aksi itu gagal
+    lalu diulang di setiap panggilan, dan bila berhasil builder ditempel ke setiap order. TAOS
+    hanya mengirim aksi yang lewat RiskEngine -> OMS (aturan #2), jadi persetujuan dimatikan:
+    `approvedBuilderFee` tetap False sehingga order tidak pernah membawa field builder.
+    """
+
+    def handle_builder_fee_approval(self) -> bool:
+        return True
+
+
 def build_client(config: VenueConfig, secrets: Secrets) -> ccxt.hyperliquid:
     url = info_url(config)
-    client = ccxt.hyperliquid(
+    client = _NoSideActions(
         {
             "walletAddress": account_address(secrets),
             "privateKey": _api_wallet_key(secrets),

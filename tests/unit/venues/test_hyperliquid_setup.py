@@ -72,6 +72,26 @@ def test_testnet_client_signs_for_the_account_with_the_api_wallet() -> None:
     assert options["builderFee"] is False
 
 
+def test_client_never_sends_hidden_signed_actions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CCXT memanggil initialize_client() di tiap method privat dan mencoba approveBuilderFee
+    ke alamat builder pihak ketiga (gagal untuk agent wallet, lalu diulang terus). TAOS tidak
+    boleh mengirim aksi apa pun di luar RiskEngine -> OMS, dan order tidak membawa builder."""
+    _account, _key, _agent, secrets = _setup()
+    client = build_client(TESTNET, secrets)
+    sent: list[str] = []
+    monkeypatch.setattr(client, "approve_builder_fee", lambda *_a, **_k: sent.append("builder"))
+    monkeypatch.setattr(
+        client, "set_referrer", lambda *_a, **_k: sent.append("referrer"), raising=False
+    )
+    monkeypatch.setattr(client, "is_unified_enabled", lambda *_a, **_k: False)
+
+    for _ in range(3):
+        client.initialize_client()
+
+    assert sent == []
+    assert cast("dict[str, object]", client.options).get("approvedBuilderFee", False) is False
+
+
 @pytest.mark.parametrize("call", ["client", "url"])
 def test_mainnet_is_refused_in_f6l(call: str) -> None:
     _account, _key, _agent, secrets = _setup()
