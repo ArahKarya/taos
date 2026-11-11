@@ -7,13 +7,15 @@ from decimal import Decimal
 
 import pytest
 
+from taos.config.automation_schema import MonitorConfig
 from taos.config.profile import ProfilePaths, init_profile
-from taos.config.schema import MonitorConfig, TaosConfig
+from taos.config.schema import TaosConfig
 from taos.domain.types import OrderIntent, PriceQuote
 from taos.journal import db
 from taos.oms.journal import WIB
 from taos.runtime import TradingRuntime, build_paper_runtime
-from taos.scheduler.jobs import MonitorJob, daily_report_job, weekly_report_job
+from taos.scheduler.jobs import daily_report_job, weekly_report_job
+from taos.scheduler.monitor import MonitorJob
 from tests.integration.test_operator import FakeSource
 
 D = Decimal

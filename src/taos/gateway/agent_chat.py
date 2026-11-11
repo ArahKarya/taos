@@ -7,6 +7,10 @@
 - Toolset dari `gateway.telegram.toolsets` (default hanya baca); `trade` opt-in, dan usulan
   order tetap lewat Risk Engine -> OMS (aturan #2).
 - Budget LLM harian diperiksa sebelum giliran diterima (NFR-11).
+- Giliran *terbatas* (webhook, B54): agent baru per giliran dengan toolset hanya-baca
+  (`RESTRICTED_TOOLSETS`, tanpa trade/memori/skill/delegasi), tidak pernah berbagi sesi dengan
+  chat operator, dan tanpa review memori latar belakang: teks dari luar tidak bisa meninggalkan
+  jejak yang dibaca giliran lain.
 """
 
 import logging
@@ -41,13 +45,25 @@ from taos.tools.registry import ToolRegistry
 _log = logging.getLogger("taos.gateway")
 AgentFactory = Callable[[SessionStore], Agent]
 AGENT_BUSY = "agent busy"
+RESTRICTED_UNAVAILABLE = "restricted agent not configured"
 Send = Callable[[int, str], None]
+# Satu-satunya toolset yang boleh dipakai giliran yang dipicu dari luar (webhook): hanya baca.
+RESTRICTED_TOOLSETS: frozenset[str] = frozenset({"market", "account", "journal"})
+
+
+def restricted_toolsets(config: TaosConfig) -> tuple[str, ...]:
+    """Toolset gateway operator dikurangi semua yang bisa menulis atau mendelegasikan."""
+    return tuple(t for t in config.gateway.telegram.toolsets if t in RESTRICTED_TOOLSETS)
 
 
 def build_agent_factory(
-    runtime: TradingRuntime, config: TaosConfig, model: ModelClient
+    runtime: TradingRuntime,
+    config: TaosConfig,
+    model: ModelClient,
+    *,
+    toolsets: tuple[str, ...] | None = None,
 ) -> AgentFactory:
-    toolsets = tuple(config.gateway.telegram.toolsets)
+    toolsets = tuple(config.gateway.telegram.toolsets) if toolsets is None else toolsets
     venue = runtime.venue.name
     trading = TradingContext(
         oms=runtime.oms,
@@ -129,13 +145,15 @@ class AgentDesk:
         config: TaosConfig,
         max_queue: int = 3,
         after_turn: Callable[[], object] | None = None,
+        restricted_factory: AgentFactory | None = None,
     ) -> None:
         self._factory = factory
+        self._restricted_factory = restricted_factory
         self._after_turn = after_turn  # review latar belakang (FR-MEM-04)
         self._send = send
         self._runtime = runtime
         self._config = config
-        self._queue: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=max_queue)
+        self._queue: queue.Queue[tuple[int, str, bool]] = queue.Queue(maxsize=max_queue)
         self._agents: dict[int, Agent] = {}
         self._resets: set[int] = set()
         self._current: Agent | None = None
@@ -150,7 +168,7 @@ class AgentDesk:
         if reason:
             return f"Not now: {reason}."
         try:
-            self._queue.put_nowait((message.chat_id, message.text))
+            self._queue.put_nowait((message.chat_id, message.text, False))
         except queue.Full:
             return "Busy: the agent is still working on earlier messages. Try again shortly."
         return "Thinking..."
@@ -158,11 +176,20 @@ class AgentDesk:
     def wake(self, chat: int, prompt: str) -> str | None:
         """Giliran agent yang dipicu sistem (mode monitor, FR-SCH-03); balasan ke `chat`.
         Mengembalikan alasan bila agent tidak dibangunkan (budget habis / antrian penuh)."""
+        return self._enqueue(chat, prompt, restricted=False)
+
+    def wake_restricted(self, chat: int, prompt: str) -> str | None:
+        """Seperti `wake`, tetapi giliran memakai agent hanya-baca baru (webhook, B54)."""
+        if self._restricted_factory is None:
+            return RESTRICTED_UNAVAILABLE  # fail-closed: tidak jatuh ke agent penuh
+        return self._enqueue(chat, prompt, restricted=True)
+
+    def _enqueue(self, chat: int, prompt: str, *, restricted: bool) -> str | None:
         reason = budget_reason(self._runtime.oms, self._config)
         if reason:
             return reason
         try:
-            self._queue.put_nowait((chat, prompt))
+            self._queue.put_nowait((chat, prompt, restricted))
         except queue.Full:
             return AGENT_BUSY
         return None
@@ -203,10 +230,13 @@ class AgentDesk:
         try:
             while not self._stop.is_set():
                 try:
-                    chat, text = self._queue.get(timeout=0.5)
+                    chat, text, restricted = self._queue.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                self._turn(store, chat, text)
+                if restricted:
+                    self._restricted_turn(store, chat, text)
+                else:
+                    self._turn(store, chat, text)
         finally:
             with self._lock:
                 for agent in self._agents.values():
@@ -230,6 +260,30 @@ class AgentDesk:
         finally:
             with self._lock:
                 self._current = None
+        self._reply(chat, reply)
+
+    def _restricted_turn(self, store: SessionStore, chat: int, text: str) -> None:
+        factory = self._restricted_factory
+        if factory is None:
+            return
+        agent: Agent | None = None
+        try:
+            agent = factory(store)
+            with self._lock:
+                self._current = agent
+            result = agent.run_turn(text)
+            reply = result.text or f"({result.status}) {result.error or 'no answer'}"
+        except Exception:
+            _log.exception("restricted agent turn failed")
+            reply = "The agent failed on an automatic wake-up; see the daemon log."
+        finally:
+            with self._lock:
+                self._current = None
+            if agent is not None:
+                store.end_session(agent.session_id)
+        self._reply(chat, reply)
+
+    def _reply(self, chat: int, reply: str) -> None:
         try:
             self._send(chat, reply)
         except Exception:

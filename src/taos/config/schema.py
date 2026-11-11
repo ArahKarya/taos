@@ -18,6 +18,8 @@ from pydantic import (
     model_validator,
 )
 
+from taos.config.automation_schema import SchedulerConfig, WebhookConfig
+from taos.config.net import HostName, trusted_plain_host
 from taos.config.signer_schema import SignerConfig
 from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
@@ -496,7 +498,7 @@ class TelegramConfig(BaseModel):
         # Token ada di URL dan perintah kill/panic lewat jalur ini: http polos hanya untuk relay
         # di mesin ini atau lewat Tailscale (terenkripsi WireGuard), bukan LAN/internet (#77).
         parts = urlsplit(self.base_url)
-        if parts.scheme == "http" and not _trusted_plain_host(parts.hostname or ""):
+        if parts.scheme == "http" and not trusted_plain_host(parts.hostname or ""):
             raise ValueError(
                 "gateway.telegram.base_url: use https; plain http is allowed only for loopback"
                 " or Tailscale (100.64.0.0/10) relays"
@@ -504,106 +506,10 @@ class TelegramConfig(BaseModel):
         return self
 
 
-def _trusted_plain_host(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address in ipaddress.ip_network("100.64.0.0/10")
-
-
 class GatewayConfig(BaseModel):
     model_config = _FROZEN
 
     telegram: TelegramConfig = Field(default_factory=TelegramConfig, description="gateway Telegram")
-
-
-class MonitorConfig(BaseModel):
-    """Mode monitor (FR-SCH-03): skrip murah, agent dibangunkan hanya di atas ambang."""
-
-    model_config = _FROZEN
-
-    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="nama job monitor")
-    every: str = Field(default="5m", description="interval durasi, mis. 5m atau 1h")
-    symbols: tuple[str, ...] = Field(min_length=1, max_length=20, description="simbol dipantau")
-    move_pct: Money = Field(
-        default=Decimal("2"), gt=0, le=50, description="ambang pergerakan harga (%) sejak bangun"
-    )
-
-    @model_validator(mode="after")
-    def _duration(self) -> Self:
-        if not _is_duration(self.every):
-            raise ValueError("monitor 'every' must be a duration such as 5m or 1h")
-        return self
-
-
-class PipelineScheduleConfig(BaseModel):
-    """Pipeline papan terjadwal (F8, B49): tepat satu dari `every` (durasi) atau `cron`."""
-
-    model_config = _FROZEN
-
-    name: str = Field(pattern=r"^[a-z0-9][a-z0-9-]{0,40}$", description="nama template pipeline")
-    every: str | None = Field(default=None, description="interval durasi, mis. 4h")
-    cron: str | None = Field(default=None, description="cron 5-field di zona waktu scheduler")
-
-    @model_validator(mode="after")
-    def _one(self) -> Self:
-        if (self.every is None) == (self.cron is None):
-            raise ValueError("pipeline schedule needs exactly one of 'every' or 'cron'")
-        if self.every is not None and not _is_duration(self.every):
-            raise ValueError("pipeline 'every' must be a duration such as 30m or 4h")
-        return self
-
-    @property
-    def schedule(self) -> str:
-        return self.every or self.cron or ""
-
-
-class SchedulerConfig(BaseModel):
-    model_config = _FROZEN
-
-    timezone: str = Field(default="Asia/Jakarta", description="zona waktu jadwal cron")
-    weekly_report: str | None = Field(
-        default="0 8 * * 1", description="cron evaluasi mingguan (FR-EVAL-05); null = mati"
-    )
-    monitors: tuple[MonitorConfig, ...] = Field(default=(), description="job mode monitor")
-    curator: str | None = Field(
-        default="30 8 * * 1", description="cron kurator strategi (FR-SKL-04); null = mati"
-    )
-    pipelines: tuple[PipelineScheduleConfig, ...] = Field(
-        default=(), max_length=20, description="pipeline papan terjadwal (F8, B49)"
-    )
-
-    @model_validator(mode="after")
-    def _valid(self) -> Self:
-        from taos.scheduler.schedule import Schedule, ScheduleError  # noqa: PLC0415 - cegah siklus
-
-        try:
-            Schedule.parse("1m", timezone=self.timezone)
-            for cron in (self.weekly_report, self.curator, *(p.cron for p in self.pipelines)):
-                if cron is not None:
-                    Schedule.parse(cron, timezone=self.timezone)
-        except ScheduleError as exc:
-            raise ValueError(str(exc)) from None
-        names = [m.name for m in self.monitors]
-        if len(names) != len(set(names)):
-            raise ValueError("monitor names must be unique")
-        pipelines = [p.name for p in self.pipelines]
-        if len(pipelines) != len(set(pipelines)):
-            raise ValueError("scheduled pipeline names must be unique")
-        return self
-
-
-def _is_duration(text: str) -> bool:
-    """Sama persis dengan parser runtime (review #84, M5: '05m' lolos config lalu crash)."""
-    from taos.scheduler.schedule import Schedule, ScheduleError  # noqa: PLC0415 - cegah siklus
-
-    try:
-        return Schedule.parse(text).kind == "every"
-    except ScheduleError:
-        return False
 
 
 class PipelineConfig(BaseModel):
@@ -660,11 +566,6 @@ class ShutdownConfig(BaseModel):
     )
 
 
-# Nama DNS (huruf kecil), mis. `pi.tailnet-abc.ts.net`; bukan IP, bukan wildcard.
-_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
-HostName = Annotated[str, Field(pattern=rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})*$", max_length=253)]
-
-
 class DashboardConfig(BaseModel):
     """Dashboard web hanya-baca (F8, B46). Alamat lain (mis. LAN) hanya lewat `--bind` eksplisit."""
 
@@ -687,7 +588,7 @@ class DashboardConfig(BaseModel):
             ipaddress.ip_address(self.bind)
         except ValueError:
             raise ValueError("dashboard.bind must be an IP address") from None
-        if not _trusted_plain_host(self.bind):
+        if not trusted_plain_host(self.bind):
             raise ValueError(
                 "dashboard.bind: only loopback or a Tailscale address (100.64.0.0/10) is allowed"
                 " in config; pass --bind explicitly for anything else"
@@ -802,3 +703,28 @@ class TaosConfig(BaseModel):
     dashboard: DashboardConfig = Field(
         default_factory=DashboardConfig, description="dashboard web hanya-baca (F8)"
     )
+    webhook: WebhookConfig = Field(
+        default_factory=WebhookConfig,
+        description="webhook masuk (B54): hanya membangunkan agent/monitor; mati secara default",
+    )
+
+    @model_validator(mode="after")
+    def _monitors_fit_the_venue(self) -> Self:
+        # Funding hanya ada di perps; monitor yang tak mungkin bekerja ditolak saat config dimuat.
+        funding = [m.name for m in self.scheduler.monitors if m.funding_abs_gte is not None]
+        venue = trading_venue(self)
+        if funding and (venue is None or venue[1].market != "perp"):
+            where = f"venue {venue[0]!r} is spot" if venue else "no trading venue"
+            raise ValueError(
+                f"monitor {funding[0]!r}: funding_abs_gte needs a perp venue ({where})"
+            )
+        return self
+
+
+def trading_venue(config: TaosConfig) -> tuple[str, VenueConfig] | None:
+    """Venue yang dipakai `taos run` untuk mode profil: paper = venue paper pertama, selain itu
+    venue non-paper pertama (sama dengan urutan pemilihan runtime)."""
+    for name, venue in config.venues.items():
+        if (venue.type == "paper") == (config.mode == "paper"):
+            return name, venue
+    return None

@@ -8,19 +8,17 @@ timeout per socket dan jumlah koneksi serentak (review #138 M1).
 import contextlib
 import http.client
 import re
-import socket
 import sys
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import SESSION_COOKIE
+from taos.dashboard.bounded import bounded_server
 from taos.dashboard.guards import MAX_HEADER_BYTES, MAX_REQUEST_LINE, cross_site, host_allowed
 from taos.dashboard.render import render_page, session_expired_page, summary_json
 from taos.obs.logging import redact
@@ -198,46 +196,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"{self.address_string()} {redact(text)}\n")
 
 
-class _Server(ThreadingHTTPServer):
-    """Koneksi serentak dibatasi semaphore; kelebihan langsung ditutup, tidak antre (M1)."""
-
-    daemon_threads = True
-    request_queue_size = 16
-
-    def __init__(
-        self,
-        address: tuple[str, int],
-        handler: type[BaseHTTPRequestHandler],
-        *,
-        max_connections: int,
-    ) -> None:
-        self._slots = threading.BoundedSemaphore(max_connections)
-        super().__init__(address, handler)
-
-    def process_request(self, request: object, client_address: object) -> None:
-        conn = cast("socket.socket", request)
-        if not self._slots.acquire(blocking=False):
-            self.shutdown_request(conn)
-            return
-        try:
-            super().process_request(conn, client_address)
-        except BaseException:
-            self._slots.release()
-            raise
-
-    def process_request_thread(self, request: object, client_address: object) -> None:
-        try:
-            super().process_request_thread(cast("socket.socket", request), client_address)
-        finally:
-            self._slots.release()
-
-
-class _Server6(_Server):
-    address_family = socket.AF_INET6
-
-
 def make_server(app: DashboardApp, host: str, port: int) -> ThreadingHTTPServer:
     attrs = {"app": app, "bound_host": host, "timeout": app.request_timeout_s}
     handler = type("BoundDashboardHandler", (DashboardHandler,), attrs)
-    server_class = _Server6 if ":" in host else _Server
-    return server_class((host, port), handler, max_connections=app.max_connections)
+    return bounded_server(host, port, handler, max_connections=app.max_connections)

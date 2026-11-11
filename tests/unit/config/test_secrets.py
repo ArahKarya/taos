@@ -38,6 +38,7 @@ def test_known_secret_names() -> None:
         "HYPERLIQUID_API_WALLET_KEY",
         "SOLANA_RPC_URL",  # F7-3 review M4: URL RPC berkunci penyedia
         "HEARTBEAT_URL",  # FR-SCH-06: URL ping dead-man memuat token
+        "WEBHOOK_SECRET",  # B54: rahasia HMAC webhook masuk
     }
 
 

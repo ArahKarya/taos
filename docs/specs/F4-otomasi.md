@@ -106,3 +106,26 @@ saat ada order baru (#85, diperbaiki: pemeriksaan tiap snapshot PnL). Uji 72 jam
       (92%, 94%, 92%; 98% dan 96%, 2026-11-11; ambang risk/oms kini dipaksa `scripts/check_coverage.py`).
 - [ ] Tidak ada test yang memanggil Telegram atau 9router sungguhan.
 - [ ] S2 dan S3 lulus; 72 jam tanpa job ganda.
+
+## Tambahan pasca-F4 (11 Nov 2026): pemicu monitor lanjutan dan webhook masuk (B54)
+
+FR-SCH-03 diperluas di luar harga, FR-GW-06 + FR-SEC-03 dibangun sesuai B54. Detail operator:
+`docs/runbook-pi.md` (bagian "Pemicu monitor selain harga" dan "Webhook masuk").
+
+- [x] Pemicu deterministik tanpa LLM: `funding_abs_gte` (perps), `balance_drop_pct`,
+      `position_pnl_pct_lte/_gte`, `spread_pct_gte`, plus `cooldown`; semantik bangun, dedupe
+      (baseline / edge-trigger level), dan agent-sibuk sama dengan `move_pct`
+      (`tests/integration/scheduler/test_monitor_triggers.py`, `tests/unit/scheduler/test_triggers.py`).
+- [x] Pemicu yang tidak mungkin bekerja di venue profil (funding di spot) = error config.
+- [x] Prompt menyebut pemicu dan angkanya (Decimal), tanpa rahasia.
+- [ ] Event on-chain: **di luar cakupan** (tidak ada sumber data murah); alternatifnya webhook dari
+      layanan pemantau pihak ketiga.
+- [x] Webhook mati secara default; `POST /webhook` saja; HMAC-SHA256 atas `timestamp.body` dengan
+      `WEBHOOK_SECRET` (≥ 32 karakter) di `.env`, jendela replay + cache replay terbatas, batas laju
+      per sumber dan global, batas body, Host allowlist, bind loopback/Tailscale saja
+      (`tests/unit/webhook/`, `tests/integration/webhook/test_server.py`).
+- [x] Webhook tidak pernah mencapai toolset trade atau mengubah state risiko: diuji ujung-ke-ujung
+      dengan model yang mencoba `propose_order` (`order_intents`/`orders`/kill/`risk_state`/config
+      tidak berubah; `tests/integration/webhook/test_safety.py`), dibuktikan dengan sabotase.
+- [x] `note` diperlakukan sebagai teks tidak tepercaya (disaring + dipagari), tidak pernah dicatat.
+- [ ] Uji nyata di Pi dengan pengirim sungguhan (relay di tailnet) — belum dilakukan.

@@ -22,7 +22,7 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
-from taos.gateway.agent_chat import AgentDesk, build_agent_factory
+from taos.gateway.agent_chat import AgentDesk, build_agent_factory, restricted_toolsets
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
 from taos.gateway.outbox import Outbox, queue_and_wait, queue_texts
@@ -49,6 +49,7 @@ from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_ind
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
+from taos.webhook.wiring import serve_webhook
 
 _log = logging.getLogger("taos.run")
 TICK_INTERVAL_S = 1.0
@@ -173,10 +174,12 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     _serve_rpc(paths, runtime, stack, write)
     desk = _serve_gateway(paths, config, runtime, stack, write, client=clients.telegram,
                           model=model)  # fmt: skip
-    serve_scheduler(
+    scheduler = serve_scheduler(
         paths, config, runtime, stack, write=write, desk=desk,
         on_status_change=runner.update_status,
     )  # fmt: skip
+    # Webhook masuk (B54): mati secara default; hanya membangunkan, tidak pernah order.
+    serve_webhook(paths, config, stack, scheduler=scheduler, desk=desk, write=write)
     # Papan pipeline (F8, B49): hanya analisis/usulan; gagal start tidak menghentikan trading.
     serve_board(paths, config, runtime, stack, write=write, model=model)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
@@ -337,9 +340,12 @@ def _agent_desk(
             return None
     factory = build_agent_factory(runtime, config, model)
     reviewer = _reviewer(paths, config, runtime, model)
+    # Giliran dari webhook (B54): agent hanya-baca terpisah, tidak pernah toolset trade.
+    restricted = build_agent_factory(runtime, config, model, toolsets=restricted_toolsets(config))
     return AgentDesk(
         factory, send, runtime=runtime, config=config,
         after_turn=reviewer.on_turn if reviewer is not None else None,
+        restricted_factory=restricted,
     )  # fmt: skip
 
 
