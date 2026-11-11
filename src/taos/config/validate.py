@@ -3,7 +3,17 @@
 from dataclasses import dataclass
 from decimal import Decimal
 
-from taos.config.schema import TaosConfig
+from taos.config.schema import TaosConfig, VenueConfig
+from taos.domain.onchain import NATIVE_SOL_MINT
+from taos.marketdata.jupiter_budget import (
+    FEED_LANE_CALLS,
+    FRESHNESS_MARGIN_S,
+    GUARDIAN_POLL_S,
+    ORDER_LANE_CALLS,
+    RATE_WINDOW_S,
+    feed_calls_per_window,
+    order_calls_per_trade,
+)
 
 _HUNDRED = Decimal(100)
 HYPERLIQUID = "hyperliquid"
@@ -39,6 +49,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_min_notional(config),
         *_check_mode_venues(config),
         *_check_hyperliquid(config),
+        *_check_dex(config),
     ]
 
 
@@ -152,6 +163,164 @@ def _check_hyperliquid(config: TaosConfig) -> list[ConfigIssue]:
             "base_currency",
             f"a Hyperliquid profile is collateralised in USDC; set base_currency: USDC"
             f" (got {config.base_currency})",
+        ))  # fmt: skip
+    return issues
+
+
+def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
+    """F7-1 (B41-B44): venue DEX = spot bagi Risk Engine, paper saja sampai F7-3."""
+    issues: list[ConfigIssue] = []
+    for name, venue in config.venues.items():
+        if venue.chain is None:
+            if venue.tokens:
+                issues.append(
+                    ConfigIssue(
+                        f"venues.{name}.chain",
+                        "tokens are only used by DEX venues; set chain: solana",
+                    )
+                )
+            continue
+        issues.extend(_dex_shape(name, venue))
+        issues.extend(_dex_registry(name, venue))
+        issues.extend(_dex_allowlist(config, name, venue))
+        issues.extend(_dex_limits(config, name, venue))
+    return issues
+
+
+def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    issues: list[ConfigIssue] = []
+    if venue.type != "paper":
+        issues.append(
+            ConfigIssue(
+                f"venues.{name}.type",
+                "DEX venues are paper-only until the Solana live venue (F7-3)",
+            )
+        )
+    if venue.market != "spot":
+        issues.append(
+            ConfigIssue(
+                f"venues.{name}.market", f"DEX venues are spot, long only (B44); got {venue.market}"
+            )
+        )
+    return issues
+
+
+def _dex_registry(name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    field = f"venues.{name}.tokens"
+    if not venue.tokens:
+        return [ConfigIssue(field, "a DEX venue needs a token registry")]
+    issues: list[ConfigIssue] = []
+    mints = [token.mint for token in venue.tokens.values()]
+    if len(set(mints)) != len(mints):
+        issues.append(ConfigIssue(field, "each mint may be registered only once"))
+    if NATIVE_SOL_MINT not in mints:
+        issues.append(
+            ConfigIssue(
+                field, f"register native SOL ({NATIVE_SOL_MINT}): network fees are paid in SOL"
+            )
+        )
+    return issues
+
+
+def _dex_allowlist(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    field = f"risk.allowlist.{name}"
+    symbols = config.risk.allowlist.get(name, ())
+    issues: list[ConfigIssue] = []
+    if len(symbols) > 1:
+        # Budget laju Jupiter gratis (review #132 H1): jalur feed hanya muat satu simbol.
+        issues.append(ConfigIssue(field, "a Jupiter venue fits one symbol in the free"
+                                         f" rate budget; got {len(symbols)}"))  # fmt: skip
+    for symbol in symbols:
+        issues.extend(_dex_symbol(config, name, venue, symbol))
+    return issues
+
+
+def _dex_symbol(
+    config: TaosConfig, name: str, venue: VenueConfig, symbol: str
+) -> list[ConfigIssue]:
+    field = f"risk.allowlist.{name}"
+    base, _sep, quote = symbol.partition("/")
+    missing = [t for t in (base, quote) if t not in venue.tokens]
+    if missing:
+        return [ConfigIssue(field, f"{symbol}: token {', '.join(missing)} is not registered"
+                                   f" in venues.{name}.tokens")]  # fmt: skip
+    if venue.tokens[quote].mint == NATIVE_SOL_MINT:
+        # Ekuitas, fee jaringan, dan PnL dihitung dalam token quote; pasangan X/SOL belum didukung.
+        return [ConfigIssue(field, f"{symbol}: SOL as the quote token is not supported")]
+    issues: list[ConfigIssue] = []
+    if quote != config.base_currency:
+        issues.append(ConfigIssue(field, f"{symbol}: quote token must be base_currency"
+                                         f" {config.base_currency}"))  # fmt: skip
+    if venue.tokens[base].reference is None:
+        issues.append(ConfigIssue(f"venues.{name}.tokens.{base}",
+                                  "a base token needs a reference symbol for candles"))  # fmt: skip
+    if venue.tokens[base].mint != NATIVE_SOL_MINT:
+        issues.extend(_sol_reference(name, venue))
+    return issues
+
+
+def _sol_reference(name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    """Base bukan SOL: fee jaringan dinilai dengan harga SOL dari pasar acuan."""
+    for symbol, token in venue.tokens.items():
+        if token.mint == NATIVE_SOL_MINT and token.reference is None:
+            return [ConfigIssue(f"venues.{name}.tokens.{symbol}", "SOL needs a reference symbol"
+                                " to value network fees for non-SOL pairs")]  # fmt: skip
+    return []
+
+
+def _dex_limits(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    issues: list[ConfigIssue] = []
+    slippage_pct = Decimal(venue.slippage_bps) / _HUNDRED
+    if slippage_pct > config.risk.emergency_slippage_pct:
+        issues.append(ConfigIssue(
+            f"venues.{name}.slippage_bps",
+            f"must be <= risk.emergency_slippage_pct ({_plain(slippage_pct)}% >"
+            f" {_plain(config.risk.emergency_slippage_pct)}%)",
+        ))  # fmt: skip
+    issues.extend(_dex_budget(config, name, venue))
+    issues.extend(_dex_freshness(config, venue))
+    return issues
+
+
+def _dex_budget(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    issues: list[ConfigIssue] = []
+    symbols = max(len(config.risk.allowlist.get(name, ())), 1)
+    feed = feed_calls_per_window(venue.quote_ttl_s, symbols)
+    if feed > FEED_LANE_CALLS:
+        issues.append(ConfigIssue(
+            f"venues.{name}.quote_ttl_s",
+            f"price feed needs {feed} Jupiter requests per {RATE_WINDOW_S:g} s; the free rate"
+            f" budget reserves {FEED_LANE_CALLS} (raise quote_ttl_s to >= 10)",
+        ))  # fmt: skip
+    order = order_calls_per_trade(len(venue.book_multiples))
+    if order > ORDER_LANE_CALLS:
+        issues.append(ConfigIssue(
+            f"venues.{name}.book_multiples",
+            f"an order needs {order} Jupiter requests; the free rate budget leaves"
+            f" {ORDER_LANE_CALLS} per {RATE_WINDOW_S:g} s (use one level; raise quote_notional"
+            " for more R13 depth)",
+        ))  # fmt: skip
+    return issues
+
+
+def _dex_freshness(config: TaosConfig, venue: VenueConfig) -> list[ConfigIssue]:
+    """Quote ter-cache tidak boleh basi bagi R4 (feed harga) maupun guardian (review H1)."""
+    risk, ttl = config.risk, venue.quote_ttl_s
+    issues: list[ConfigIssue] = []
+    need_age = ttl + config.marketdata.poll_interval_s + FRESHNESS_MARGIN_S
+    if risk.max_price_age_s < need_age:
+        issues.append(ConfigIssue(
+            "risk.max_price_age_s",
+            f"a DEX quote can be quote_ttl_s + marketdata.poll_interval_s old; set"
+            f" max_price_age_s >= {need_age} (got {risk.max_price_age_s})",
+        ))  # fmt: skip
+    need_guard = ttl + GUARDIAN_POLL_S + FRESHNESS_MARGIN_S
+    if risk.stop_attach_timeout_s < need_guard:
+        issues.append(ConfigIssue(
+            "risk.stop_attach_timeout_s",
+            "the stop guardian treats a quote older than stop_attach_timeout_s as stale and"
+            f" closes; set stop_attach_timeout_s >= {need_guard}"
+            f" (got {risk.stop_attach_timeout_s})",
         ))  # fmt: skip
     return issues
 

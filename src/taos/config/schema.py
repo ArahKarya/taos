@@ -8,12 +8,23 @@ from decimal import Decimal
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    model_validator,
+)
+
+from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
 VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
+Chain = Literal["solana"]  # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44)
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
 
@@ -89,6 +100,28 @@ class LlmConfig(BaseModel):
     )
 
 
+def _check_mint(value: str) -> str:
+    if not is_mint(value):
+        raise ValueError("mint must be a base58 32-byte Solana address")
+    return value
+
+
+class TokenConfig(BaseModel):
+    """Satu token di registry venue DEX (F7). Token yang tidak terdaftar ditolak."""
+
+    model_config = _FROZEN
+
+    mint: Annotated[str, AfterValidator(_check_mint)] = Field(
+        description="alamat mint token (base58)"
+    )
+    decimals: int = Field(strict=True, ge=0, le=18, description="desimal token on-chain")
+    reference: str | None = Field(
+        default=None,
+        pattern=r"^[A-Z0-9]+/[A-Z0-9]+$",
+        description="simbol Binance acuan candle (BASE/QUOTE), wajib untuk token base",
+    )
+
+
 class VenueConfig(BaseModel):
     model_config = _FROZEN
 
@@ -131,6 +164,43 @@ class VenueConfig(BaseModel):
         ge=5,
         description="Hyperliquid: venue membatalkan order bila tak diperbarui selama ini (s)",
     )
+    chain: Chain | None = Field(
+        default=None, description="DEX (F7): chain venue; solana = swap lewat Jupiter"
+    )
+    tokens: dict[str, TokenConfig] = Field(
+        default_factory=dict[str, TokenConfig],
+        description="DEX: registry token (mint, decimals, reference); simbol TAOS BASE/QUOTE",
+    )
+    slippage_bps: int = Field(
+        default=50,
+        strict=True,
+        gt=0,
+        le=1000,
+        description="DEX: batas price impact/slippage swap pembuka (bps)",
+    )
+    quote_notional: Money = Field(
+        default=Decimal(500),
+        gt=0,
+        description="DEX: ukuran acuan quote bid/ask dan kedalaman book R13, dalam token quote",
+    )
+    book_multiples: tuple[StrictInt, ...] = Field(
+        default=(1,),
+        min_length=1,
+        max_length=4,
+        description="DEX: level book sintetis = quote_notional x kelipatan (budget laju: 1 level)",
+    )
+    quote_ttl_s: int = Field(
+        default=10,
+        strict=True,
+        gt=0,
+        description="DEX: umur cache quote Jupiter (s); >= 10 agar muat budget laju API gratis",
+    )
+    priority_fee_lamports: int = Field(
+        default=50_000,
+        strict=True,
+        ge=0,
+        description="DEX: fee prioritas per swap (lamport), di atas fee dasar 5000",
+    )
 
     @model_validator(mode="after")
     def _dead_man_renews_before_deadline(self) -> Self:
@@ -144,6 +214,13 @@ class VenueConfig(BaseModel):
         # Testnet dengan base URL lain bisa diam-diam mengirim order ke produksi (review #60).
         if self.testnet and self.base_url is not None:
             raise ValueError("testnet and base_url cannot be combined")
+        return self
+
+    @model_validator(mode="after")
+    def _book_multiples_ascending(self) -> Self:
+        multiples = self.book_multiples
+        if any(m <= 0 for m in multiples) or list(multiples) != sorted(set(multiples)):
+            raise ValueError("book_multiples must be positive and strictly ascending")
         return self
 
     @model_validator(mode="after")
