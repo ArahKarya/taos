@@ -32,6 +32,7 @@ from taos.oms.loss_limits import enforce_loss_limits
 from taos.oms.perp_events import apply_perp_event, fetch_perp_events
 from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
+from taos.oms.protection import unprotected_symbol
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
 from taos.risk.breakers import PolicyRejectionBreaker, VenueErrorBreaker
@@ -114,6 +115,8 @@ class Oms:
         # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
         # terlalu lama dianggap tidak ada oleh stop guardian).
         self._verified_at: dict[str, datetime] = {}
+        # Order yang terkonfirmasi hidup selama pemeriksaan proteksi berjalan (B40).
+        self._live_seen: set[str] | None = None
         # Penarikan fill terakhir gagal: quick_sync memaksa sync penuh sampai berhasil (#64 N1).
         self._fills_pending = True
 
@@ -131,9 +134,10 @@ class Oms:
     def submit(self, intent: OrderIntent, *, role: OrderRole | None = None) -> SubmitResult:
         role = role or _default_role(intent)
         with self._lock:
-            decision, snapshot = self._evaluate(intent)
+            decision, snapshot, gapped = self._decide(intent, role)
             order_id, cid = self._record(intent, decision, snapshot, role)
-            self._after_decision(decision, self._clock())
+            if not gapped:  # penolakan gerbang proteksi tidak memulai cooldown (review #124)
+                self._after_decision(decision, self._clock())
             if order_id is None or cid is None:
                 return SubmitResult(decision, reason=decision.reason)
             status = self._send(order_id, cid, intent)
@@ -141,6 +145,20 @@ class Oms:
             current = self.journal.order(order_id)
             final = current.status if current else status
             return SubmitResult(decision, order_id, cid, final, decision.reason)
+
+    def _decide(
+        self, intent: OrderIntent, role: OrderRole
+    ) -> tuple[RiskDecision, RiskSnapshot | None, bool]:
+        """Risk Engine dulu (murah); entry di venue dead-man lalu melewati gerbang proteksi."""
+        decision, snapshot = self._evaluate(intent)
+        gate = role == "entry" and self.venue.capabilities().cancel_on_disconnect
+        if not decision.approved or not gate:
+            return decision, snapshot, False
+        gap = self._protection_gap()
+        if gap is not None:
+            return _rejected(intent, gap), None, True
+        decision, snapshot = self._evaluate(intent)  # dinilai ulang pada state sesudah sync
+        return decision, snapshot, False
 
     def register_strategy(self, strategy_id: str, overrides: Mapping[str, Decimal]) -> None:
         """Intent strategi ini dievaluasi dengan batas yang diperketat `risk_overrides`.
@@ -257,7 +275,7 @@ class Oms:
     def _apply_ack(self, order_id: str, ack: VenueAck) -> OrderStatus:
         target: OrderStatus = "SUBMITTED" if ack.accepted else "VENUE_REJECTED"
         if ack.accepted:
-            self._verified_at[ack.client_order_id] = self._clock()
+            self._mark_live(ack.client_order_id)
         with self.journal.transaction() as conn:
             if ack.venue_order_id:
                 self.journal.set_venue_order_id(conn, order_id, ack.venue_order_id)
@@ -414,6 +432,24 @@ class Oms:
             if position.stop_mode is None or not self._stop_matches(position):
                 self.protect(position.venue, position.symbol)
 
+    def _protection_gap(self) -> str | None:
+        """B40: sync penuh lalu stop setiap posisi native harus terbukti hidup (protection.py)."""
+        self._live_seen = set()
+        try:
+            self.sync()
+            return unprotected_symbol(self.journal, self.venue.name, self._live_seen,
+                                      self._stop_matches)  # fmt: skip
+        except Exception as exc:
+            _log.exception("protection check before an opening order failed")
+            return f"protection check failed: {type(exc).__name__}"  # fail-closed
+        finally:
+            self._live_seen = None
+
+    def _mark_live(self, client_order_id: str) -> None:
+        self._verified_at[client_order_id] = self._clock()
+        if self._live_seen is not None:
+            self._live_seen.add(client_order_id)
+
     def _stop_matches(self, position: Position) -> bool:
         stop_id = self.journal.stop_order_id(position.venue, position.symbol)
         record = self.journal.order(stop_id) if stop_id else None
@@ -549,7 +585,7 @@ class Oms:
                 _log.warning("order status for %s unavailable: %s", record.client_order_id, exc)
                 continue
             if venue_order is not None and venue_order.status in ACTIVE:
-                self._verified_at[record.client_order_id] = self._clock()
+                self._mark_live(record.client_order_id)
             if venue_order is None:
                 continue
             if venue_order.filled_qty != record.filled_qty:

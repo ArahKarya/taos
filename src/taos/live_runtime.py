@@ -1,59 +1,96 @@
-"""Runtime live (F3-2): mode `shadow` dan `live_micro` di atas Binance spot.
+"""Runtime live: mode `shadow` dan `live_micro` di Binance spot (F3-2) atau Hyperliquid perps
+testnet (F6L-3, hanya `live_micro`).
 
 Perakitan sama dengan paper (`assemble_runtime`): OMS, Risk Engine, stop guardian, monitor kill
-switch, dan pencatat PnL. Bedanya venue-nya adapter Binance (live_micro) atau pembungkus shadow
-yang tidak pernah mengirim order. Sebelum apa pun berjalan, jam disinkronkan dan kunci diperiksa
-tidak punya izin withdraw (FR-VEN-06). Mode `live` penuh ditolak sampai modal live diputuskan (T3).
+switch, dan pencatat PnL. Bedanya venue-nya adapter sungguhan (live_micro) atau pembungkus shadow
+yang tidak pernah mengirim order. Sebelum apa pun berjalan, kunci diperiksa tidak bisa withdraw
+(FR-VEN-06): Binance lewat izin API key, Hyperliquid lewat registrasi API wallet. Venue dengan
+`cancel_on_disconnect` (Hyperliquid) mendapat dead-man switch (`deadman.py`, B40). Mode `live`
+penuh ditolak sampai modal live diputuskan (T3).
 """
 
 import sqlite3
 from collections.abc import Callable
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from typing import cast
 
 from taos.config.loader import load_config
 from taos.config.profile import profile_paths
 from taos.config.schema import TaosConfig, VenueConfig
 from taos.config.secrets import Secrets, SecretsError, load_secrets
+from taos.deadman import cancel_open_entries, dead_man_for
 from taos.journal import db
+from taos.live_hyperliquid import (
+    HL_FEE_RATE,
+    InfoFactory,
+    connect_hyperliquid,
+    hyperliquid_source,
+)
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
 from taos.runtime import AssemblySpec, RuntimeConfigError, TradingRuntime, assemble_runtime
+from taos.venues import binance_setup, hyperliquid_setup
 from taos.venues.base import Venue, VenueError
 from taos.venues.binance import BinanceVenue, RawBinance
-from taos.venues.binance_setup import build_client, ensure_withdrawals_disabled
+from taos.venues.binance_setup import ensure_withdrawals_disabled
+from taos.venues.hyperliquid import HyperliquidClient
+from taos.venues.hyperliquid_setup import info_poster, is_hyperliquid
 from taos.venues.shadow import ShadowVenue
 
 LIVE_MODES = frozenset({"shadow", "live_micro"})
+LIVE_EXCHANGES = frozenset({"binance", "hyperliquid"})
 TESTNET_DATA_URL = "https://testnet.binance.vision"
 MAIN_DATA_URL = "https://data-api.binance.vision"
 LIVE_FEE_RATE = Decimal("0.001")  # fee taker spot Binance standar, untuk estimasi biaya R-check
 
-ClientFactory = Callable[[VenueConfig, Secrets], RawBinance]
+LiveClient = RawBinance | HyperliquidClient
+ClientFactory = Callable[[VenueConfig, Secrets], LiveClient]
 
 
 def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def default_client(config: VenueConfig, secrets: Secrets) -> LiveClient:
+    """Klien CCXT sesuai exchange venue (pabrik default `taos run`, panic, baseline)."""
+    if is_hyperliquid(config):
+        return cast("HyperliquidClient", hyperliquid_setup.build_client(config, secrets))
+    return binance_setup.build_client(config, secrets)
+
+
 def live_venue_name(config: TaosConfig) -> str:
-    names = [n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange == "binance"]
+    names = [
+        n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange in LIVE_EXCHANGES
+    ]
     if not names:
-        raise RuntimeConfigError("no Binance venue configured (venues: {type: ccxt, ...})")
+        raise RuntimeConfigError(
+            "no live venue configured (venues: {type: ccxt, exchange: binance|hyperliquid, ...})"
+        )
     return names[0]
+
+
+@dataclass(frozen=True)
+class _LiveVenue:
+    venue: Venue
+    note: str
+    source: MarketDataSource
+    fee_rate: Decimal
 
 
 def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     profile: str,
     *,
     config: TaosConfig | None = None,
-    client_factory: ClientFactory = build_client,
+    client_factory: ClientFactory = default_client,
     source: MarketDataSource | None = None,
     clock: Callable[[], datetime] = _utcnow,
     with_cache: bool = True,
     reconcile_on_start: bool = True,
+    info_factory: InfoFactory = info_poster,
 ) -> tuple[TradingRuntime, str]:
     """Runtime live dan catatan pemeriksaan izin withdraw (untuk ditampilkan ke operator)."""
     paths = profile_paths(profile)
@@ -65,18 +102,22 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         )
     name = live_venue_name(config)
     venue_config = config.venues[name]
-    real, note = _connect(name, config, venue_config, paths.env, client_factory)
-    venue: Venue = ShadowVenue(real) if config.mode == "shadow" else real
-    market_source = source or BinancePublicSource(
-        base_url=_data_url(config, venue_config), clock=clock
+    live = _live_venue(
+        name, config, paths.env, client_factory, info_factory, source=source, clock=clock
     )
+    deadman = dead_man_for(live.venue, venue_config, clock=clock)
+    if deadman is not None and reconcile_on_start:
+        # Tenggat basi dari run yang crash tidak boleh membatalkan stop yang baru dipasang ulang
+        # oleh rekonsiliasi startup (review #124): perbarui dulu. Gagal = hanya log; gerbang
+        # proteksi OMS dan pemasangan ulang stop tetap jaring pengamannya.
+        deadman.beat()
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     try:
         _refuse_reused_journal(connection, name)
         runtime = assemble_runtime(
             paths,
             config,
-            AssemblySpec(name, venue, "ccxt", LIVE_FEE_RATE, market_source, connection),
+            AssemblySpec(name, live.venue, "ccxt", live.fee_rate, live.source, connection),
             clock=clock,
             with_cache=with_cache,
             reconcile_on_start=reconcile_on_start,
@@ -84,7 +125,34 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     except BaseException:
         connection.close()  # start gagal tidak boleh meninggalkan koneksi terbuka
         raise
-    return runtime, note
+    if deadman is not None:
+        oms = runtime.oms
+        deadman.guard(lambda: cancel_open_entries(oms))
+    return replace(runtime, deadman=deadman), live.note
+
+
+def _live_venue(  # noqa: PLR0913 - perakitan per exchange
+    name: str,
+    config: TaosConfig,
+    env_path: Path,
+    client_factory: ClientFactory,
+    info_factory: InfoFactory,
+    *,
+    source: MarketDataSource | None,
+    clock: Callable[[], datetime],
+) -> _LiveVenue:
+    venue_config = config.venues[name]
+    if is_hyperliquid(venue_config):
+        hl, note = connect_hyperliquid(
+            name, config, env_path=env_path, client_factory=client_factory,
+            info_factory=info_factory, clock=clock,
+        )  # fmt: skip
+        market = source or hyperliquid_source(venue_config, clock=clock)
+        return _LiveVenue(hl, note, market, HL_FEE_RATE)
+    real, note = _connect(name, config, venue_config, env_path, client_factory)
+    venue: Venue = ShadowVenue(real) if config.mode == "shadow" else real
+    market = source or BinancePublicSource(base_url=_data_url(config, venue_config), clock=clock)
+    return _LiveVenue(venue, note, market, LIVE_FEE_RATE)
 
 
 def _refuse_reused_journal(connection: sqlite3.Connection, venue: str) -> None:
@@ -123,7 +191,7 @@ def _connect(
         raise RuntimeConfigError(str(exc)) from None
     if not {"BINANCE_API_KEY", "BINANCE_API_SECRET"} <= secrets.available():
         raise RuntimeConfigError(f"BINANCE_API_KEY and BINANCE_API_SECRET are needed in {env_path}")
-    client = client_factory(venue_config, secrets)
+    client = cast("RawBinance", client_factory(venue_config, secrets))
     symbols = tuple(config.risk.allowlist.get(name, ()))
     venue = BinanceVenue(
         name, client, symbols, stop_limit_buffer_pct=config.risk.emergency_slippage_pct

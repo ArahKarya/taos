@@ -1,10 +1,13 @@
+from decimal import Decimal
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 
 from taos.config.schema import TaosConfig
 from taos.config.validate import ConfigIssue, validate_combinations
 
+D = Decimal
 BINANCE = {"type": "ccxt", "exchange": "binance", "market": "spot"}
 
 
@@ -173,3 +176,42 @@ def test_hyperliquid_profile_must_count_in_usdc() -> None:
 
     assert _fields(issues) == {"base_currency"}
     assert "USDC" in issues[0].reason
+
+
+# --- Hyperliquid runtime (F6L-3): slippage IOC dan dead-man switch --------------------------
+
+
+def test_hyperliquid_runtime_defaults() -> None:
+    venue = _config(base_currency="USDC", venues={"hl": HL}).venues["hl"]
+
+    assert venue.market_slippage_pct == D("0.5")
+    assert (venue.dead_man_interval_s, venue.dead_man_deadline_s) == (60, 180)
+
+
+def test_market_slippage_may_not_exceed_emergency_slippage() -> None:
+    config = _config(base_currency="USDC", venues={"hl": HL | {"market_slippage_pct": "4"}})
+
+    issues = validate_combinations(config)
+
+    assert _fields(issues) == {"venues.hl.market_slippage_pct"}
+    assert "emergency_slippage_pct" in issues[0].reason
+
+
+def test_market_slippage_rule_only_applies_to_hyperliquid() -> None:
+    venue = BINANCE | {"market_slippage_pct": "4"}
+    assert validate_combinations(_config(mode="live_micro", venues={"b": venue})) == []
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"market_slippage_pct": "0"},
+        {"market_slippage_pct": 0.5},
+        {"dead_man_interval_s": 0},
+        {"dead_man_deadline_s": 4},
+        {"dead_man_interval_s": 180, "dead_man_deadline_s": 180},
+    ],
+)
+def test_invalid_runtime_venue_fields_are_refused(override: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        _config(base_currency="USDC", venues={"hl": HL | override})
