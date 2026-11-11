@@ -12,7 +12,7 @@ from typing import Literal
 
 from taos.domain.perps import liquidation_price
 from taos.domain.rounding import validate_order
-from taos.domain.types import OrderIntent, PriceQuote
+from taos.domain.types import OrderIntent, Position, PriceQuote
 from taos.risk.snapshot import RiskLimits, RiskSnapshot
 
 Category = Literal["policy", "transient"]
@@ -401,18 +401,19 @@ def _is_perp(ctx: CheckContext) -> bool:
 
 def check_r11_leverage(ctx: CheckContext) -> CheckResult:
     """R11 (B11/B35): leverage order dan leverage efektif kumulatif (notional terikat setelah
-    order / ekuitas) <= `risk.max_leverage`."""
+    order / ekuitas) <= `risk.max_leverage`. Order pengurang risiko tidak pernah ditahan."""
     leverage = ctx.intent.leverage
     if not _is_perp(ctx):
         if leverage is not None and leverage != 1:
             return _fail("R11", "policy", "spot venues do not support leverage")
         return _skip("R11", "policy", "spot: no leverage")
-    limit = ctx.limits.config.max_leverage
-    if (leverage or _ONE) > limit:
-        return _fail("R11", "policy", f"order leverage {_fmt(leverage)} exceeds {_fmt(limit)}",
-                     value=_fmt(leverage), limit=_fmt(limit))  # fmt: skip
     if ctx.kind != "opening":
+        # Penutupan operator/guardian tetap jalan walau batas leverage diperketat (review #112).
         return _skip("R11", "policy", "risk-reducing order")
+    limit = ctx.limits.config.max_leverage
+    problem = _order_leverage_problem(ctx, limit)
+    if problem is not None:
+        return problem
     notional = ctx.notional
     if notional is None or ctx.snap.equity <= 0:
         return _fail("R11", "policy", "effective leverage cannot be valued")
@@ -420,32 +421,74 @@ def check_r11_leverage(ctx: CheckContext) -> CheckResult:
     return _bounded("R11", "policy", effective, limit, "effective leverage")
 
 
+def _order_leverage_problem(ctx: CheckContext, limit: Decimal) -> CheckResult | None:
+    leverage = ctx.intent.leverage
+    held = _same_side_position(ctx)
+    if held is not None and held.leverage is not None and leverage not in {None, held.leverage}:
+        return _fail("R11", "policy", f"leverage {_fmt(leverage)} differs from the open position "
+                     f"({_fmt(held.leverage)})")  # fmt: skip
+    effective_order = _order_leverage(ctx)
+    if effective_order > limit:
+        return _fail("R11", "policy", f"order leverage {_fmt(effective_order)} exceeds "
+                     f"{_fmt(limit)}", value=_fmt(effective_order), limit=_fmt(limit))  # fmt: skip
+    return None
+
+
+def _same_side_position(ctx: CheckContext) -> Position | None:
+    position = ctx.snap.position(ctx.intent.venue, ctx.intent.symbol)
+    if position is None:
+        return None
+    long = ctx.intent.side == "buy"
+    return position if (position.qty > 0) == long else None
+
+
+def _order_leverage(ctx: CheckContext) -> Decimal:
+    """Leverage yang akan dipakai venue: dari order, atau dari posisi searah yang terbuka."""
+    if ctx.intent.leverage is not None:
+        return ctx.intent.leverage
+    held = _same_side_position(ctx)
+    return held.leverage if held is not None and held.leverage is not None else _ONE
+
+
 def check_r12_liquidation(ctx: CheckContext) -> CheckResult:
     """R12: jarak entry ke harga likuidasi >= `liquidation_atr_mult` x ATR harian, dan stop
-    harus tersentuh sebelum likuidasi (stop di antara entry dan harga likuidasi)."""
+    harus tersentuh sebelum likuidasi. Dinilai di ujung terburuk rentang harga masuk dan dengan
+    rata-rata masuk proyeksi bila menambah posisi searah (review #112)."""
     if not _is_perp(ctx):
         return _skip("R12", "policy", "spot: no liquidation")
     if ctx.kind != "opening":
         return _skip("R12", "policy", "risk-reducing order")
-    entry, rules = ctx.entry_price, ctx.snap.market_rules.get(ctx.intent.symbol)
+    rules = ctx.snap.market_rules.get(ctx.intent.symbol)
     atr = ctx.snap.atr.get(ctx.intent.symbol)
-    if entry is None or rules is None or atr is None:
+    low, high = ctx.entry_low, ctx.entry_high
+    if low is None or high is None or rules is None or atr is None or atr <= 0:
         return _fail("R12", "transient", "liquidation distance cannot be valued (no price/ATR)")
     long = ctx.intent.side == "buy"
-    liq = liquidation_price(entry, ctx.intent.leverage or _ONE, long, rules.maintenance_margin)
+    leverage, mm = _order_leverage(ctx), rules.maintenance_margin
+    ends = [(entry, liquidation_price(entry, leverage, long, mm))
+            for entry in (_projected_entry(ctx, low), _projected_entry(ctx, high))]  # fmt: skip
+    # Stop: long terburuk saat likuidasi tertinggi; short saat likuidasi terendah.
+    worst_liq = max(liq for _e, liq in ends) if long else min(liq for _e, liq in ends)
     stop = ctx.intent.attached_stop_loss
-    if stop is not None and ((long and stop <= liq) or (not long and stop >= liq)):
+    if stop is not None and ((long and stop <= worst_liq) or (not long and stop >= worst_liq)):
         return _fail("R12", "policy", f"stop {_fmt(stop)} is beyond the liquidation price "
-                     f"{_fmt(liq)}", value=_fmt(stop), limit=_fmt(liq))  # fmt: skip
+                     f"{_fmt(worst_liq)}", value=_fmt(stop), limit=_fmt(worst_liq))  # fmt: skip
     # ATR snapshot berbasis candle 1 jam; ATR harian ~ ATR 1 jam x sqrt(24) (pendekatan).
-    daily_atr = atr * _HOURS_PER_DAY.sqrt()
-    required = daily_atr * ctx.limits.config.liquidation_atr_mult
-    distance = abs(entry - liq)
+    required = atr * _HOURS_PER_DAY.sqrt() * ctx.limits.config.liquidation_atr_mult
+    distance = min(abs(entry - liq) for entry, liq in ends)
     if distance < required:
-        return _fail("R12", "policy", f"liquidation {_fmt(liq)} is closer than "
+        return _fail("R12", "policy", f"liquidation is closer than "
                      f"{_fmt(ctx.limits.config.liquidation_atr_mult)} x daily ATR",
                      value=_fmt(distance), limit=_fmt(required))  # fmt: skip
     return _ok("R12", "policy", value=_fmt(distance), limit=_fmt(required))
+
+
+def _projected_entry(ctx: CheckContext, entry: Decimal) -> Decimal:
+    held = _same_side_position(ctx)
+    if held is None:
+        return entry
+    size = abs(held.qty)
+    return (size * held.avg_entry + ctx.intent.qty * entry) / (size + ctx.intent.qty)
 
 
 def check_r13_liquidity(ctx: CheckContext) -> CheckResult:

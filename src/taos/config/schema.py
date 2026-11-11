@@ -149,7 +149,9 @@ class RiskConfig(BaseModel):
     )
     max_leverage: Money = Field(default=Decimal("3"), description="leverage maks (>= 1)")
     max_gross_exposure_perp_pct: Money = Field(
-        default=Decimal("100"), description="eksposur notional bruto maks perps, % ekuitas (R10)"
+        default=Decimal("100"),
+        gt=0,
+        description="eksposur notional bruto maks perps, % ekuitas (R10)",
     )
     liquidation_atr_mult: Money = Field(
         default=Decimal("3"),

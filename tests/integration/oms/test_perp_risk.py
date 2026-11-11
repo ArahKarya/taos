@@ -99,3 +99,52 @@ def test_strategy_overrides_can_only_tighten_perp_limits(stack: Stack) -> None:
     with pytest.raises(ValueError, match="loosen"):
         stack.oms.register_strategy("s1", {"max_leverage": D(5)})
     stack.oms.register_strategy("s2", {"max_leverage": D(2), "liquidation_atr_mult": D(4)})
+
+
+# --- review silang #112 -------------------------------------------------------------------
+
+
+def test_trusted_close_passes_even_if_leverage_limit_was_lowered(stack: Stack) -> None:
+    assert _open(stack, "sell", "0.1", "103", leverage="3").accepted
+    stack.oms.register_strategy("tight", {"max_leverage": D(2)})  # tidak memengaruhi profil
+    close = OrderIntent(venue="paper", symbol=SYMBOL, side="buy", type="market", qty=D("0.1"),
+                        reduce_only=True, origin="guardian", leverage=D(3),
+                        created_at=stack.clock())  # fmt: skip
+    stack.oms.cancel_reducing("paper", SYMBOL)
+
+    result = stack.oms.submit(close, role="close")
+
+    assert result.accepted, result.reason
+
+
+def test_adding_with_a_different_leverage_is_refused(stack: Stack) -> None:
+    assert _open(stack, "sell", "0.1", "103", leverage="2").accepted
+
+    refused = _open(stack, "sell", "0.1", "103", leverage="3")
+
+    assert _failed(refused) == "R11"
+    assert "differs from the open position" in refused.reason
+
+
+def test_adding_uses_the_projected_average_entry(stack: Stack) -> None:
+    # Long 2x di 150 (likuidasi ~75.75). Harga turun ke 100, menambah 0.5 di 100: rata-rata
+    # ~108.3 -> likuidasi ~54.7. Stop 52 aman untuk entry 100 sendirian (likuidasi ~50.5),
+    # tetapi berada di luar likuidasi posisi gabungan: ditolak.
+    stack.set_price("149.99", "150.01")
+    stack.tick()
+    assert _open(stack, "buy", "0.1", "80", leverage="2").accepted
+    stack.set_price("99.99", "100.01")
+    stack.tick()
+
+    refused = _open(stack, "buy", "0.5", "52", leverage=None)
+
+    assert _failed(refused) == "R12"
+    assert "beyond the liquidation price" in refused.reason
+
+
+def test_zero_atr_fails_closed(stack: Stack) -> None:
+    stack.market.atrs[SYMBOL] = D(0)
+
+    refused = _open(stack, "sell", "0.1", "103")
+
+    assert not refused.accepted
