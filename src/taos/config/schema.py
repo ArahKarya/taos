@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, model_validator
 
+from taos.config.signer_schema import SignerConfig
+
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
 VenueType = Literal["paper", "ccxt"]
@@ -452,4 +454,8 @@ class TaosConfig(BaseModel):
     )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
+    )
+    signer: SignerConfig = Field(
+        default_factory=SignerConfig,
+        description="kebijakan signer Solana (hanya dibaca proses taos signer, F7-2)",
     )

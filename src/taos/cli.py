@@ -417,6 +417,17 @@ def _echo_reconciliation(profile: str, venue: str, outcome: dict[str, object]) -
         )
 
 
+@app.command("signer")
+def signer_command(
+    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
+) -> None:
+    """Jalankan signer Solana terpisah (kunci di signer/solana.key, izin 600; Ctrl-C berhenti)."""
+    # Impor di sini: proses agent yang memuat CLI tidak ikut memuat modul signer.
+    from taos.signer.app import run_signer  # noqa: PLC0415
+
+    raise typer.Exit(run_signer(profile, write=typer.echo))
+
+
 skill_app = typer.Typer(help="Kelola strategi (skill).")
 app.add_typer(skill_app, name="skill")
 

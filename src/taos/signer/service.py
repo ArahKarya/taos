@@ -1,0 +1,141 @@
+"""Inti signer: permintaan → keputusan kebijakan → tanda tangan → log keputusan.
+
+Keputusan dan pencatatannya diserialkan dengan satu lock agar batas harian tidak bisa dilewati
+oleh permintaan paralel. Baris `signed` ditulis SEBELUM transaksi bertanda tangan dikirim balik;
+bila pencatatan gagal, permintaan ditolak (fail-closed).
+"""
+
+import base64
+import dataclasses
+import logging
+import threading
+from collections.abc import Callable
+from datetime import UTC, datetime
+from typing import Any
+
+from solders.transaction import VersionedTransaction
+
+from taos.config.signer_schema import SignerConfig
+from taos.signer import policy
+from taos.signer.key import WalletKey
+from taos.signer.ledger import DecisionRecord, SignerLedger
+from taos.signer.protocol import (
+    MAX_REQUEST_BYTES,
+    RequestError,
+    SignRequest,
+    parse_line,
+    parse_sign_request,
+)
+from taos.signer.txview import PolicyViolation, TxView, decode_transaction
+
+_log = logging.getLogger("taos.signer")
+Clock = Callable[[], datetime]
+Reply = dict[str, str]
+INTERNAL_ERROR = "internal signer error; see the signer log"
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+class SignerService:
+    def __init__(
+        self,
+        key: WalletKey,
+        config: SignerConfig,
+        ledger: SignerLedger,
+        *,
+        clock: Clock = _utc_now,
+    ) -> None:
+        self._key = key
+        self._config = config
+        self._ledger = ledger
+        self._clock = clock
+        self._lock = threading.Lock()
+
+    @property
+    def pubkey(self) -> str:
+        return str(self._key.pubkey)
+
+    def handle_line(self, line: bytes) -> Reply:
+        """Satu baris permintaan → satu jawaban. Tidak pernah melempar."""
+        try:
+            if len(line) > MAX_REQUEST_BYTES:
+                raise RequestError("request too large")
+            body = parse_line(line)
+            return self._dispatch(body)
+        except RequestError as exc:
+            return self._reject_unparsed(str(exc))
+        except Exception:
+            _log.exception("signer request failed")
+            return {"rejected": INTERNAL_ERROR}
+
+    def _dispatch(self, body: dict[str, Any]) -> Reply:
+        op = body.get("op")
+        if op == "pubkey":
+            return {"pubkey": self.pubkey}
+        if op != "sign":
+            raise RequestError("op must be 'pubkey' or 'sign'")
+        return self.sign(parse_sign_request(body))
+
+    def _reject_unparsed(self, reason: str) -> Reply:
+        with self._lock:
+            self._record(DecisionRecord(self._clock(), "rejected", reason))
+        _log.warning("signer rejected a malformed request: %s", reason)
+        return {"rejected": reason}
+
+    def sign(self, request: SignRequest) -> Reply:
+        with self._lock:
+            now = self._clock()
+            base = _base_record(now, request)
+            try:
+                view = decode_transaction(request.tx)
+                base = dataclasses.replace(base, message_hash=view.message_hash)
+                approval = self._evaluate(view, request, now)
+            except PolicyViolation as exc:
+                self._record(dataclasses.replace(base, reason=str(exc)))
+                _log.warning("signer rejected %s: %s", request.context.purpose, exc)
+                return {"rejected": str(exc)}
+            signed = self._sign(view)
+            self._ledger.record(
+                dataclasses.replace(
+                    base, decision="signed", reason="policy passed", in_amount=approval.in_amount
+                )
+            )
+        _log.info("signer signed %s of %s", request.context.purpose, approval.in_amount)
+        return {"signed_tx": signed}
+
+    def _evaluate(self, view: TxView, request: SignRequest, now: datetime) -> policy.Approval:
+        day = now.date().isoformat()
+        return policy.evaluate(
+            view,
+            request.context,
+            self._key.pubkey,
+            self._config,
+            lambda mint: self._ledger.signed_on(mint, day),
+        )
+
+    def _sign(self, view: TxView) -> str:
+        signed = VersionedTransaction(view.message, [self._key.signer()])
+        return base64.b64encode(bytes(signed)).decode("ascii")
+
+    def _record(self, rec: DecisionRecord) -> None:
+        # Penolakan tetap dijawab walau pencatatannya gagal; yang wajib tercatat adalah `signed`.
+        try:
+            self._ledger.record(rec)
+        except Exception:
+            _log.exception("signer could not record a rejection")
+
+
+def _base_record(now: datetime, request: SignRequest) -> DecisionRecord:
+    ctx = request.context
+    return DecisionRecord(
+        decided_at=now,
+        decision="rejected",
+        reason="",
+        purpose=ctx.purpose,
+        input_mint=ctx.input_mint,
+        output_mint=ctx.output_mint,
+        in_amount_units=str(ctx.in_amount),
+        min_out_amount=str(ctx.min_out_amount),
+    )
