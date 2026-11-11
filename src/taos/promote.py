@@ -6,6 +6,9 @@ sampai modal live diputuskan (T3).
   berjalan berdampingan untuk perbandingan). Perintah ini hanya menilai syarat dan memandu.
 - shadow -> live_micro: profil yang sama; `mode` di config.yaml diganti setelah syarat terpenuhi
   dan operator mengonfirmasi.
+- B39: profil yang semua venue live-nya Hyperliquid testnet (uang mainan) tidak wajib punya
+  riwayat shadow: paper diarahkan langsung ke profil live_micro baru, shadow boleh langsung naik.
+  Mainnet dan venue lain tetap lewat shadow.
 """
 
 import re
@@ -16,6 +19,8 @@ from datetime import UTC, datetime, timedelta
 
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfilePaths, profile_paths
+from taos.config.schema import TaosConfig
+from taos.config.validate import HYPERLIQUID
 from taos.eval.compare import Comparison, compare, signal_decisions
 
 PAPER_DAYS = 14
@@ -51,6 +56,12 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+def shadow_required(config: TaosConfig) -> bool:
+    """False hanya bila ada venue live dan SEMUANYA Hyperliquid testnet (B39)."""
+    live = [venue for venue in config.venues.values() if venue.type != "paper"]
+    return not live or not all(v.exchange == HYPERLIQUID and v.testnet for v in live)
+
+
 def promote(
     profile: str,
     *,
@@ -65,10 +76,13 @@ def promote(
     mode = config.mode
     conn = sqlite3.connect(f"{paths.trades_db.resolve().as_uri()}?mode=ro", uri=True)
     try:
+        direct = not shadow_required(config)
         if mode == "paper":
-            return _paper(profile, conn, now())
+            return _paper(profile, conn, now(), direct=direct)
         if mode == "shadow":
-            result = _shadow(profile, conn, now(), paper_profile)
+            result = (
+                _testnet_direct(profile) if direct else _shadow(profile, conn, now(), paper_profile)
+            )
         else:
             reason = (
                 "full live needs the live capital decision (T3) first"
@@ -84,7 +98,7 @@ def promote(
     return result
 
 
-def _paper(profile: str, conn: sqlite3.Connection, now: datetime) -> Promotion:
+def _paper(profile: str, conn: sqlite3.Connection, now: datetime, *, direct: bool) -> Promotion:
     first = _first(conn, "SELECT MIN(at) FROM pnl_snapshots")
     days = (now - first).days if first else 0
     trades = int(
@@ -94,6 +108,8 @@ def _paper(profile: str, conn: sqlite3.Connection, now: datetime) -> Promotion:
         Criterion("days running", days >= PAPER_DAYS, f"{days} of {PAPER_DAYS} days"),
         Criterion("closed trades", trades >= PAPER_TRADES, f"{trades} of {PAPER_TRADES} trades"),
     )
+    if direct:
+        return Promotion(profile, "paper", "live_micro", criteria, _direct_guidance(profile))
     guidance = (
         "Shadow runs as a NEW profile next to this paper profile (live journals start clean and "
         f"paper keeps running for comparison): taos init {profile}-shadow, set mode: shadow and a "
@@ -102,6 +118,28 @@ def _paper(profile: str, conn: sqlite3.Connection, now: datetime) -> Promotion:
         "taos backtest and no critical bug is open."
     )
     return Promotion(profile, "paper", "shadow", criteria, guidance)
+
+
+def _direct_guidance(profile: str) -> str:
+    return (
+        "Hyperliquid testnet uses play money, so shadow is not required (B39). Live runs as a NEW "
+        f"profile (its journal starts clean): taos init {profile}-hl, set mode: live_micro, "
+        "base_currency: USDC and the Hyperliquid venue (testnet: true) in its config.yaml, add "
+        "HYPERLIQUID_ACCOUNT_ADDRESS and HYPERLIQUID_API_WALLET_KEY (an approved API wallet, never "
+        f"the main key) to its .env, copy the strategy SKILL.md, then: taos doctor --profile "
+        f"{profile}-hl --live."
+    )
+
+
+def _testnet_direct(profile: str) -> Promotion:
+    criterion = Criterion(
+        "shadow history", True, "not required on Hyperliquid testnet (B39, play money)"
+    )
+    guidance = (
+        "Promotion switches THIS profile to live_micro on Hyperliquid testnet: real orders with "
+        "play money and the micro caps. Re-run with --yes to apply."
+    )
+    return Promotion(profile, "shadow", "live_micro", (criterion,), guidance)
 
 
 def _shadow(

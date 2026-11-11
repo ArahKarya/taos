@@ -143,3 +143,33 @@ def test_issue_renders_field_and_reason() -> None:
     issue = ConfigIssue(field="risk.max_leverage", reason="must be >= 1 (got 0.5)")
 
     assert str(issue) == "risk.max_leverage: must be >= 1 (got 0.5)"
+
+
+# --- Hyperliquid (F6L-2, B37) ---------------------------------------------------------------
+
+HL = {"type": "ccxt", "exchange": "hyperliquid", "market": "perp", "testnet": True}
+
+
+def test_hyperliquid_testnet_perp_in_usdc_is_valid() -> None:
+    assert validate_combinations(_config(base_currency="USDC", venues={"hl": HL})) == []
+
+
+@pytest.mark.parametrize(
+    ("override", "field", "words"),
+    [
+        ({"market": "spot"}, "venues.hl.market", "perp"),
+        ({"testnet": False}, "venues.hl.testnet", "mainnet belum didukung"),
+    ],
+)
+def test_hyperliquid_venue_rules(override: dict[str, Any], field: str, words: str) -> None:
+    issues = validate_combinations(_config(base_currency="USDC", venues={"hl": HL | override}))
+
+    assert _fields(issues) == {field}
+    assert words in issues[0].reason
+
+
+def test_hyperliquid_profile_must_count_in_usdc() -> None:
+    issues = validate_combinations(_config(venues={"hl": HL}))
+
+    assert _fields(issues) == {"base_currency"}
+    assert "USDC" in issues[0].reason

@@ -108,7 +108,10 @@ class VenueConfig(BaseModel):
     )
     withdraw_permission_acknowledged: bool = Field(
         default=False,
-        description="operator mengonfirmasi kunci tanpa izin withdraw bila venue tak bisa dicek",
+        description=(
+            "operator mengonfirmasi kunci tanpa izin withdraw bila venue tak bisa dicek"
+            " (Hyperliquid: API wallet yang registrasi agent-nya tak terverifikasi)"
+        ),
     )
 
     @model_validator(mode="after")
