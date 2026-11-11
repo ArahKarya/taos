@@ -88,6 +88,8 @@ Venue menolak setiap swap kecuali **keduanya** `signer.allow_swap: true` dan
 `venues.<v>.live_swaps_acknowledged: true`. `live_swaps_acknowledged` hanya diterima dengan
 `cluster: mainnet` (Jupiter hanya membangun transaksi mainnet; di devnet swap pasti gagal).
 Mengaktifkannya di mainnet butuh keputusan eksplisit (B45); jangan lakukan sebagai bagian dari F7.
+Signer membaca ALT swap lewat RPC miliknya sendiri: untuk swap mainnet `signer.rpc_url` juga harus
+RPC mainnet (lihat `docs/signer-solana.md`), kalau tidak setiap swap ditolak signer.
 Bila suatu saat aktif, yang dijamin kode:
 
 - quote ExactIn dengan AMM yang dipin signer, tanpa platform fee; transaksi dari

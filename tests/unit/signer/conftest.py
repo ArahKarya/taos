@@ -33,6 +33,7 @@ def make_service(keypair: Keypair, db_path: Path) -> Iterator[ServiceFactory]:
         config: SignerConfig | None = None,
         now: datetime = NOW,
         quotes: txbuild.FakeQuotes | None = None,
+        tables: txbuild.FakeTables | None = None,
     ) -> SignerService:
         ledger = SignerLedger(db_path)
         ledgers.append(ledger)
@@ -41,6 +42,7 @@ def make_service(keypair: Keypair, db_path: Path) -> Iterator[ServiceFactory]:
             config or txbuild.signer_config(),
             ledger,
             quotes=quotes or txbuild.FakeQuotes(),
+            tables=tables or txbuild.FakeTables(),
             clock=lambda: now,
         )
 

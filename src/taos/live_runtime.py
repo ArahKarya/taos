@@ -31,6 +31,7 @@ from taos.live_hyperliquid import (
     connect_hyperliquid,
     hyperliquid_source,
 )
+from taos.live_public import build_public_shadow
 from taos.live_solana import (
     SolanaFactory,
     connect_solana,
@@ -39,6 +40,7 @@ from taos.live_solana import (
     solana_source,
 )
 from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.exchanges import public_only_exchanges
 from taos.marketdata.jupiter import JupiterQuoteSource
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
@@ -79,15 +81,19 @@ def default_client(config: VenueConfig, secrets: Secrets) -> LiveClient:
 
 
 def live_venue_name(config: TaosConfig) -> str:
+    # Bursa data-publik saja (B50) ikut dikenali agar shadow tanpa akun bisa dirakit dan
+    # live_micro ditolak dengan pesan yang jelas, bukan "tidak ada venue". Venue Solana live
+    # (F7-3) dikenali dari `type: solana`.
+    known = LIVE_EXCHANGES | public_only_exchanges()
     names = [
         n
         for n, v in config.venues.items()
-        if (v.type == "ccxt" and v.exchange in LIVE_EXCHANGES) or is_solana(v)
+        if (v.type == "ccxt" and v.exchange in known) or is_solana(v)
     ]
     if not names:
         raise RuntimeConfigError(
-            "no live venue configured (venues: {type: ccxt, exchange: binance|hyperliquid, ...}"
-            " or {type: solana, chain: solana, ...})"
+            f"no live venue configured (venues: {{type: ccxt, exchange: {'|'.join(sorted(known))}"
+            ", ...} or {type: solana, chain: solana, ...})"
         )
     return names[0]
 
@@ -122,6 +128,10 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         )
     name = live_venue_name(config)
     venue_config = config.venues[name]
+    if venue_config.exchange in public_only_exchanges():
+        return build_public_shadow(paths, config, name, source=source, clock=clock,
+                                   with_cache=with_cache,
+                                   reconcile_on_start=reconcile_on_start)  # fmt: skip
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     try:
         _refuse_reused_journal(connection, name)

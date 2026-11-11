@@ -76,6 +76,10 @@ def test_accepts_route_variant_with_program_as_empty_destination(
         AccountMeta(p.JUPITER_V6, False, False),
         AccountMeta(Pubkey.new_unique(), False, False),
         AccountMeta(p.JUPITER_V6, False, False),
+        *(
+            AccountMeta(a, False, True)
+            for a in tb.dlmm_leg(wallet, tb.ata(wallet, tb.USDC), tb.ata(wallet, tb.WSOL))
+        ),
     ]
     tx = tb.encode_v0(wallet, [Instruction(p.JUPITER_V6, data + tail, metas)])
     ctx = tb.swap_context(5_000_000, 40_000, input_mint=str(tb.USDC), output_mint=str(tb.WSOL))
@@ -93,13 +97,13 @@ def test_accepts_transfer_self(make_service: ServiceFactory, keypair: Keypair) -
 def test_accepts_lookup_table_holding_only_pool_accounts(
     make_service: ServiceFactory, keypair: Keypair
 ) -> None:
-    pools = (Pubkey.new_unique(), Pubkey.new_unique())
-    table = AddressLookupTableAccount(Pubkey.new_unique(), [*pools, tb.WSOL, tb.USDC])
-    tx = tb.encode_v0(
-        keypair.pubkey(), tb.sol_to_usdc(keypair.pubkey(), pool_accounts=pools), [table]
+    table = AddressLookupTableAccount(
+        Pubkey.new_unique(), [*tb.POOL_KEYS[:7], p.WHIRLPOOL, tb.WSOL, tb.USDC]
     )
+    tx = tb.encode_v0(keypair.pubkey(), tb.sol_to_usdc(keypair.pubkey()), [table])
+    service = make_service(tables=tb.FakeTables([table]))
 
-    assert "signed_tx" in _sign(make_service(), tx, tb.swap_context())
+    assert "signed_tx" in _sign(service, tx, tb.swap_context())
 
 
 def test_pubkey_op_returns_wallet(make_service: ServiceFactory, keypair: Keypair) -> None:
@@ -269,7 +273,7 @@ def test_rejects_destination_loaded_from_lookup_table(
     route = tb.Route(wallet, tb.WSOL, tb.USDC, 100_000_000, 15_000_000).instruction()
     tx = tb.encode_v0(wallet, [route], [table])
 
-    reply = _sign(make_service(), tx, tb.swap_context())
+    reply = _sign(make_service(tables=tb.FakeTables([table])), tx, tb.swap_context())
 
     assert "loaded from a lookup table" in reply["rejected"]
 

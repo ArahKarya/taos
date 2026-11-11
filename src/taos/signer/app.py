@@ -18,6 +18,7 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, profile_paths
 from taos.config.signer_schema import SignerConfig
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.signer.alt import LookupTables, RpcLookupTables
 from taos.signer.hardening import harden_process
 from taos.signer.key import SignerKeyError, load_signer_key
 from taos.signer.ledger import SignerLedger
@@ -55,8 +56,9 @@ def run_signer(
     write: Write,
     stop: threading.Event | None = None,
     quotes: ReferenceQuotes | None = None,
+    tables: LookupTables | None = None,
 ) -> int:
-    """`quotes` hanya untuk test (tanpa jaringan); default quote Jupiter publik dari config."""
+    """`quotes`/`tables` hanya untuk test (tanpa jaringan); default dari config signer."""
     stop_event = stop or threading.Event()
     try:
         harden_process()
@@ -71,10 +73,12 @@ def run_signer(
     configure_logging(spaths.logs)
     ledger = SignerLedger(spaths.db)
     jupiter = JupiterReferenceQuotes(config.quote_url, timeout_s=config.quote_timeout_s)
+    rpc = RpcLookupTables(config.rpc_url, timeout_s=config.rpc_timeout_s)
     try:
-        service = SignerService(key, config, ledger, quotes=quotes or jupiter)
+        service = SignerService(key, config, ledger, quotes=quotes or jupiter, tables=tables or rpc)
         return _serve(spaths, service, config, stop_event, write)
     finally:
+        rpc.close()
         jupiter.close()
         ledger.close()
         shutdown_logging()

@@ -38,7 +38,7 @@ def kill_state(conn: sqlite3.Connection) -> KillView:
     return KillView(state.global_mode, dict(sorted(state.venues.items())))
 
 
-def equity(conn: sqlite3.Connection, now: datetime) -> EquityView:
+def equity(conn: sqlite3.Connection, now: datetime, currency: str = "") -> EquityView:
     row = conn.execute(
         "SELECT equity FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
     ).fetchone()
@@ -46,28 +46,30 @@ def equity(conn: sqlite3.Connection, now: datetime) -> EquityView:
         return EquityView(None, "-", "-", "-")
     latest = from_db(row[0])
     day_start, peak = OmsJournal(conn).day_start_and_peak(now)
-    pnl = fmt.signed(latest - day_start) if day_start is not None else "-"
+    pnl = fmt.signed(latest - day_start, currency) if day_start is not None else "-"
     drawdown = "-"
     if peak is not None and peak > 0:
         drawdown = fmt.pct(max(peak - latest, Decimal(0)) / peak * 100)
-    return EquityView(latest, fmt.money(latest), pnl, drawdown)
+    return EquityView(latest, fmt.money(latest, currency), pnl, drawdown)
 
 
-def positions(conn: sqlite3.Connection) -> tuple[PositionView, ...]:
+def positions(conn: sqlite3.Connection, currency: str = "") -> tuple[PositionView, ...]:
     return tuple(
         PositionView(
             venue=p.venue,
             symbol=p.symbol,
             side="long" if p.qty > 0 else "short",
             qty=fmt.num(abs(p.qty)),
-            avg_entry=fmt.num(p.avg_entry),
-            stop=fmt.num(p.stop_price),
+            avg_entry=fmt.price(p.avg_entry, p.symbol),
+            stop=fmt.price(p.stop_price, p.symbol),
             stop_mode=p.stop_mode or "-",
             leverage=fmt.num(p.leverage),
             liquidation_price=fmt.num(p.liquidation_price),
             # Margin isolated awal = notional / leverage (journal tidak menyimpan margin live).
-            margin=fmt.money(abs(p.qty) * p.avg_entry / p.leverage) if p.leverage else "-",
-            realized_pnl=fmt.money(p.realized_pnl),
+            margin=(
+                fmt.money(abs(p.qty) * p.avg_entry / p.leverage, currency) if p.leverage else "-"
+            ),
+            realized_pnl=fmt.money(p.realized_pnl, currency),
         )
         for p in OmsJournal(conn).positions()
     )
@@ -84,7 +86,9 @@ def active_orders(conn: sqlite3.Connection) -> tuple[OrderView, ...]:
             status=o.status,
             qty=fmt.num(o.qty),
             filled_qty=fmt.num(o.filled_qty),
-            price=fmt.num(o.limit_price if o.limit_price is not None else o.trigger_price),
+            price=fmt.price(
+                o.limit_price if o.limit_price is not None else o.trigger_price, o.symbol
+            ),
             created_at=fmt.wib(o.created_at.isoformat()),
         )
         for o in OmsJournal(conn).active_orders()

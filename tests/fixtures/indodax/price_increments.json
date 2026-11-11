@@ -1,0 +1,8 @@
+{
+ "increments": {
+  "btc_idr": "1000",
+  "eth_idr": "1000",
+  "pepe_idr": "0.000001",
+  "usdt_idr": "1"
+ }
+}

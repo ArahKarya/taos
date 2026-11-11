@@ -11,7 +11,7 @@ from decimal import Decimal
 from types import MappingProxyType
 from typing import Literal
 
-from taos.config.schema import Mode, RiskConfig, TaosConfig
+from taos.config.schema import USD_BASES, Mode, RiskConfig, TaosConfig
 from taos.domain.types import Balance, MarketRules, OrderBook, Position, PriceQuote, Side
 from taos.venues.base import VenueCapabilities
 
@@ -125,6 +125,10 @@ class RiskLimits:
     config: RiskConfig
     llm_research_budget_usd: Decimal
     llm_cost_ratio_monthly_pct: Decimal
+    # Mata uang dasar berpatok USD (USDT/USDC): batas USD bisa dibandingkan langsung dengan
+    # ekuitas/notional. Selain itu (IDR) tidak ada kurs, jadi batas USD tidak dipakai (B50).
+    base_is_usd: bool = True
+    llm_live_budget_usd: Decimal | None = None
 
     @classmethod
     def from_config(cls, config: TaosConfig) -> "RiskLimits":
@@ -132,6 +136,8 @@ class RiskLimits:
             config=config.risk,
             llm_research_budget_usd=config.llm.research_budget_usd,
             llm_cost_ratio_monthly_pct=config.llm.cost_ratio_monthly,
+            base_is_usd=config.base_currency in USD_BASES,
+            llm_live_budget_usd=config.llm.live_budget_usd,
         )
 
     def tightened(self, overrides: Mapping[str, Decimal]) -> "RiskLimits":
@@ -152,6 +158,17 @@ class RiskLimits:
         return replace(self, config=self.config.model_copy(update=updates))
 
     def llm_budget(self, mode: Mode, equity: Decimal) -> Decimal:
-        if mode == "live":
+        """Anggaran LLM harian (USD). Live + mata uang dasar USD: rasio ekuitas (B10). Live +
+        non-USD (IDR): `llm.live_budget_usd` eksplisit — ekuitas IDR tidak bisa dikonversi tanpa
+        kurs; tanpa nilai itu anggaran 0 (fail-closed; validasi config juga menolaknya)."""
+        if mode != "live":
+            return self.llm_research_budget_usd
+        if self.base_is_usd:
             return equity * self.llm_cost_ratio_monthly_pct / 100 / 30
-        return self.llm_research_budget_usd
+        return self.llm_live_budget_usd if self.llm_live_budget_usd is not None else Decimal(0)
+
+    def micro_order_cap(self) -> Decimal | None:
+        """Plafon order live_micro dalam mata uang dasar; None = tidak bisa ditentukan."""
+        if self.config.max_micro_order_quote is not None:
+            return self.config.max_micro_order_quote
+        return self.config.max_micro_order_usd if self.base_is_usd else None

@@ -13,7 +13,8 @@ import typer
 
 import taos
 from taos import operator
-from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
+from taos.backtest.cli import backtest_app
+from taos.backtest.command import parse_day
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
@@ -26,13 +27,12 @@ from taos.eval.compare import (
     render_comparison,
     signal_decisions,
 )
+from taos.pipeline import command as pipeline_command
 from taos.promote import promote
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
 from taos.venues.base import VenueError
-
-_MAX_BPS = Decimal(1000)  # 10%: di atas itu hampir pasti salah ketik
 
 app = typer.Typer(
     name="taos",
@@ -114,46 +114,7 @@ def run_command(
     raise typer.Exit(run_profile(RunOptions(profile=profile), write=typer.echo))
 
 
-@app.command("backtest")
-def backtest_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
-    strategy: Annotated[str, typer.Argument(help="Nama strategi (folder di skills/ profil).")],
-    profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
-    start: Annotated[str, typer.Option("--from", help="Awal periode, YYYY-MM-DD (UTC).")],
-    end: Annotated[str, typer.Option("--to", help="Akhir periode (eksklusif), YYYY-MM-DD.")],
-    timeframe: Annotated[
-        str | None, typer.Option("--timeframe", help="Ganti timeframe strategi.")
-    ] = None,
-    fee_bps: Annotated[str, typer.Option("--fee-bps", help="Fee per fill, bps.")] = "10",
-    slippage_bps: Annotated[
-        str, typer.Option("--slippage-bps", help="Slippage konstan per fill, bps.")
-    ] = "5",
-    as_json: Annotated[bool, typer.Option("--json", help="Keluaran JSON.")] = False,
-) -> None:
-    """Uji strategi atas data historis (hanya bagian script; Risk Engine yang sama)."""
-    try:
-        request = BacktestRequest(
-            profile=profile,
-            strategy=strategy,
-            start=parse_day(start),
-            end=parse_day(end),
-            timeframe=timeframe,
-            fee_bps=_non_negative(fee_bps, "--fee-bps"),
-            slippage_bps=_non_negative(slippage_bps, "--slippage-bps"),
-        )
-    except ValueError as exc:
-        typer.echo(f"Error: {exc}")
-        raise typer.Exit(1) from None
-    raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
-
-
-def _non_negative(value: str, option: str) -> Decimal:
-    try:
-        number = Decimal(value)
-    except InvalidOperation:
-        raise ValueError(f"{option} must be a number") from None
-    if not number.is_finite() or number < 0 or number >= _MAX_BPS:
-        raise ValueError(f"{option} must be between 0 and {_MAX_BPS}")
-    return number
+app.add_typer(backtest_app, name="backtest")
 
 
 @app.command("report")
@@ -602,6 +563,40 @@ def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     except OSError as exc:
         typer.echo(f"Error: cannot listen on {plan.host}:{plan.port}: {exc}", err=True)
         raise typer.Exit(1) from None
+
+
+board_app = typer.Typer(help="Papan pipeline multi-agent (F8): analisis dan usulan, bukan order.")
+app.add_typer(board_app, name="board")
+RunIdArgument = Annotated[str, typer.Argument(help="ID run, mis. p-1a2b3c4d.")]
+
+
+@board_app.command("list")
+def board_list_command(
+    profile: ProfileOption, limit: Annotated[int, typer.Option(min=1, max=200)] = 10
+) -> None:
+    """Run pipeline terbaru dan pemutus sirkuit yang terbuka."""
+    raise typer.Exit(pipeline_command.board_list(profile, limit, typer.echo))
+
+
+@board_app.command("show")
+def board_show_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
+    """Tugas satu run: status, percobaan, dependensi, hasil (usulan sintesis)."""
+    raise typer.Exit(pipeline_command.board_show(profile, run_id, typer.echo))
+
+
+@board_app.command("cancel")
+def board_cancel_command(run_id: RunIdArgument, profile: ProfileOption) -> None:
+    """Batalkan tugas yang belum selesai di run ini (idempoten)."""
+    raise typer.Exit(pipeline_command.board_cancel(profile, run_id, typer.echo))
+
+
+@board_app.command("run")
+def board_run_command(
+    pipeline: Annotated[str, typer.Argument(help="Nama template di <profil>/pipelines/.")],
+    profile: ProfileOption,
+) -> None:
+    """Antrikan satu run pipeline; dikerjakan oleh daemon `taos run`."""
+    raise typer.Exit(pipeline_command.board_run(profile, pipeline, typer.echo))
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")
