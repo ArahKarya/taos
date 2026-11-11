@@ -19,6 +19,7 @@ from datetime import datetime, timedelta
 from taos.config.profile import ProfilePaths
 from taos.config.schema import NotifyLevel, TaosConfig
 from taos.gateway.digest import wib_day
+from taos.gateway.feed_watch import PriceFeedWatch
 from taos.gateway.health import STALE_AFTER, ReconciliationWatch
 from taos.gateway.notices import SOURCES, Notice, Source, max_rowid, read_new, wanted
 from taos.gateway.outbox import enqueue
@@ -52,6 +53,7 @@ class Notifier(Periodic):
         budget: Callable[[], str | None] | None = None,
         clock: Callable[[], datetime] = utcnow,
         interval_s: int = INTERVAL_S,
+        feed_stale: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         super().__init__("taos-notifier", interval_s=interval_s, clock=clock)
         telegram = config.gateway.telegram
@@ -61,6 +63,12 @@ class Notifier(Periodic):
         self._budget_checked: datetime | None = None
         self._started = clock()
         self._recon = ReconciliationWatch(venues)
+        alert_after = timedelta(seconds=config.marketdata.stale_alert_after_s)
+        self._feed = (
+            None
+            if feed_stale is None
+            else PriceFeedWatch(feed_stale, alert_after=alert_after, started=self._started)
+        )
         self._errors: dict[str, float] = {}
         # Hanya thread notifier yang memakai kedua koneksi ini setelah konstruksi.
         self._trades = db.connect(paths.trades_db, check_same_thread=False)
@@ -82,16 +90,24 @@ class Notifier(Periodic):
             *((s.name, lambda s=s: self._source(s)) for s in SOURCES),
             (RECONCILIATIONS, self._reconciliations),
             ("stale", lambda: self._stale(now)),
+            ("price_feed", lambda: self._price_feed(now)),
             ("llm_budget", lambda: self._budget_notice(now)),
         ]
         for name, run in stages:
             # Status kesehatan di memori ikut dikembalikan bila tahap gagal (review #81 r2, M1).
             saved = self._recon.snapshot()
+            feed_saved = self._feed.snapshot() if self._feed is not None else None
             try:
                 self._commit(run(), now)
             except Exception:  # satu tahap rusak tidak boleh menghentikan tahap lain
                 self._recon.restore(saved)
+                if self._feed is not None and feed_saved is not None:
+                    self._feed.restore(feed_saved)
                 self._log_failure(name)
+
+    @property
+    def watches_price_feed(self) -> bool:
+        return self._feed is not None
 
     def _commit(self, stage: _Stage, now: datetime) -> None:
         texts = [n.text for n in stage.notices if wanted(n, self._level)]
@@ -131,6 +147,9 @@ class Notifier(Periodic):
         if now - self._started < STALE_AFTER:
             return _Stage()
         return _Stage(self._recon.stale(self._trades, now))
+
+    def _price_feed(self, now: datetime) -> _Stage:
+        return _Stage() if self._feed is None else _Stage(self._feed.check(now))
 
     # --- kursor --------------------------------------------------------------------------
 

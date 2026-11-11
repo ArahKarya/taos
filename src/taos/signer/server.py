@@ -1,11 +1,17 @@
 """Socket Unix signer (`signer/signer.sock`, izin 600): satu permintaan per koneksi.
 
-Path yang sudah ada hanya dihapus bila itu socket milik user ini dan tidak ada yang
-mendengarkan (sisa signer yang mati); berkas lain, socket milik user lain, atau signer yang masih
-hidup membuat start gagal.
+Hanya satu signer per folder: kunci `flock` eksklusif pada `signer.lock` (600) dipegang selama
+server hidup dan diambil SEBELUM path socket diperiksa. Tanpa kunci, dua signer yang start
+bersamaan di atas socket basi sama-sama melihat "tidak ada yang mendengarkan"; yang satu
+mempublikasikan socket-nya lalu yang lain menghapus socket hidup itu.
+
+Path yang sudah ada hanya dihapus bila itu socket milik user ini, tidak ada yang mendengarkan
+(sisa signer yang mati), dan masih inode yang sama dengan yang diperiksa; berkas lain, socket
+milik user lain, atau signer yang masih hidup membuat start gagal.
 """
 
 import contextlib
+import fcntl
 import logging
 import os
 import socket
@@ -17,11 +23,10 @@ from pathlib import Path
 
 from taos.signer import peercred
 from taos.signer.protocol import MAX_REQUEST_BYTES, encode
+from taos.unixsock import SocketPathTooLongError, check_path_length, drain_and_close, listen_unix
 
 _log = logging.getLogger("taos.signer")
 MAX_CONNECTIONS = 4
-# sun_path: 104 byte di macOS, 108 di Linux (termasuk NUL).
-MAX_SOCKET_PATH = 100
 
 LineHandler = Callable[[bytes], dict[str, str]]
 
@@ -30,9 +35,31 @@ class SignerStartupError(RuntimeError):
     """Signer menolak start (izin, path socket, atau signer lain masih hidup)."""
 
 
+def acquire_startup_lock(socket_path: Path) -> int:
+    """fd berkunci `flock` eksklusif untuk folder signer; dilepas dengan `os.close`."""
+    lock = socket_path.with_suffix(".lock")
+    flags = os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open(lock, flags, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise SignerStartupError(f"{lock} is not a lock file owned by this user")
+        os.fchmod(fd, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise SignerStartupError(f"another signer is already running ({lock} is locked)") from None
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
 def prepare_socket_path(path: Path) -> None:
-    if len(str(path).encode()) > MAX_SOCKET_PATH:
-        raise SignerStartupError(f"socket path too long for AF_UNIX: {path}")
+    try:
+        check_path_length(path)
+    except SocketPathTooLongError as exc:
+        raise SignerStartupError(str(exc)) from None
     try:
         info = path.lstat()
     except FileNotFoundError:
@@ -43,6 +70,16 @@ def prepare_socket_path(path: Path) -> None:
         raise SignerStartupError(f"{path} is owned by another user; refusing to replace it")
     if _is_listening(path):
         raise SignerStartupError(f"another signer is already listening on {path}")
+    _unlink_if_unchanged(path, info)
+
+
+def _unlink_if_unchanged(path: Path, probed: os.stat_result) -> None:
+    try:
+        current = path.lstat()
+    except FileNotFoundError:
+        return
+    if (current.st_dev, current.st_ino) != (probed.st_dev, probed.st_ino):
+        raise SignerStartupError(f"{path} changed during startup; another signer may be starting")
     path.unlink()
 
 
@@ -79,41 +116,49 @@ class SignerServer:
         self._allow_unverified = allow_unverified
         self._mode = 0o660 if group_access else 0o600
         self._sock: socket.socket | None = None
+        self._lock_fd: int | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
     def start(self) -> None:
-        prepare_socket_path(self._path)
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._lock_fd = acquire_startup_lock(self._path)  # sebelum path diperiksa (lihat atas)
         try:
-            # umask ketat selama bind agar socket tidak pernah ada dengan izin longgar (L2);
-            # signer belum menjalankan thread lain saat start, jadi perubahan proses ini aman.
-            previous = os.umask(0o077)
-            try:
-                sock.bind(str(self._path))
-            finally:
-                os.umask(previous)
-            os.chmod(self._path, self._mode)
-            sock.listen(MAX_CONNECTIONS)
-        except OSError:
-            sock.close()
+            prepare_socket_path(self._path)
+            sock = self._listen()
+        except BaseException:
+            self._release_lock()
             raise
         sock.settimeout(0.5)
         self._sock = sock
         self._thread = threading.Thread(target=self._accept_loop, name="taos-signer", daemon=True)
         self._thread.start()
 
+    def _listen(self) -> socket.socket:
+        # listen_unix mem-bind di bawah umask 077 (L2): socket tidak pernah ada dengan izin longgar.
+        try:
+            return listen_unix(self._path, mode=self._mode, backlog=MAX_CONNECTIONS)
+        except FileExistsError:
+            # Lapis terakhir: path terisi di antara pemeriksaan dan link; link tidak menimpa.
+            msg = f"another signer is already listening on {self._path}"
+            raise SignerStartupError(msg) from None
+
+    def _release_lock(self) -> None:
+        if self._lock_fd is not None:
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
     def stop(self) -> None:
         self._stop.set()
         if self._thread is not None:
             self._thread.join(5)
             self._thread = None
-        if self._sock is not None:
+        if self._sock is not None:  # hanya server yang benar-benar start memiliki path socket
             self._sock.close()
             self._sock = None
-        with contextlib.suppress(FileNotFoundError):
-            self._path.unlink()
+            with contextlib.suppress(FileNotFoundError):
+                self._path.unlink()
+        self._release_lock()
 
     def _accept_loop(self) -> None:
         assert self._sock is not None  # noqa: S101
@@ -133,15 +178,18 @@ class SignerServer:
             threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
 
     def _serve(self, conn: socket.socket) -> None:
+        deadline = time.monotonic() + self._timeout_s  # tenggat TOTAL koneksi, termasuk drain
         try:
             refusal = self._refuse_peer(conn)
             if refusal is not None:
                 _log.warning("signer refused a client: %s", refusal)
                 _send(conn, {"rejected": refusal})
                 return
-            line = _read_line(conn, time.monotonic() + self._timeout_s)
+            line = _read_line(conn, deadline)
             if line:
                 _send(conn, self._handler(line))
+            if line and not line.endswith(b"\n"):  # tidak terbaca utuh (mis. kebesaran)
+                drain_and_close(conn, deadline=deadline)
         except (OSError, _DeadlineError):
             _log.warning("signer client went away or exceeded the request deadline")
         finally:

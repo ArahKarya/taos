@@ -110,6 +110,13 @@ Catatan implementasi F7-3 (#130):
   `safe_to_rebuild`).
 - Beli = ExactIn token quote sebesar `qty x ask ter-cache` (signer hanya menerima exact-in); qty
   yang diterima bisa sedikit berbeda dari qty order dan dicatat apa adanya dari saldo transaksi.
+- Sisa review keamanan: saldo = satu `getMultipleAccounts` (wallet + ATA Token/Token-2022 per mint
+  terdaftar, wSOL di ATA = SOL; `venues/solana_wallet.py`); fee transaksi FAILED dicatat di baris
+  swap + log, tidak dibukukan OMS (OMS hanya membukukan fee lewat fill; `oms/` tidak diubah);
+  fill dicek ulang di `finalized` (`venues/solana_finality.py`, migrasi 0009 kolom `finality`),
+  fill yang hilang/berubah ditandai `suspect` + peringatan operator, journal tidak diubah;
+  penolakan kirim `insufficient_funds` = order tetap SUBMITTED tanpa menunggu, peringatan
+  operator, EXPIRED setelah blockhash kedaluwarsa.
 - Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
   `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
 

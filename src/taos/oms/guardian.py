@@ -43,6 +43,7 @@ class StopGuardian:
         self._clock = clock
         self._interval = interval_s
         self._unprotected_since: dict[str, datetime] = {}
+        self._last_tick: datetime | None = None
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -151,10 +152,15 @@ class StopGuardian:
             self._thread.join(timeout_s)
         self._thread = None
 
+    def last_tick(self) -> datetime | None:
+        """Akhir tick thread terakhir yang selesai; dibaca dead-man heartbeat (FR-SCH-06)."""
+        return self._last_tick
+
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
                 self.tick()
+                self._last_tick = self._clock()
             except Exception:
                 # Thread guardian tidak boleh mati diam-diam: catat dan lanjutkan.
                 _log.exception("guardian tick failed")

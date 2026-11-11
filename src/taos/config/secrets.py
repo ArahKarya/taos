@@ -30,6 +30,8 @@ KNOWN_SECRETS: Final = (
     "HYPERLIQUID_API_WALLET_KEY",
     # Solana live (F7-3, review #130 M4): URL RPC penyedia berkunci (`rpc_url_env`).
     "SOLANA_RPC_URL",
+    # Dead-man heartbeat (FR-SCH-06): URL ping biasanya memuat token rahasia.
+    "HEARTBEAT_URL",
 )
 _LLM_SECRETS: Final = {
     "anthropic": ("ANTHROPIC_API_KEY",),

@@ -124,7 +124,14 @@ laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedan
 | Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
 
 `kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
-Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif.
+Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif. Stop yang
+dikelola **stop guardian** (venue tanpa stop native: DEX, Indodax, Tokocrypto, sebagian paper)
+**tidak aktif** selama TAOS mati: saat shutdown, `taos run` mendaftar posisi seperti itu dan
+memperingatkan (juga lewat Telegram bila notifikasi aktif; pesan ditunggu ≤ 3 detik, bila belum
+terkirim dikirim saat start berikutnya). Pesan "keep their protective stops" hanya muncul bila
+semua posisi punya stop native. Opsi `shutdown.cancel_open_entries: true` (default `false`)
+membatalkan order pembuka yang masih menunggu saat shutdown rapi; stop proteksi tidak pernah
+dibatalkan.
 
 Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
@@ -185,7 +192,7 @@ Token bot di `.env`: `TELEGRAM_BOT_TOKEN=...`. Tingkat notifikasi bertingkat:
 
 | Level | Isi |
 |---|---|
-| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, budget LLM habis |
+| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, harga simbol basi > `marketdata.stale_alert_after_s` (default 120 s) dan pulihnya (sekali per episode per simbol), budget LLM habis |
 | `trades` | `errors` + order terisi, ditolak risk/venue, ringkasan harian |
 | `all` | `trades` + order terkirim, dibatalkan, kedaluwarsa |
 
@@ -193,6 +200,48 @@ Notifikasi dibaca dari journal oleh thread terpisah; Telegram yang tidak terjang
 pesan (digabung dan dicoba lagi), tidak pernah menahan trading. Start pertama tidak mengirim
 riwayat lama. Setiap perintah operator tercatat di `logs/taos.log` sebagai
 `gateway: /status from operator ...` (tanpa isi pesan).
+
+### Dead-man heartbeat ke monitor eksternal (FR-SCH-06)
+
+Stop guardian mati bersama TAOS; Telegram dari TAOS juga ikut mati. Karena itu TAOS bisa mem-ping
+sebuah URL di luar Pi, dan **monitor di sana** yang memberi tahu Anda saat ping berhenti. Fitur
+ini berbeda dari dead-man switch Hyperliquid (`scheduleCancel`, B40) di bawah.
+
+1. Buat check gratis di layanan monitor bergaya *healthchecks* (mis. akun gratis healthchecks.io,
+   atau instans [Healthchecks](https://github.com/healthchecks/healthchecks) open-source yang Anda
+   jalankan sendiri **di luar Pi**, mis. di VPS yang sudah ada). Tidak perlu layanan berbayar;
+   monitor apa pun yang menerima HTTP GET ke URL unik dan memberi alarm bila ping tidak datang
+   sudah cukup. Atur *period* = interval TAOS (60 s) dan *grace* mis. 3–5 menit, lalu sambungkan
+   notifikasinya ke email/Telegram Anda (di sisi monitor, bukan bot TAOS).
+2. URL ping memuat token: simpan di `.env` profil (izin 600), bukan di `config.yaml`:
+
+   ```bash
+   sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
+   #   HEARTBEAT_URL=https://hc-ping.com/<uuid-anda>
+   ```
+
+   `heartbeat.url` di config tetap didukung, tetapi `HEARTBEAT_URL` di `.env` menang. Hanya
+   `https://`. Log hanya menyebut host-nya, tidak pernah URL lengkap.
+3. Opsional di `config.yaml`:
+
+   ```yaml
+   heartbeat:
+     interval_s: 60   # 30..3600
+     timeout_s: 10    # 1..25, batas waktu satu ping
+   ```
+
+4. Restart layanan; saat start tercetak `Dead-man heartbeat on: <host> every 60 s`.
+
+TAOS hanya mem-ping selama loop trading **sehat**: feed harga tidak basi, thread stop guardian
+menyelesaikan tick dalam 15 detik terakhir, dan rekonsiliasi terakhir bukan `error`/`mismatch`
+serta tidak lebih tua dari 180 detik (tenggat sama setelah start). Bila tidak sehat, ping berhenti
+dengan sengaja sehingga monitor membunyikan alarm, dan `logs/errors.log` mencatat alasannya
+sekali (`dead-man heartbeat ... paused ...: <alasan>`). Ping yang gagal (jaringan, HTTP ≥ 400)
+dicatat sekali per episode dan tidak pernah menghambat trading.
+
+Shutdown yang disengaja (`systemctl stop`, upgrade) juga menghentikan ping: jeda (*pause*) check
+di monitor dulu, atau abaikan satu alarm. Di mode `shadow`/`live_micro` tanpa URL, `taos run`
+mencetak `Dead-man heartbeat off: set HEARTBEAT_URL ...`.
 
 ### Scheduler, laporan, dan mode monitor (F4)
 
@@ -808,6 +857,47 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
   `pipeline`) dan ikut budget R17 yang sama.
 - Putaran pekerja tanpa pekerjaan hanya membaca `state.db` (tidak mengambil kunci tulis); `/board`
   membuka DB hanya-baca tanpa migrasi.
+
+### Journal: cari dan ekspor (FR-JRN-04)
+
+`taos journal` hanya membaca (`mode=ro` + `query_only`, busy timeout 5 detik), jadi aman
+dijalankan saat layanan `taos run` hidup; tidak ada migrasi dan berkas DB tidak berubah.
+
+```bash
+# jenis: orders | fills | signals | decisions | trades | kill | notes
+taos journal search -p binance-live --kind signals --symbol BTC/USDT --from 2026-11-01 --text breakout
+taos journal search -p binance-live --kind trades --strategy ema-trend-4h --limit 20 --json
+taos journal export -p binance-live --kind fills --from 2026-01-01 --to 2026-12-31 --out fills-2026.csv
+taos journal export -p binance-live --kind fills --from 2026-01-01 --out fills.parquet   # Parquet (DuckDB)
+```
+
+- `--to` berupa tanggal ikut menyertakan hari itu; waktu ISO lengkap bersifat eksklusif. Semua
+  waktu keluaran ISO-8601 UTC; harga/qty/fee teks desimal apa adanya (tanpa float/eksponen), juga
+  di Parquet (semua kolom VARCHAR). Urutan kolom tetap per jenis (kontrak untuk spreadsheet/pajak).
+- Teks lewat redaksi log: nilai di `.env` profil dan pola token tidak pernah keluar. `.env` dengan
+  izin selain 600 membuat perintah menolak jalan (`chmod 600`). Id uuid tampil bertanda hubung.
+- Berkas ekspor ditulis atomik dengan izin 600; berkas yang sudah ada tidak ditimpa tanpa `--force`.
+- `--symbol`/`--strategy` ditolak untuk jenis yang tidak memilikinya (`kill`, `notes`).
+
+### Evaluasi saat promosi (FR-EVAL-04)
+
+`taos profile promote` kini juga mencetak tabel FR-EVAL-02 per strategi yang aktif di periode
+evaluasi (paper: sejak aktivitas pertama; shadow: 7 hari terakhir), angka dari `taos report`:
+return bersih setelah fee dan biaya LLM, max drawdown, Sharpe, expectancy, win rate, jumlah trade,
+biaya LLM total dan per trade, plus buy & hold simbol dan periode yang sama (butuh data pasar;
+`--no-baselines` untuk melewatinya).
+
+```bash
+taos profile promote -p binance-llm --script-profile binance-script
+```
+
+- Journal tidak mencatat `decision_mode`, jadi versi `script` "berdampingan" hanya dikenali dari
+  profil lain (`--script-profile`) yang menjalankan strategi bernama sama dengan
+  `decision_mode: script` dan punya jejaknya di journal periode itu. Tanpa itu tertulis
+  **no script baseline recorded**; backtest versi script tampil sebagai perkiraan saja.
+- `WARNING:` muncul bila strategi `llm_filter`/`llm_full` tidak mengalahkan versi script-nya
+  setelah biaya, atau bila tidak ada baseline script tercatat. Peringatan tidak mengubah syarat
+  naik mode (tidak memblokir, tidak meloloskan).
 
 ## 7. Upgrade
 

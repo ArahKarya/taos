@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from taos.rpc.protocol import ENCODING, MAX_LINE, encode
+from taos.unixsock import send_request
 
 DEFAULT_TIMEOUT_S = 5
 
@@ -52,7 +53,7 @@ def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout_s)
             sock.connect(str(path))
-            sock.sendall(request)
+            send_request(sock, request)
             line = sock.makefile("rb").readline(MAX_LINE + 1)
     except ConnectionRefusedError:
         # Socket basi dari daemon yang mati (SIGKILL): tidak ada yang mendengarkan.

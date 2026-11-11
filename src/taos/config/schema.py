@@ -641,7 +641,22 @@ class HeartbeatConfig(BaseModel):
     url: str | None = Field(
         default=None,
         pattern=r"^https://\S+$",
-        description="URL dead-man heartbeat (https), opsional",
+        description="URL dead-man heartbeat (https), opsional; HEARTBEAT_URL di .env menang",
+    )
+    interval_s: int = Field(
+        default=60, ge=30, le=3600, strict=True, description="jeda ping heartbeat (detik)"
+    )
+    timeout_s: int = Field(
+        default=10, ge=1, le=25, strict=True, description="batas waktu satu ping (detik)"
+    )
+
+
+class ShutdownConfig(BaseModel):
+    model_config = _FROZEN
+
+    cancel_open_entries: bool = Field(
+        default=False,
+        description="batalkan order pembuka (non reduce-only) saat shutdown rapi; stop tidak",
     )
 
 
@@ -776,6 +791,9 @@ class TaosConfig(BaseModel):
     )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
+    )
+    shutdown: ShutdownConfig = Field(
+        default_factory=ShutdownConfig, description="perilaku shutdown rapi (FR-CLI-04)"
     )
     signer: SignerConfig = Field(
         default_factory=SignerConfig,

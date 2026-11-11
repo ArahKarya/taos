@@ -38,6 +38,8 @@ uv run ruff check . && uv run ruff format --check .
 uv run pyright
 uv run taos doctor --profile <nama>
 scripts/ci.sh <ref> --pr <N> # CI lokal = gerbang merge selama GitHub Actions tak tersedia
+uv run python scripts/check_coverage.py  # setelah pytest --cov: risk/ dan oms/ >= 95% (NFR-05)
+uv run python scripts/audit_deps.py      # pip-audit atas uv.lock (FR-SEC-06); offline = skip
 ```
 
 ## Peta modul

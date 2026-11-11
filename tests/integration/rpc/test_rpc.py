@@ -365,9 +365,10 @@ def test_non_object_result_is_wrapped_and_garbage_reply_is_unavailable() -> None
 def test_too_many_connections_get_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     from taos.rpc import server as server_module  # noqa: PLC0415
 
-    release = threading.Event()
+    entered, release = threading.Event(), threading.Event()
 
     def slow(_params: dict[str, object]) -> object:
+        entered.set()
         release.wait(5)
         return {}
 
@@ -376,7 +377,7 @@ def test_too_many_connections_get_busy(monkeypatch: pytest.MonkeyPatch) -> None:
     first = threading.Thread(target=lambda: call(path, "status"))
     first.start()
     try:
-        time.sleep(0.3)
+        assert entered.wait(5)  # satu-satunya slot benar-benar terpakai, bukan tebakan waktu
         with pytest.raises(RemoteError, match="busy"):
             call(path, "status")
     finally:

@@ -15,6 +15,7 @@ import taos
 from taos import operator
 from taos.backtest.cli import backtest_app
 from taos.backtest.command import parse_day
+from taos.browse.command import journal_app
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
@@ -28,7 +29,8 @@ from taos.eval.compare import (
     signal_decisions,
 )
 from taos.pipeline import command as pipeline_command
-from taos.promote import promote
+from taos.promote import EvalOptions, promote
+from taos.promote_eval import render_evaluation
 from taos.report import ReportRequest, report_profile
 from taos.run import RunOptions, run_profile
 from taos.runtime import RuntimeConfigError
@@ -115,6 +117,7 @@ def run_command(
 
 
 app.add_typer(backtest_app, name="backtest")
+app.add_typer(journal_app, name="journal")
 
 
 @app.command("report")
@@ -330,6 +333,20 @@ def status_command(
         )
     for venue, outcome in result.reconciliation.items():
         _echo_reconciliation(profile, venue, outcome)
+    _echo_unbooked_fees(profile)
+
+
+def _echo_unbooked_fees(profile: str) -> None:
+    """Fee swap Solana FAILED yang tidak dibukukan OMS (dibaca dari tabel swap, tanpa RPC)."""
+    from taos.dex_ops import unbooked_fee_lines  # noqa: PLC0415
+
+    try:
+        lines = unbooked_fee_lines(profile)
+    except (ConfigError, ProfileError, OSError) as exc:
+        typer.echo(f"unbooked swap fees unavailable: {exc}")
+        return
+    for line in lines:
+        typer.echo(line)
 
 
 @app.command("memory")
@@ -445,9 +462,28 @@ def dex_swaps_command(profile: ProfileOption) -> None:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(1) from None
     for row in rows:
+        flag = " [SUSPECT at finalized]" if row.finality == "suspect" else ""
         typer.echo(f"{row.created_at:%Y-%m-%d %H:%M:%S} {row.client_order_id} {row.order.side}"
-                   f" {row.order.qty} {row.order.symbol} {row.status} {row.signature or '-'}"
-                   f" {row.reason}".rstrip())  # fmt: skip
+                   f" {row.order.qty} {row.order.symbol} {row.status}{flag}"
+                   f" {row.signature or '-'} {row.reason}".rstrip())  # fmt: skip
+    burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
+    if burned:
+        typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
+    _echo_token_account_check(profile)
+
+
+def _echo_token_account_check(profile: str) -> None:
+    """Saldo token di luar ATA wallet: diperingatkan, tidak pernah dihitung diam-diam."""
+    from taos.dex_ops import token_account_check  # noqa: PLC0415
+    from taos.signer.client import SignerUnavailableError  # noqa: PLC0415
+
+    try:
+        warnings = token_account_check(profile)
+    except (SignerUnavailableError, VenueError, RuntimeConfigError) as exc:
+        typer.echo(f"token account check skipped: {exc}")
+        return
+    for warning in warnings:
+        typer.echo(f"warning: {warning}")
 
 
 @dex_app.command("resolve")
@@ -617,10 +653,19 @@ def promote_command(
         str | None, typer.Option("--paper", help="Profil paper pembanding (untuk shadow).")
     ] = None,
     yes: YesOption = False,
+    script_profile: Annotated[
+        str | None,
+        typer.Option("--script-profile", help="Profil yang menjalankan versi script berdampingan."),
+    ] = None,
+    baselines: Annotated[
+        bool,
+        typer.Option("--baselines/--no-baselines", help="Baseline buy & hold dan backtest."),
+    ] = True,
 ) -> None:
-    """Tampilkan syarat naik mode (PRD 9); dengan --yes terapkan bila semua terpenuhi."""
+    """Syarat naik mode (PRD 9) dan evaluasi per strategi (FR-EVAL-04); --yes menerapkan."""
+    options = EvalOptions(script_profile=script_profile, baselines=baselines)
     try:
-        result = promote(profile, paper_profile=paper, yes=yes)
+        result = promote(profile, paper_profile=paper, yes=yes, options=options)
     except (ProfileError, ConfigError, sqlite3.Error, ValueError) as exc:
         typer.echo(f"Error: {exc}")
         raise typer.Exit(1) from None
@@ -629,6 +674,9 @@ def promote_command(
         typer.echo(f"  {'✓' if criterion.ok else '✗'} {criterion.name}: {criterion.detail}")
     if result.comparison is not None:
         for line in render_comparison(result.comparison, profile, paper or "paper")[2:]:
+            typer.echo(line)
+    if result.evaluation is not None:
+        for line in render_evaluation(result.evaluation):
             typer.echo(line)
     typer.echo(result.guidance)
     if result.applied:
