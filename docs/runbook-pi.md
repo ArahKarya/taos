@@ -319,6 +319,62 @@ risk:
   `--slippage-bps`); price impact Jupiter historis tidak tersedia (tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@jup-paper`.
 
+### Paper DEX EVM di Base lewat Uniswap v3 (F7-4)
+
+Swap token spot di **Base** hanya **paper** (B47; signer EVM dan live menyusul). Harga eksekusi
+dari kontrak Uniswap v3 **QuoterV2** lewat `eth_call` (simulasi read-only, tanpa wallet, tanpa
+transaksi) ke RPC publik gratis `https://mainnet.base.org`; candle dari pasar acuan Binance publik.
+Profil terpisah, misalnya `uni-paper`:
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init uni-paper
+```
+
+`/var/lib/taos/profiles/uni-paper/config.yaml`:
+
+```yaml
+base_currency: USDC               # = token quote
+equity_allocation: 1000
+venues:
+  uni:
+    type: paper
+    chain: base                   # EVM; bagi Risk Engine tetap spot (long saja)
+    slippage_bps: 50              # batas price impact swap pembuka (<= emergency_slippage_pct)
+    quote_notional: 100           # ukuran acuan bid/ask, dalam USDC
+    book_multiples: [1, 10]       # book sintetis: quote 100 dan 1000 USDC (R7/R13)
+    quote_ttl_s: 5                # cache quote; wajib < risk.max_price_age_s
+    fee_tiers: [100, 500, 3000, 10000]   # tier pool yang dicoba; dipilih harga terbaik
+    # rpc_url: https://...        # opsional; default RPC publik Base
+    # quoter_address: 0x...       # opsional; default QuoterV2 resmi Base
+    tokens:
+      WETH: {address: "0x4200000000000000000000000000000000000006", decimals: 18, reference: ETH/USDT}
+      USDC: {address: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", decimals: 6}
+risk:
+  allowlist:
+    uni: [WETH/USDC]
+```
+
+- **Stop di DEX hanya dijaga stop guardian dan hanya bekerja selama Pi (layanan `taos run`)
+  hidup.** Uniswap tidak punya stop native: bila Pi mati, listrik padam, atau jaringan putus,
+  tidak ada yang menutup posisi. Karena itu R8 membatasi order ke 1% ekuitas.
+- Alamat kontrak wajib ber-checksum EIP-55 (salin apa adanya dari sumber resmi; huruf kecil
+  semua ditolak). ETH native = **WETH** untuk quote (pool v3 hanya memegang ERC-20); WETH wajib
+  terdaftar karena gas dibayar dalam ETH.
+- Hanya order market (swap). Fill = quote QuoterV2 untuk ukuran order sebenarnya di tier fee
+  terbaik: beli `quoteExactOutputSingle` (qty WETH pasti), jual `quoteExactInputSingle`.
+  QuoterV2 tidak memberi price impact: impact = selisih rate quote order vs quote acuan 1/100
+  ukuran di tier yang sama. Order pembuka ditolak bila impact > `slippage_bps`; exit memakai
+  `risk.emergency_slippage_pct`. Short dan jual melebihi saldo ditolak.
+- Fee gas = (`gasEstimate` QuoterV2 + 21000) x `eth_gasPrice`, dalam ETH, dikonversi ke USDC
+  dengan harga WETH dan dicatat sebagai fee USDC per fill. Fee data L1 Base tidak termasuk.
+  Fee pool sudah ada di dalam quote.
+- Semua tier + harga gas + chain id diambil dalam satu batch JSON-RPC; RPC yang ternyata bukan
+  chain 8453 ditolak. RPC publik dibatasi laju (pembatas klien 10 permintaan / 10 detik), 429/5xx
+  dicoba ulang dengan backoff; data basi berarti order ditolak (fail-closed).
+- `taos backtest` memakai candle acuan dengan fee/slippage konstan; impact dan gas historis
+  tidak tersedia (tercatat di catatan hasil).
+- Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@uni-paper`.
+
 ### Hyperliquid testnet live_micro (F6L)
 
 Order sungguhan di **Hyperliquid testnet** (B37; mainnet ditolak saat start: "mainnet belum

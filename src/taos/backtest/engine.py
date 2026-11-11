@@ -323,9 +323,14 @@ class _Simulation:
                 )
         if isinstance(self._venue, PaperPerpVenue):
             warnings.append("perps: historical funding is not simulated (charged 0)")
-        if self._config.venues[self._name].chain is not None:
+        chain = self._config.venues[self._name].chain
+        if chain is not None:
+            # Quote DEX historis tidak tersedia: Jupiter tidak menyimpannya, dan QuoterV2 hanya
+            # bisa disimulasikan di blok lama lewat node arsip (berbayar), bukan RPC publik.
+            provider = "Jupiter" if chain == "solana" else "Uniswap v3 (QuoterV2)"
             warnings.append(
-                "DEX: historical Jupiter price impact is unavailable; fills use reference candles"
+                f"DEX: historical {provider} price impact and gas are unavailable;"
+                " fills use reference candles"
                 f" with a constant {self._options.fee_bps} bps fee and"
                 f" {self._options.slippage_bps} bps slippage, stops guarded (no native stop)"
             )

@@ -4,10 +4,12 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from taos.config.schema import TaosConfig, VenueConfig
-from taos.domain.onchain import NATIVE_SOL_MINT
+from taos.domain.onchain import SOLANA, native_token_id
 
 _HUNDRED = Decimal(100)
 HYPERLIQUID = "hyperliquid"
+_EVM_ONLY_FIELDS = ("rpc_url", "quoter_address", "fee_tiers")
+_SOLANA_ONLY_FIELDS = ("priority_fee_lamports",)
 _RISK_PERCENT_FIELDS = (
     "max_order_pct",
     "max_asset_exposure_pct",
@@ -159,7 +161,8 @@ def _check_hyperliquid(config: TaosConfig) -> list[ConfigIssue]:
 
 
 def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
-    """F7-1 (B41-B44): venue DEX = spot bagi Risk Engine, paper saja sampai F7-3."""
+    """F7 (B41-B44, B47): venue DEX = spot bagi Risk Engine, paper saja (Solana sampai F7-3,
+    EVM sampai signer EVM)."""
     issues: list[ConfigIssue] = []
     for name, venue in config.venues.items():
         if venue.chain is None:
@@ -167,11 +170,12 @@ def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
                 issues.append(
                     ConfigIssue(
                         f"venues.{name}.chain",
-                        "tokens are only used by DEX venues; set chain: solana",
+                        "tokens are only used by DEX venues; set chain: solana or base",
                     )
                 )
             continue
         issues.extend(_dex_shape(name, venue))
+        issues.extend(_dex_chain_fields(name, venue))
         issues.extend(_dex_registry(name, venue))
         issues.extend(_dex_allowlist(config, name, venue))
         issues.extend(_dex_limits(config, name, venue))
@@ -181,11 +185,13 @@ def _check_dex(config: TaosConfig) -> list[ConfigIssue]:
 def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
     issues: list[ConfigIssue] = []
     if venue.type != "paper":
+        until = (
+            "the Solana live venue (F7-3)"
+            if venue.chain == SOLANA
+            else "an EVM signer and live venue exist (B47)"
+        )
         issues.append(
-            ConfigIssue(
-                f"venues.{name}.type",
-                "DEX venues are paper-only until the Solana live venue (F7-3)",
-            )
+            ConfigIssue(f"venues.{name}.type", f"DEX venues are paper-only until {until}")
         )
     if venue.market != "spot":
         issues.append(
@@ -196,21 +202,48 @@ def _dex_shape(name: str, venue: VenueConfig) -> list[ConfigIssue]:
     return issues
 
 
+def _dex_chain_fields(name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    """Field khusus chain lain kemungkinan besar salah salin profil: tolak, jangan diabaikan."""
+    foreign = _EVM_ONLY_FIELDS if venue.chain == SOLANA else _SOLANA_ONLY_FIELDS
+    return [
+        ConfigIssue(f"venues.{name}.{field}", f"not used by chain {venue.chain}")
+        for field in foreign
+        if field in venue.model_fields_set
+    ]
+
+
 def _dex_registry(name: str, venue: VenueConfig) -> list[ConfigIssue]:
     field = f"venues.{name}.tokens"
     if not venue.tokens:
         return [ConfigIssue(field, "a DEX venue needs a token registry")]
-    issues: list[ConfigIssue] = []
-    mints = [token.mint for token in venue.tokens.values()]
-    if len(set(mints)) != len(mints):
-        issues.append(ConfigIssue(field, "each mint may be registered only once"))
-    if NATIVE_SOL_MINT not in mints:
-        issues.append(
-            ConfigIssue(
-                field, f"register native SOL ({NATIVE_SOL_MINT}): network fees are paid in SOL"
-            )
+    issues = _dex_token_ids(name, venue)
+    ids = [token.token_id for token in venue.tokens.values()]
+    kind = "mint" if venue.chain == SOLANA else "address"
+    if len(set(ids)) != len(ids):
+        issues.append(ConfigIssue(field, f"each {kind} may be registered only once"))
+    assert venue.chain is not None  # noqa: S101 - dipanggil hanya untuk venue DEX
+    native = native_token_id(venue.chain)
+    if native not in ids:
+        reason = (
+            f"register native SOL ({native}): network fees are paid in SOL"
+            if venue.chain == SOLANA
+            else f"register WETH ({native}): gas is paid in ETH and valued as WETH"
         )
+        issues.append(ConfigIssue(field, reason))
     return issues
+
+
+def _dex_token_ids(name: str, venue: VenueConfig) -> list[ConfigIssue]:
+    solana = venue.chain == SOLANA
+    wanted, other = ("mint", "address") if solana else ("address", "mint")
+    return [
+        ConfigIssue(
+            f"venues.{name}.tokens.{symbol}",
+            f"chain {venue.chain} tokens need `{wanted}`, not `{other}`",
+        )
+        for symbol, token in venue.tokens.items()
+        if (token.mint is None) == solana
+    ]
 
 
 def _dex_allowlist(config: TaosConfig, name: str, venue: VenueConfig) -> list[ConfigIssue]:

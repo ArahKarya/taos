@@ -18,13 +18,15 @@ from pydantic import (
     model_validator,
 )
 
+from taos.domain.evm import UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
 BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
 VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
-Chain = Literal["solana"]  # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44)
+# F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44). base = EVM, Uniswap v3 (B47).
+Chain = Literal["solana", "base"]
 NotifyLevel = Literal["all", "trades", "errors", "none"]
 
 
@@ -106,13 +108,29 @@ def _check_mint(value: str) -> str:
     return value
 
 
+def _check_address(value: str) -> str:
+    if not is_checksum_address(value):
+        raise ValueError(
+            "address must be an EIP-55 checksummed 0x + 40 hex contract address"
+            " (copy it as published, mixed case)"
+        )
+    return value
+
+
 class TokenConfig(BaseModel):
-    """Satu token di registry venue DEX (F7). Token yang tidak terdaftar ditolak."""
+    """Satu token di registry venue DEX (F7). Token yang tidak terdaftar ditolak.
+
+    Solana: `mint` (base58). EVM (`chain: base`): `address` kontrak ERC-20 ber-checksum EIP-55;
+    ETH native didaftarkan sebagai WETH (pool Uniswap v3 hanya memegang ERC-20).
+    """
 
     model_config = _FROZEN
 
-    mint: Annotated[str, AfterValidator(_check_mint)] = Field(
-        description="alamat mint token (base58)"
+    mint: Annotated[str, AfterValidator(_check_mint)] | None = Field(
+        default=None, description="Solana: alamat mint token (base58)"
+    )
+    address: Annotated[str, AfterValidator(_check_address)] | None = Field(
+        default=None, description="EVM: alamat kontrak ERC-20 (EIP-55, mis. WETH/USDC di Base)"
     )
     decimals: int = Field(strict=True, ge=0, le=18, description="desimal token on-chain")
     reference: str | None = Field(
@@ -120,6 +138,17 @@ class TokenConfig(BaseModel):
         pattern=r"^[A-Z0-9]+/[A-Z0-9]+$",
         description="simbol Binance acuan candle (BASE/QUOTE), wajib untuk token base",
     )
+
+    @model_validator(mode="after")
+    def _one_identifier(self) -> Self:
+        if (self.mint is None) == (self.address is None):
+            raise ValueError("set exactly one of mint (Solana) or address (EVM)")
+        return self
+
+    @property
+    def token_id(self) -> str:
+        """Mint (Solana) atau alamat kontrak (EVM)."""
+        return self.mint or self.address or ""
 
 
 class VenueConfig(BaseModel):
@@ -165,7 +194,8 @@ class VenueConfig(BaseModel):
         description="Hyperliquid: venue membatalkan order bila tak diperbarui selama ini (s)",
     )
     chain: Chain | None = Field(
-        default=None, description="DEX (F7): chain venue; solana = swap lewat Jupiter"
+        default=None,
+        description="DEX (F7): chain venue; solana = Jupiter, base = Uniswap v3 (EVM, B47)",
     )
     tokens: dict[str, TokenConfig] = Field(
         default_factory=dict[str, TokenConfig],
@@ -199,7 +229,22 @@ class VenueConfig(BaseModel):
         default=50_000,
         strict=True,
         ge=0,
-        description="DEX: fee prioritas per swap (lamport), di atas fee dasar 5000",
+        description="DEX Solana: fee prioritas per swap (lamport), di atas fee dasar 5000",
+    )
+    rpc_url: str | None = Field(
+        default=None,
+        pattern=r"^https://\S+$",
+        description="DEX EVM: RPC JSON-RPC (read-only eth_call); kosong = RPC publik chain",
+    )
+    quoter_address: Annotated[str, AfterValidator(_check_address)] | None = Field(
+        default=None,
+        description="DEX EVM: kontrak Uniswap v3 QuoterV2; kosong = deployment resmi chain",
+    )
+    fee_tiers: tuple[StrictInt, ...] = Field(
+        default=UNISWAP_V3_FEE_TIERS,
+        min_length=1,
+        max_length=4,
+        description="DEX EVM: tier fee pool Uniswap v3 yang dicoba (100/500/3000/10000)",
     )
 
     @model_validator(mode="after")
@@ -221,6 +266,15 @@ class VenueConfig(BaseModel):
         multiples = self.book_multiples
         if any(m <= 0 for m in multiples) or list(multiples) != sorted(set(multiples)):
             raise ValueError("book_multiples must be positive and strictly ascending")
+        return self
+
+    @model_validator(mode="after")
+    def _fee_tiers_known(self) -> Self:
+        tiers = self.fee_tiers
+        if any(t not in UNISWAP_V3_FEE_TIERS for t in tiers) or list(tiers) != sorted(set(tiers)):
+            raise ValueError(
+                f"fee_tiers must be ascending, unique values from {list(UNISWAP_V3_FEE_TIERS)}"
+            )
         return self
 
     @model_validator(mode="after")

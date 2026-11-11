@@ -51,6 +51,7 @@ dari log ini.
 | B43 | 2026-11-11 | Signer DEX (F7, FR-SEC-04) | **Proses `taos signer` terpisah**, kunci hanya dibaca signer, kebijakan ditegakkan signer (allowlist program/mint, batas nilai, hanya wallet sendiri) | Agent/OMS tidak pernah memegang kunci wallet DEX |
 | B44 | 2026-11-11 | Stop di DEX (F7) | **Stop guardian** (FR-OMS-06), spot long saja | DEX tidak punya stop native; stop hanya bekerja selama Pi hidup — dicatat jelas ke operator |
 | B45 | 2026-11-11 | Uji live DEX (F7) | **Devnet hanya untuk jalur signer → kirim → konfirmasi** (transfer SOL devnet ke diri sendiri); swap live di mainnet ditunda | Tanpa dana; tidak ada saran deposit |
+| B47 | 2026-11-11 | EVM pertama (F7) | **Base + Uniswap v3 QuoterV2** lewat `eth_call` ke RPC publik gratis (tanpa wallet), candle dari acuan Binance publik; **paper saja**, signer EVM dan live ditunda | Operator: "lanjutkan"; pola sama dengan paper DEX Solana (registry token, fill dari quote ukuran order, batas impact, gas ke token quote, stop guardian, spot long) |
 
 ## Topik terbuka (didiskusikan terpisah)
 
