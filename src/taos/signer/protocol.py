@@ -63,7 +63,9 @@ def encode(message: dict[str, str]) -> bytes:
 def parse_line(line: bytes) -> dict[str, Any]:
     try:
         body = json.loads(line.decode(ENCODING))
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
+        # ValueError mencakup JSONDecodeError/UnicodeDecodeError; RecursionError = JSON bersarang
+        # terlalu dalam (review L4): tolak sebagai permintaan rusak, jangan biarkan thread mati.
         raise RequestError("request is not valid JSON") from None
     if not isinstance(body, dict):
         raise RequestError("request must be a JSON object")

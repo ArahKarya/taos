@@ -19,6 +19,7 @@ from solders.transaction import VersionedTransaction
 
 from taos.config.signer_schema import SignerConfig, SignerMintConfig
 from taos.signer import programs as p
+from taos.signer.alt import LookupTableError
 from taos.signer.protocol import SignContext
 from taos.signer.quotes import ReferenceQuoteError
 
@@ -126,7 +127,8 @@ def token_transfer(source: Pubkey, destination: Pubkey, owner: Pubkey, amount: i
 
 @dataclass(frozen=True)
 class Route:
-    """Instruksi `shared_accounts_route` Jupiter v6 (urutan akun dari IDL)."""
+    """Instruksi `shared_accounts_route` Jupiter v6 (urutan akun dari IDL) dengan satu leg
+    Whirlpool sah (12 akun) milik program authority PDA, kecuali `leg` diganti."""
 
     wallet: Pubkey
     input_mint: Pubkey
@@ -142,46 +144,126 @@ class Route:
     route_plan: bytes = field(default_factory=lambda: plan(WHIRLPOOL_STEP))
     trailing: bytes = b""
     platform_fee_account: Pubkey = p.JUPITER_V6
+    authority_id: int = 3
+    input_program: Pubkey = p.TOKEN
+    output_program: Pubkey = p.TOKEN
+    leg: tuple[Pubkey, ...] | None = None
 
     def args(self) -> bytes:
         tail = struct.pack(
             "<QQHB", self.in_amount, self.quoted_out, self.slippage_bps, self.platform_fee_bps
         )
-        return self.discriminator + bytes([3]) + self.route_plan + tail + self.trailing
+        head = self.discriminator + bytes([self.authority_id])
+        return head + self.route_plan + tail + self.trailing
+
+    @property
+    def program_authority(self) -> Pubkey:
+        return p.jupiter_program_authority(self.authority_id)
+
+    def program_atas(self) -> tuple[Pubkey, Pubkey]:
+        authority = self.program_authority
+        return (
+            ata(authority, self.input_mint, self.input_program),
+            ata(authority, self.output_mint, self.output_program),
+        )
 
     def instruction(self) -> Instruction:
-        data = self.args()
+        program_source, program_dest = self.program_atas()
+        leg = self.leg or whirlpool_leg(self.program_authority, program_source, program_dest)
         metas = [
             AccountMeta(p.TOKEN, False, False),
-            AccountMeta(_PROGRAM_AUTHORITY, False, False),
+            AccountMeta(self.program_authority, False, False),
             AccountMeta(self.wallet, is_signer=True, is_writable=False),
             AccountMeta(self.source or ata(self.wallet, self.input_mint), False, True),
-            AccountMeta(_PROGRAM_SOURCE, False, True),
-            AccountMeta(_PROGRAM_DEST, False, True),
+            AccountMeta(program_source, False, True),
+            AccountMeta(program_dest, False, True),
             AccountMeta(self.destination or ata(self.wallet, self.output_mint), False, True),
             AccountMeta(self.input_mint, False, False),
             AccountMeta(self.output_mint, False, False),
             AccountMeta(self.platform_fee_account, False, False),
             AccountMeta(p.JUPITER_V6, False, False),
-            AccountMeta(_EVENT_AUTHORITY, False, False),
+            AccountMeta(EVENT_AUTHORITY, False, False),
             AccountMeta(p.JUPITER_V6, False, False),
-            *(AccountMeta(acc, False, True) for acc in self.pool_accounts),
+            *(AccountMeta(acc, False, True) for acc in (*leg, *self.pool_accounts)),
         ]
-        return Instruction(p.JUPITER_V6, data, metas)
+        return Instruction(p.JUPITER_V6, self.args(), metas)
 
 
 # Langkah route_plan: tag varian Swap, payload, percent, input_index, output_index.
 WHIRLPOOL_STEP = bytes([17, 1, 100, 0, 1])
+CLMM_STEP = bytes([26, 100, 0, 1])
+DLMM_STEP = bytes([38, 100, 0, 1])
 
 
 def plan(*steps: bytes) -> bytes:
     return struct.pack("<I", len(steps)) + b"".join(steps)
 
 
-_PROGRAM_AUTHORITY = Pubkey.new_unique()
-_PROGRAM_SOURCE = Pubkey.new_unique()
-_PROGRAM_DEST = Pubkey.new_unique()
-_EVENT_AUTHORITY = Pubkey.new_unique()
+EVENT_AUTHORITY = Pubkey.find_program_address([b"__event_authority"], p.JUPITER_V6)[0]
+# Akun pool/vault/tick array leg uji (unik, bukan milik wallet).
+POOL_KEYS = tuple(Pubkey.new_unique() for _ in range(16))
+
+
+def whirlpool_leg(authority: Pubkey, owner_a: Pubkey, owner_b: Pubkey) -> tuple[Pubkey, ...]:
+    """Leg Whirlpool menurut IDL `whirlpoolSwap`: program, token program, authority, pool, ..."""
+    k = POOL_KEYS
+    return (
+        p.WHIRLPOOL,
+        p.TOKEN,
+        authority,
+        k[0],
+        owner_a,
+        k[1],
+        owner_b,
+        k[2],
+        k[3],
+        k[4],
+        k[5],
+        k[6],
+    )
+
+
+def dlmm_leg(user: Pubkey, token_in: Pubkey, token_out: Pubkey) -> tuple[Pubkey, ...]:
+    """Leg Meteora DLMM (`meteoraDlmmSwap`, 16 akun) + 1 bin array + terminator Jupiter."""
+    k = POOL_KEYS
+    return (
+        p.METEORA_DLMM, k[7], p.METEORA_DLMM, k[8], k[9], token_in, token_out, WSOL, USDC,
+        k[10], p.METEORA_DLMM, user, p.TOKEN, p.TOKEN, k[11], p.METEORA_DLMM, k[12], p.JUPITER_V6,
+    )  # fmt: skip
+
+
+def clmm_leg(payer: Pubkey, token_in: Pubkey, token_out: Pubkey) -> tuple[Pubkey, ...]:
+    """Leg Raydium CLMM (`raydiumClmmSwap`, 11 akun) + 1 tick array tambahan + terminator."""
+    k = POOL_KEYS
+    return (
+        p.RAYDIUM_CLMM, payer, k[7], k[8], token_in, token_out, k[9], k[10], k[11], p.TOKEN,
+        k[12], k[13], p.JUPITER_V6,
+    )  # fmt: skip
+
+
+def plain_route(  # noqa: PLR0913, PLR0917 - pembuat tx uji
+    wallet: Pubkey,
+    input_mint: Pubkey,
+    output_mint: Pubkey,
+    amounts: tuple[int, int],
+    steps: bytes,
+    legs: tuple[Pubkey, ...],
+) -> Instruction:
+    """Instruksi `route` Jupiter v6 (9 akun tetap dari IDL) + akun leg apa adanya."""
+    tail = struct.pack("<QQHB", amounts[0], amounts[1], 50, 0)
+    metas = [
+        AccountMeta(p.TOKEN, False, False),
+        AccountMeta(wallet, is_signer=True, is_writable=False),
+        AccountMeta(ata(wallet, input_mint), False, True),
+        AccountMeta(ata(wallet, output_mint), False, True),
+        AccountMeta(p.JUPITER_V6, False, False),
+        AccountMeta(output_mint, False, False),
+        AccountMeta(p.JUPITER_V6, False, False),
+        AccountMeta(EVENT_AUTHORITY, False, False),
+        AccountMeta(p.JUPITER_V6, False, False),
+        *(AccountMeta(acc, False, True) for acc in legs),
+    ]
+    return Instruction(p.JUPITER_V6, p.JUPITER_ROUTE + steps + tail, metas)
 
 
 def sol_to_usdc(
@@ -256,6 +338,39 @@ class FakeQuotes:
         if self.fail:
             raise ReferenceQuoteError("reference quote unavailable")
         return self.out_amount
+
+
+class FakeTables:
+    """ALT uji: alamat → isi tabel; mencatat permintaan, bisa disetel gagal."""
+
+    def __init__(
+        self, tables: Sequence[AddressLookupTableAccount] = (), *, fail: str | None = None
+    ) -> None:
+        self.tables = {table.key: tuple(table.addresses) for table in tables}
+        self.fail = fail
+        self.calls: list[list[Pubkey]] = []
+
+    def fetch(self, tables: Sequence[Pubkey]) -> dict[Pubkey, tuple[Pubkey, ...]]:
+        self.calls.append(list(tables))
+        if self.fail is not None:
+            raise LookupTableError(self.fail)
+        missing = [t for t in tables if t not in self.tables]
+        if missing:
+            raise LookupTableError("lookup table account not found")
+        return {t: self.tables[t] for t in tables}
+
+
+def alt_account_data(
+    addresses: Sequence[Pubkey],
+    *,
+    deactivation: int = 2**64 - 1,
+    kind: int = 1,
+    authority: Pubkey | None = None,
+) -> bytes:
+    """Data akun AddressLookupTable: header 56 byte + alamat 32 byte."""
+    option = bytes([1]) + bytes(authority) if authority else bytes(33)
+    header = struct.pack("<IQQB", kind, deactivation, 0, 0) + option + bytes(2)
+    return header + b"".join(bytes(a) for a in addresses)
 
 
 OTHER = Pubkey.new_unique()

@@ -16,6 +16,14 @@ SYSTEM: Final = Pubkey.from_string(signer_schema.SYSTEM)
 TOKEN_PROGRAMS: Final = (TOKEN, TOKEN_2022)
 # Mint SOL terbungkus (wSOL); swap dari/ke SOL native memakai ATA wSOL milik wallet.
 WRAPPED_SOL_MINT: Final = Pubkey.from_string("So11111111111111111111111111111111111111112")
+ADDRESS_LOOKUP_TABLE: Final = Pubkey.from_string("AddressLookupTab1e1111111111111111111111111")
+
+# Program AMM resmi untuk varian Swap yang dipin. Sumber: `declare_id!` di repo resmi
+# (orca-so/whirlpools, raydium-io/raydium-clmm) dan konstanta/IDL MeteoraAg/dlmm-sdk; ketiganya
+# akun executable milik BPFLoaderUpgradeable di mainnet dan cocok dengan fixture Jupiter nyata.
+WHIRLPOOL: Final = Pubkey.from_string("whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc")
+RAYDIUM_CLMM: Final = Pubkey.from_string("CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK")
+METEORA_DLMM: Final = Pubkey.from_string("LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo")
 
 
 def anchor_discriminator(name: str) -> bytes:
@@ -33,6 +41,18 @@ ROUTE_AUTHORITY, ROUTE_SOURCE, ROUTE_USER_DEST, ROUTE_DEST, ROUTE_DEST_MINT = 1,
 ROUTE_PLATFORM_FEE, ROUTE_FIXED_ACCOUNTS = 6, 9
 SHARED_AUTHORITY, SHARED_SOURCE, SHARED_DEST = 2, 3, 6
 SHARED_SOURCE_MINT, SHARED_DEST_MINT, SHARED_PLATFORM_FEE, SHARED_FIXED_ACCOUNTS = 7, 8, 9, 13
+SHARED_PROGRAM_AUTHORITY, SHARED_PROGRAM_SOURCE, SHARED_PROGRAM_DEST = 1, 4, 5
+
+
+def ata_address(wallet: Pubkey, mint: Pubkey, token_program: Pubkey) -> Pubkey:
+    seeds = [bytes(wallet), bytes(token_program), bytes(mint)]
+    return Pubkey.find_program_address(seeds, ASSOCIATED_TOKEN)[0]
+
+
+def jupiter_program_authority(authority_id: int) -> Pubkey:
+    """PDA ["authority", [id]] milik Jupiter v6 (jupiter-cpi `find_jupiter_program_authority`)."""
+    return Pubkey.find_program_address([b"authority", bytes([authority_id])], JUPITER_V6)[0]
+
 
 # Biaya untuk batas fee harian (lamport): fee dasar per tanda tangan dan rent akun token 165 byte.
 BASE_FEE_LAMPORTS: Final = 5_000

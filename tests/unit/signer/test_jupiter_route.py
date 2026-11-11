@@ -3,7 +3,6 @@
 import base64
 import json
 import struct
-from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -12,8 +11,6 @@ from solders.pubkey import Pubkey
 
 from taos.signer import jupiter
 from taos.signer import programs as p
-from taos.signer.policy import evaluate
-from taos.signer.protocol import SignContext
 from taos.signer.txview import PolicyViolation, decode_transaction
 from tests.unit.signer import txbuild as tb
 from tests.unit.signer.conftest import ServiceFactory
@@ -83,7 +80,7 @@ def test_unknown_swap_variant_rejected(steps: bytes) -> None:
         (tb.plan(bytes([17, 1, 100, 0, 5])), "index"),
         (tb.plan(bytes([17, 1, 100, 1, 1])), "index"),
         (tb.plan(bytes([17, 1, 100, 1, 0])), "index"),
-        (struct.pack("<I", 1000) + STEP, "too short"),
+        (struct.pack("<I", 1000) + STEP, "more than 16 steps"),
         (struct.pack("<I", 1) + STEP[:3], "range|short|trailing"),
     ],
 )
@@ -152,43 +149,23 @@ def test_registered_mint_ata_as_pool_account_rejected(
     assert "another token account of the wallet" in reply["rejected"]
 
 
-def test_declared_atas_and_wallet_allowed_as_pool_accounts(
+def test_wallet_as_extra_pool_account_rejected(
     make_service: ServiceFactory, keypair: Keypair
 ) -> None:
-    # AMM (mis. Whirlpool) memakai wallet sebagai authority dan ATA input/output di leg-nya.
+    # Dulu wallet dan ATA input/output boleh di mana saja; kini hanya di posisi authority.
     w = keypair.pubkey()
     pools = (Pubkey.new_unique(), w, tb.ata(w, tb.WSOL), tb.ata(w, tb.USDC))
     ixs = tb.sol_to_usdc(w, pool_accounts=pools)
 
-    assert "signed_tx" in _sign(make_service(), tb.encode_v0(w, ixs), tb.swap_context())
+    reply = _sign(make_service(), tb.encode_v0(w, ixs), tb.swap_context())
+
+    assert "outside its route steps" in reply["rejected"]
 
 
 # --- transaksi Jupiter nyata --------------------------------------------------------------
 
 
-class _Usage:
-    def signed_amount(self, mint: str) -> Decimal:
-        return Decimal(0)
-
-    def fee_lamports(self) -> int:
-        return 0
-
-
-@pytest.mark.parametrize("fixture", ROUTES, ids=[r["name"] for r in ROUTES])
-def test_real_jupiter_transactions_pass_policy(fixture: dict[str, str]) -> None:
-    view = decode_transaction(fixture["tx"])
-    ctx = SignContext(
-        "swap",
-        fixture["input_mint"],
-        fixture["output_mint"],
-        int(fixture["in_amount"]),
-        int(fixture["min_out"]),
-    )
-    config = tb.signer_config(max_compute_unit_price_micro_lamports=1_000_000)
-
-    approval = evaluate(view, ctx, Pubkey.from_string(fixture["wallet"]), config, _Usage())
-
-    assert approval.min_out >= int(fixture["min_out"])
+# Penerimaan transaksi nyata (dengan ALT rekaman) ada di test_jupiter_accounts.py.
 
 
 @pytest.mark.parametrize("fixture", ROUTES, ids=[r["name"] for r in ROUTES])
