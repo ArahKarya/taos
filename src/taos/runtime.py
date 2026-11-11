@@ -23,6 +23,8 @@ from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
 from taos.marketdata.feed import PriceFeed
+from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
+from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
 from taos.marketdata.source import MarketDataError, MarketDataSource
 from taos.oms.costs import LlmCostLedger
@@ -39,12 +41,14 @@ from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
 from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
+from taos.venues.paper_perp import PaperPerpVenue
 
 _log = logging.getLogger("taos.runtime")
 LOCK_FILE = "run.lock"
 ATR_TIMEFRAME = "1h"
 ATR_PERIOD = 14
 PAPER_FEE_BPS = Decimal(10)
+PAPER_PERP_FEE_BPS = Decimal("4.5")  # fee taker perps Hyperliquid tier dasar
 
 
 class RuntimeConfigError(Exception):
@@ -184,29 +188,47 @@ def build_paper_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
     # Pemanggil yang sudah memuat config meneruskannya: satu sumber kebenaran per proses.
     config = config or load_config(paths.config)
     name = paper_venue_name(config)
-    venue_config = config.venues[name]
-    market_source = source or BinancePublicSource(
-        base_url=config.marketdata.base_url or "https://data-api.binance.vision", clock=clock
-    )
+    perp = config.venues[name].market == "perp"
+    market_source = source or _public_source(config, perp=perp, clock=clock)
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
-    capabilities = VenueCapabilities(native_stop=paper_native_stop(venue_config.exchange))
-    venue = PaperVenue(
-        name,
-        market_source,
-        connection,
-        capabilities=capabilities,
-        fee_bps=PAPER_FEE_BPS,
-        clock=clock,
-    )
+    venue, fee_bps = _paper_venue(config, name, market_source, connection, clock)
     venue.seed_balance(config.base_currency, config.equity_allocation)
     return assemble_runtime(
         paths,
         config,
-        AssemblySpec(name, venue, "paper", PAPER_FEE_BPS / 10_000, market_source, connection),
+        AssemblySpec(name, venue, "paper", fee_bps / 10_000, market_source, connection),
         clock=clock,
         with_cache=with_cache,
         reconcile_on_start=reconcile_on_start,
     )
+
+
+def _public_source(
+    config: TaosConfig, *, perp: bool, clock: Callable[[], datetime]
+) -> MarketDataSource:
+    base_url = config.marketdata.base_url
+    if perp:
+        # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
+        return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
+    return BinancePublicSource(base_url=base_url or "https://data-api.binance.vision", clock=clock)
+
+
+def _paper_venue(
+    config: TaosConfig,
+    name: str,
+    source: MarketDataSource,
+    connection: sqlite3.Connection,
+    clock: Callable[[], datetime],
+) -> tuple[PaperVenue, Decimal]:
+    venue_config = config.venues[name]
+    native = paper_native_stop(venue_config.exchange)
+    if venue_config.market == "perp":
+        venue = PaperPerpVenue(name, source, connection, native_stop=native,
+                               fee_bps=PAPER_PERP_FEE_BPS, clock=clock)  # fmt: skip
+        return venue, PAPER_PERP_FEE_BPS
+    capabilities = VenueCapabilities(native_stop=native)
+    return PaperVenue(name, source, connection, capabilities=capabilities,
+                      fee_bps=PAPER_FEE_BPS, clock=clock), PAPER_FEE_BPS  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -300,8 +322,8 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
 
 
 def paper_native_stop(exchange: str | None) -> bool:
-    # Paper meniru venue target: Binance spot punya stop native; venue lain dianggap tidak.
-    return exchange in {None, "paper", "binance"}
+    # Paper meniru venue target: Binance spot dan Hyperliquid punya stop native; lainnya tidak.
+    return exchange in {None, "paper", "binance", "hyperliquid"}
 
 
 # --- lock profil: satu pemilik per profil (P18) --------------------------------------------

@@ -232,6 +232,43 @@ pesan lama diringkas model aux `llm.aux.compress`. Posisi, order aktif, dan PnL 
 diringkas LLM; blok itu dibuat kode dari OMS dan disisipkan apa adanya. Pesan lama tetap tersimpan
 di `state.db` (ditandai `compacted`) untuk audit.
 
+### Paper perps Hyperliquid (F6)
+
+Perps hanya **paper** (B33): leverage, short, funding per jam, dan likuidasi disimulasikan dengan
+data publik Hyperliquid (tanpa kunci, tanpa koneksi trading). Profil terpisah, misalnya
+`hl-perps-paper`:
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init hl-perps-paper
+```
+
+`/var/lib/taos/profiles/hl-perps-paper/config.yaml`:
+
+```yaml
+base_currency: USDC
+equity_allocation: 1000
+venues:
+  paper: {type: paper, exchange: hyperliquid, market: perp}
+risk:
+  allowlist:
+    paper: ["BTC/USDC:USDC", "ETH/USDC:USDC"]
+  max_leverage: 3                 # B35, isolated; strategi hanya boleh memperketat
+  max_gross_exposure_perp_pct: 100  # R10: notional bruto <= 100% ekuitas
+  liquidation_atr_mult: 3         # R12: likuidasi >= 3x ATR harian dari entry
+```
+
+- Simbol gaya CCXT `BASE/USDC:USDC`. Aturan pasar (lot, tick, leverage maks, maintenance margin)
+  diambil dari metadata Hyperliquid.
+- Strategi boleh short dengan `sides: short` atau `sides: both` dan `leverage: 2` di SKILL.md.
+  Di venue spot, short selalu diabaikan.
+- Agent: tool `get_funding`, dan `propose_order` menerima `leverage`. Risk Engine (R11) yang
+  memutuskan.
+- Stop wajib berada di antara entry dan harga likuidasi (R12). Bila harga melompat melewati
+  keduanya, simulasi melikuidasi posisi dan rugi dibatasi sebesar margin.
+- `taos backtest` pada profil ini memakai venue perps. Funding historis belum disimulasikan
+  (dihitung 0, tercatat di catatan hasil).
+- Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
+
 ## 7. Upgrade
 
 ```bash

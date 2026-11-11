@@ -100,6 +100,6 @@ Itu fase lanjutan setelah paper perps terbukti.
 
 ## Kriteria penerimaan F6
 
-- [ ] CI (lokal) hijau. `risk/` dan `oms/` ≥ 95%. Semua test spot lama tetap lulus.
-- [ ] Tidak ada float pada harga, qty, margin, funding, maupun harga likuidasi.
-- [ ] Review silang B15 untuk setiap PR yang menyentuh `risk/` atau `oms/`.
+- [x] CI (lokal) hijau. `risk/` dan `oms/` ≥ 95% (96%). Semua test spot lama tetap lulus.
+- [x] Tidak ada float pada harga, qty, margin, funding, maupun harga likuidasi.
+- [x] Review silang B15 untuk setiap PR yang menyentuh `risk/` atau `oms/` (#110, #112).
