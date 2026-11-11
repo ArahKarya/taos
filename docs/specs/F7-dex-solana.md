@@ -30,12 +30,15 @@ dana), short/leverage di DEX (spot long saja, B44).
   venues:
     jup:
       type: paper
-      market: dex
-      chain: solana
+      chain: solana          # penanda DEX; `market` tetap spot (lihat catatan di bawah)
       tokens:
         SOL:  {mint: So11111111111111111111111111111111111111112, decimals: 9, reference: SOL/USDT}
         USDC: {mint: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v, decimals: 6}
   ```
+  Catatan implementasi F7-1 (#128): penanda DEX adalah `chain: solana`, bukan nilai baru
+  `market: dex`. `market` dibaca Risk Engine (R6/R10); DEX = spot long saja (B44), jadi nilai
+  baru hanya akan mengubah perilaku risk/oms tanpa manfaat. Field tambahan venue DEX:
+  `slippage_bps`, `quote_notional`, `book_multiples`, `quote_ttl_s`, `priority_fee_lamports`.
   Simbol TAOS `SOL/USDC`. Mint, desimal, dan acuan candle wajib eksplisit (allowlist mint: token
   yang tidak terdaftar ditolak). `base_currency` profil = quote token (USDC).
 - **Jumlah on-chain** = bilangan bulat unit terkecil (lamport / 10^decimals). Konversi

@@ -269,6 +269,56 @@ risk:
   (dihitung 0, tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
 
+### Paper DEX Solana lewat Jupiter (F7)
+
+Swap token spot di Solana hanya **paper** sampai venue live F7-3 (B41/B42). Harga eksekusi diambil
+dari quote Jupiter yang nyata (`https://lite-api.jup.ag/swap/v1/quote`, publik, tanpa kunci),
+candle untuk strategi/ATR dari pasar acuan Binance publik. Profil terpisah, misalnya `jup-paper`:
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init jup-paper
+```
+
+`/var/lib/taos/profiles/jup-paper/config.yaml`:
+
+```yaml
+base_currency: USDC               # = token quote
+equity_allocation: 1000
+venues:
+  jup:
+    type: paper
+    chain: solana                 # penanda venue DEX; bagi Risk Engine tetap spot (long saja)
+    slippage_bps: 50              # batas price impact swap pembuka (<= emergency_slippage_pct)
+    quote_notional: 100           # ukuran acuan bid/ask, dalam USDC
+    book_multiples: [1, 10]       # book sintetis: quote 100 dan 1000 USDC (R7/R13)
+    quote_ttl_s: 5                # cache quote; wajib < risk.max_price_age_s
+    priority_fee_lamports: 50000  # + 5000 lamport fee dasar per swap
+    tokens:
+      SOL:  {mint: So11111111111111111111111111111111111111112, decimals: 9, reference: SOL/USDT}
+      USDC: {mint: EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v, decimals: 6}
+risk:
+  allowlist:
+    jup: [SOL/USDC]
+```
+
+- **Stop di DEX hanya dijaga stop guardian dan hanya bekerja selama Pi (layanan `taos run`)
+  hidup.** DEX tidak punya stop native: bila Pi mati, listrik padam, atau jaringan putus, tidak
+  ada yang menutup posisi. Karena itu R8 membatasi order ke 1% ekuitas.
+- Hanya order market (swap). Fill = quote Jupiter untuk ukuran order sebenarnya: beli ExactOut
+  (qty SOL pasti), jual ExactIn. Order pembuka ditolak bila price impact > `slippage_bps`;
+  exit (guardian/panic) memakai batas `risk.emergency_slippage_pct`. Short dan jual melebihi
+  saldo ditolak; qty dibulatkan ke unit on-chain (lamport).
+- Fee jaringan (5000 + `priority_fee_lamports` lamport) dikonversi ke USDC dengan harga SOL dan
+  dicatat sebagai fee USDC per fill. Fee pool/route sudah ada di dalam quote Jupiter.
+- Token wajib terdaftar di `tokens` (mint, decimals; token base juga `reference`); SOL native
+  wajib ada karena fee dibayar dalam SOL. Simbol yang tidak terdaftar ditolak.
+- Batas laju API gratis Jupiter sekitar 5 permintaan per 10 detik: satu simbol per profil. Quote
+  bid/ask = 2 permintaan per `quote_ttl_s`, book penuh hanya saat order dinilai, fill 1
+  permintaan. 429 dicoba ulang dengan backoff; data basi berarti order ditolak (fail-closed).
+- `taos backtest` memakai candle acuan dengan fee/slippage konstan (`--fee-bps`, mis. 30, dan
+  `--slippage-bps`); price impact Jupiter historis tidak tersedia (tercatat di catatan hasil).
+- Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@jup-paper`.
+
 ### Hyperliquid testnet live_micro (F6L)
 
 Order sungguhan di **Hyperliquid testnet** (B37; mainnet ditolak saat start: "mainnet belum

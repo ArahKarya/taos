@@ -114,7 +114,8 @@ class _Simulation:
 
     def _build_venue(self, conn: sqlite3.Connection) -> PaperVenue:
         venue = self._config.venues[self._name]
-        native = paper_native_stop(venue.exchange)
+        # DEX (F7-1): swap spot tanpa stop native; guardian menjaga stop seperti di `taos run`.
+        native = venue.chain is None and paper_native_stop(venue.exchange)
         if venue.market == "perp":
             # Perps (F6): leverage, short, likuidasi. Funding historis tidak disimulasikan (0).
             return PaperPerpVenue(self._name, self._market, conn, native_stop=native,
@@ -322,6 +323,12 @@ class _Simulation:
                 )
         if isinstance(self._venue, PaperPerpVenue):
             warnings.append("perps: historical funding is not simulated (charged 0)")
+        if self._config.venues[self._name].chain is not None:
+            warnings.append(
+                "DEX: historical Jupiter price impact is unavailable; fills use reference candles"
+                f" with a constant {self._options.fee_bps} bps fee and"
+                f" {self._options.slippage_bps} bps slippage, stops guarded (no native stop)"
+            )
         kill = self._oms.killswitch.state()
         if kill.active_for(self._name):
             warnings.append("kill switch tripped during the backtest; later entries were refused")

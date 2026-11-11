@@ -17,7 +17,8 @@ from typing import cast
 
 from taos.config.loader import config_hash, load_config
 from taos.config.profile import ProfilePaths, profile_paths
-from taos.config.schema import TaosConfig
+from taos.config.schema import TaosConfig, VenueConfig
+from taos.domain.onchain import Token
 from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
@@ -26,6 +27,8 @@ from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
+from taos.marketdata.jupiter import DEFAULT_BASE_URL as JUPITER_BASE_URL
+from taos.marketdata.jupiter import JupiterQuoteSource, JupiterSettings
 from taos.marketdata.source import MarketDataError, MarketDataSource
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -42,6 +45,7 @@ from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
 from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
+from taos.venues.paper_dex import PaperDexVenue
 from taos.venues.paper_perp import PaperPerpVenue
 
 _log = logging.getLogger("taos.runtime")
@@ -50,6 +54,10 @@ ATR_TIMEFRAME = "1h"
 ATR_PERIOD = 14
 PAPER_FEE_BPS = Decimal(10)
 PAPER_PERP_FEE_BPS = Decimal("4.5")  # fee taker perps Hyperliquid tier dasar
+# DEX (F7): fee pool sudah di dalam quote Jupiter; angka ini hanya estimasi biaya untuk Risk
+# Engine (fee pool umum ~0.3% plus fee jaringan), bukan fee yang ditagih paper venue.
+PAPER_DEX_FEE_BPS = Decimal(30)
+BINANCE_DATA_URL = "https://data-api.binance.vision"
 
 
 class RuntimeConfigError(Exception):
@@ -215,10 +223,38 @@ def public_source(
 ) -> MarketDataSource:
     """Data pasar publik untuk venue paper profil: dipakai `taos run` dan `taos backtest`."""
     base_url = config.marketdata.base_url
-    if config.venues[paper_venue_name(config)].market == "perp":
+    venue = config.venues[paper_venue_name(config)]
+    if venue.market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
-    return BinancePublicSource(base_url=base_url or "https://data-api.binance.vision", clock=clock)
+    binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
+    if venue.chain == "solana":
+        # DEX (F7-1, B42): harga dari quote Jupiter nyata, candle dari pasar acuan Binance.
+        return JupiterQuoteSource(
+            dex_tokens(venue),
+            binance,
+            settings=jupiter_settings(venue),
+            base_url=venue.base_url or JUPITER_BASE_URL,
+            clock=clock,
+        )
+    return binance
+
+
+def dex_tokens(venue: VenueConfig) -> dict[str, Token]:
+    return {
+        symbol: Token(symbol, token.mint, token.decimals, token.reference)
+        for symbol, token in venue.tokens.items()
+    }
+
+
+def jupiter_settings(venue: VenueConfig) -> JupiterSettings:
+    return JupiterSettings(
+        quote_notional=venue.quote_notional,
+        book_multiples=venue.book_multiples,
+        quote_ttl=timedelta(seconds=venue.quote_ttl_s),
+        slippage_bps=venue.slippage_bps,
+        min_notional=venue.min_notional or Decimal(1),
+    )
 
 
 def _paper_venue(
@@ -229,6 +265,8 @@ def _paper_venue(
     clock: Callable[[], datetime],
 ) -> tuple[PaperVenue, Decimal]:
     venue_config = config.venues[name]
+    if venue_config.chain is not None:
+        return _paper_dex_venue(config, name, source, connection, clock), PAPER_DEX_FEE_BPS
     native = paper_native_stop(venue_config.exchange)
     if venue_config.market == "perp":
         venue = PaperPerpVenue(name, source, connection, native_stop=native,
@@ -237,6 +275,27 @@ def _paper_venue(
     capabilities = VenueCapabilities(native_stop=native)
     return PaperVenue(name, source, connection, capabilities=capabilities,
                       fee_bps=PAPER_FEE_BPS, clock=clock), PAPER_FEE_BPS  # fmt: skip
+
+
+def _paper_dex_venue(
+    config: TaosConfig,
+    name: str,
+    source: MarketDataSource,
+    connection: sqlite3.Connection,
+    clock: Callable[[], datetime],
+) -> PaperDexVenue:
+    if not isinstance(source, JupiterQuoteSource):
+        raise RuntimeConfigError(f"venue '{name}' is a DEX venue and needs Jupiter market data")
+    venue = config.venues[name]
+    return PaperDexVenue(
+        name,
+        source,
+        connection,
+        slippage_bps=venue.slippage_bps,
+        emergency_slippage_pct=config.risk.emergency_slippage_pct,
+        priority_fee_lamports=venue.priority_fee_lamports,
+        clock=clock,
+    )
 
 
 @dataclass(frozen=True)
