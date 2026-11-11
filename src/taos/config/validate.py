@@ -6,6 +6,7 @@ from decimal import Decimal
 from taos.config.schema import TaosConfig
 
 _HUNDRED = Decimal(100)
+HYPERLIQUID = "hyperliquid"
 _RISK_PERCENT_FIELDS = (
     "max_order_pct",
     "max_asset_exposure_pct",
@@ -37,6 +38,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_exposure(config),
         *_check_min_notional(config),
         *_check_mode_venues(config),
+        *_check_hyperliquid(config),
     ]
 
 
@@ -118,6 +120,34 @@ def _check_mode_venues(config: TaosConfig) -> list[ConfigIssue]:
             f"mode '{config.mode}' requires at least one non-paper venue in 'venues'",
         )
     ]
+
+
+def _check_hyperliquid(config: TaosConfig) -> list[ConfigIssue]:
+    """F6L (B37): Hyperliquid hanya perps, hanya testnet, dan profilnya berhitung dalam USDC."""
+    venues = {
+        name: venue
+        for name, venue in config.venues.items()
+        if venue.type == "ccxt" and venue.exchange == HYPERLIQUID
+    }
+    issues: list[ConfigIssue] = []
+    for name, venue in venues.items():
+        if venue.market != "perp":
+            issues.append(ConfigIssue(
+                f"venues.{name}.market",
+                f"Hyperliquid venues trade perps only; set market: perp (got {venue.market})",
+            ))  # fmt: skip
+        if not venue.testnet:
+            issues.append(ConfigIssue(
+                f"venues.{name}.testnet",
+                "Hyperliquid mainnet belum didukung (F6L, B37); set testnet: true",
+            ))  # fmt: skip
+    if venues and config.base_currency != "USDC":
+        issues.append(ConfigIssue(
+            "base_currency",
+            f"a Hyperliquid profile is collateralised in USDC; set base_currency: USDC"
+            f" (got {config.base_currency})",
+        ))  # fmt: skip
+    return issues
 
 
 def _plain(value: Decimal) -> str:
