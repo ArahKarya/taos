@@ -7,6 +7,9 @@
 - Toolset dari `gateway.telegram.toolsets` (default hanya baca); `trade` opt-in, dan usulan
   order tetap lewat Risk Engine -> OMS (aturan #2).
 - Budget LLM harian diperiksa sebelum giliran diterima (NFR-11).
+- Dengan `placeholder` (adapter yang punya `edit_message`, FR-GW-01), desk sendiri mengirim
+  "Thinking..." lalu mengeditnya menjadi jawaban akhir: satu pesan, bukan dua. Edit atau kirim
+  placeholder gagal -> perilaku lama (jawaban dikirim sebagai pesan baru).
 """
 
 import logging
@@ -23,7 +26,7 @@ from taos.context.wiring import build_compressor
 from taos.core.loop import Agent, AgentSettings
 from taos.core.session_store import SessionStore
 from taos.cost_tracking import CostRecordingModel
-from taos.gateway.base import IncomingMessage
+from taos.gateway.base import IncomingMessage, MessageChannel
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_reason
 from taos.memory.wiring import candle_history, session_memory
@@ -41,7 +44,10 @@ from taos.tools.registry import ToolRegistry
 _log = logging.getLogger("taos.gateway")
 AgentFactory = Callable[[SessionStore], Agent]
 AGENT_BUSY = "agent busy"
-Send = Callable[[int, str], None]
+THINKING = "Thinking..."
+BUSY_REPLY = "Busy: the agent is still working on earlier messages. Try again shortly."
+# Nilai kembali diabaikan: adapter mengembalikan SendResult, outbox/tiruan mengembalikan None.
+Send = Callable[[int, str], object]
 
 
 def build_agent_factory(
@@ -133,13 +139,16 @@ class AgentDesk:
         config: TaosConfig,
         max_queue: int = 3,
         after_turn: Callable[[], object] | None = None,
+        placeholder: MessageChannel | None = None,
     ) -> None:
         self._factory = factory
         self._after_turn = after_turn  # review latar belakang (FR-MEM-04)
         self._send = send
+        self._placeholder = placeholder
         self._runtime = runtime
         self._config = config
-        self._queue: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=max_queue)
+        # (chat, teks, id pesan placeholder yang akan diedit atau None)
+        self._queue: queue.Queue[tuple[int, str, int | None]] = queue.Queue(maxsize=max_queue)
         self._agents: dict[int, Agent] = {}
         self._resets: set[int] = set()
         self._current: Agent | None = None
@@ -149,15 +158,33 @@ class AgentDesk:
 
     # --- dipanggil dari thread gateway -----------------------------------------------------
 
-    def submit(self, message: IncomingMessage) -> str:
+    def submit(self, message: IncomingMessage) -> str | None:
+        """Balasan untuk router, atau None bila placeholder sudah dikirim desk sendiri."""
         reason = budget_reason(self._runtime.oms, self._config)
         if reason:
             return f"Not now: {reason}."
+        if self._queue.full():
+            return BUSY_REPLY
+        placeholder_id = self._send_placeholder(message.chat_id)
         try:
-            self._queue.put_nowait((message.chat_id, message.text))
-        except queue.Full:
-            return "Busy: the agent is still working on earlier messages. Try again shortly."
-        return "Thinking..."
+            # Placeholder dikirim SEBELUM masuk antrian: worker tidak pernah mengedit pesan yang
+            # belum ada.
+            self._queue.put_nowait((message.chat_id, message.text, placeholder_id))
+        except queue.Full:  # wake() dari thread lain mengisi slot terakhir
+            if placeholder_id is None:
+                return BUSY_REPLY
+            self._deliver(message.chat_id, BUSY_REPLY, placeholder_id)
+            return None
+        return None if placeholder_id is not None else THINKING
+
+    def _send_placeholder(self, chat: int) -> int | None:
+        if self._placeholder is None:
+            return None
+        try:
+            return self._placeholder.send(chat, THINKING).message_id
+        except Exception as exc:
+            _log.warning("gateway placeholder failed: %s", type(exc).__name__)
+            return None
 
     def wake(self, chat: int, prompt: str) -> str | None:
         """Giliran agent yang dipicu sistem (mode monitor, FR-SCH-03); balasan ke `chat`.
@@ -166,7 +193,7 @@ class AgentDesk:
         if reason:
             return reason
         try:
-            self._queue.put_nowait((chat, prompt))
+            self._queue.put_nowait((chat, prompt, None))
         except queue.Full:
             return AGENT_BUSY
         return None
@@ -207,10 +234,10 @@ class AgentDesk:
         try:
             while not self._stop.is_set():
                 try:
-                    chat, text = self._queue.get(timeout=0.5)
+                    chat, text, placeholder_id = self._queue.get(timeout=0.5)
                 except queue.Empty:
                     continue
-                self._turn(store, chat, text)
+                self._turn(store, chat, text, placeholder_id)
         finally:
             with self._lock:
                 for agent in self._agents.values():
@@ -218,7 +245,7 @@ class AgentDesk:
                 self._agents.clear()
             store.close()
 
-    def _turn(self, store: SessionStore, chat: int, text: str) -> None:
+    def _turn(self, store: SessionStore, chat: int, text: str, placeholder_id: int | None) -> None:
         try:
             agent = self._agent_for(store, chat)
             agent.interrupt.clear()
@@ -234,6 +261,16 @@ class AgentDesk:
         finally:
             with self._lock:
                 self._current = None
+        self._deliver(chat, reply, placeholder_id)
+
+    def _deliver(self, chat: int, reply: str, placeholder_id: int | None) -> None:
+        """Edit placeholder bila ada; edit gagal -> kirim sebagai pesan baru (perilaku lama)."""
+        if placeholder_id is not None and self._placeholder is not None:
+            try:
+                self._placeholder.edit_message(chat, placeholder_id, reply)
+                return
+            except Exception as exc:
+                _log.warning("gateway edit failed (%s); sending a new message", type(exc).__name__)
         try:
             self._send(chat, reply)
         except Exception:

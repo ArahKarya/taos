@@ -146,10 +146,14 @@ gagal. Opsi `--json` untuk output mesin.
 
 ## Kriteria penerimaan F0-B
 
-- [ ] CI hijau: ruff, pyright strict, pytest, test arsitektur.
+- [x] CI hijau: ruff, pyright strict, pytest, test arsitektur (gerbang lokal 2026-11-11 di `chore/housekeeping-gaps`: ruff, ruff format, pyright strict, pytest 3667 lulus termasuk `tests/architecture/`).
 - [x] Coverage `src/taos` ≥ 80% (94%, 2026-11-11; dipaksa `fail_under` dan
       `scripts/check_coverage.py`).
-- [ ] `taos init demo` lalu `taos doctor --profile demo` lulus di `TAOS_HOME` sementara.
-- [ ] Test redaksi rahasia lulus untuk semua handler log.
-- [ ] Migrasi idempoten; constraint dan Decimal codec teruji.
-- [ ] Tidak ada test yang menulis ke `~/.taos`.
+- [x] `taos init demo` lalu `taos doctor --profile demo` lulus di `TAOS_HOME` sementara
+      (`tests/integration/test_doctor.py::test_fresh_profile_passes_with_warning_for_missing_secret`).
+- [x] Test redaksi rahasia lulus untuk semua handler log (tiga handler di `obs/logging.py`:
+      `tests/integration/obs/test_logging_files.py::test_registered_secret_never_reaches_any_log_file`).
+- [x] Migrasi idempoten; constraint dan Decimal codec teruji (`tests/integration/journal/test_db.py`,
+      `tests/unit/journal/test_decimal_codec.py`).
+- [x] Tidak ada test yang menulis ke `~/.taos` (fixture autouse `_isolated_taos_home` di
+      `tests/conftest.py` mengarahkan `TAOS_HOME` ke folder sementara).
