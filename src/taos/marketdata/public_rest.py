@@ -1,4 +1,4 @@
-"""HTTP bersama untuk sumber data REST publik CEX (Bybit, OKX; B50). Tanpa kunci.
+"""HTTP bersama untuk sumber data REST publik CEX (Bybit, OKX, Indodax, Tokocrypto; B50).
 
 Satu tempat untuk perilaku yang harus sama di semua bursa:
 - JSON dibaca dengan `parse_float=Decimal`, jadi angka tidak pernah lewat float (aturan #3);
@@ -6,7 +6,9 @@ Satu tempat untuk perilaku yang harus sama di semua bursa:
 - 403/451 bukan sementara: itu blokir wilayah/jaringan atau ban IP karena terlalu sering. TAOS
   tidak mengakalinya; operator yang mengatur jalur jaringan (B19);
 - pembatas laju sisi klien menjaga jeda minimum antarpermintaan, karena feed harga dan feed
-  guardian memanggil sumber yang sama dari dua thread.
+  guardian memanggil sumber yang sama dari dua thread;
+- waktu sumber dari header (`get_timed`): `Last-Modified`, lalu `Date` dikurangi `Age`. Indodax
+  menyajikan data lewat cache CDN, jadi waktu respons bisa lebih baru dari datanya.
 """
 
 import json
@@ -14,8 +16,9 @@ import threading
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
 from http import HTTPStatus
 
 import httpx
@@ -41,6 +44,20 @@ def dec(value: object, what: str) -> Decimal:
     if not parsed.is_finite():
         raise ValueError(f"{what} is not finite")
     return parsed
+
+
+def plain(value: Decimal) -> Decimal:
+    """Tanpa nol berlebih, tetapi tanpa eksponen positif: tick IDR `1000` tetap `1000`.
+
+    `Decimal("1000").normalize()` menjadi `1E+3`, dan hasil pembulatan ke tick itu ikut tampil
+    sebagai `1.335059E+9` di pesan, tool, dan notifikasi. Nilainya sama, tetapi angka rupiah besar
+    harus terbaca utuh.
+    """
+    normalized = value.normalize()
+    exponent = normalized.as_tuple().exponent
+    if isinstance(exponent, int) and exponent > 0:
+        return normalized.quantize(Decimal(1))
+    return normalized
 
 
 def from_ms(value: object) -> datetime:
@@ -121,6 +138,14 @@ class PublicRest:
 
     def get(self, path: str, params: Mapping[str, str]) -> tuple[object, datetime]:
         """Isi envelope JSON (angka sebagai Decimal) dan waktu terima."""
+        body, _source, received = self.get_timed(path, params)
+        return body, received
+
+    def get_timed(
+        self, path: str, params: Mapping[str, str] | None = None
+    ) -> tuple[object, datetime, datetime]:
+        """Seperti `get`, plus waktu sumber dari header (waktu terima bila tidak ada)."""
+        params = params or {}
         last: MarketDataError | None = None
         for attempt in range(1, self._retry.max_attempts + 1):
             try:
@@ -143,7 +168,7 @@ class PublicRest:
     def _backoff(self, attempt: int) -> float:
         return min(self._retry.max_delay, self._retry.base_delay * 2 ** (attempt - 1))
 
-    def _get_once(self, path: str, params: Mapping[str, str]) -> tuple[object, datetime]:
+    def _get_once(self, path: str, params: Mapping[str, str]) -> tuple[object, datetime, datetime]:
         self._limiter.acquire()
         try:
             response = self._client.get(f"{self._base_url}{path}", params=dict(params))
@@ -160,7 +185,8 @@ class PublicRest:
             raise MarketDataError(
                 f"malformed response from {self.label}: not JSON", transient=False
             ) from None
-        return self.parse(lambda: self._unwrap(body)), received
+        source = source_time(response) or received
+        return self.parse(lambda: self._unwrap(body)), source, received
 
     def _status_error(self, response: httpx.Response) -> Exception:
         status = response.status_code
@@ -196,4 +222,25 @@ def _retry_after(response: httpx.Response) -> float | None:
     try:
         return min(max(float(header), 0.0), _MAX_RETRY_AFTER_S)
     except ValueError:
+        return None
+
+
+def source_time(response: httpx.Response) -> datetime | None:
+    modified = _header_time(response, "last-modified")
+    if modified is not None:
+        return modified
+    date = _header_time(response, "date")
+    if date is None:
+        return None
+    age = response.headers.get("age", "0")
+    return date - timedelta(seconds=int(age)) if age.isdigit() else date
+
+
+def _header_time(response: httpx.Response, name: str) -> datetime | None:
+    header = response.headers.get(name)
+    if not header:
+        return None
+    try:
+        return parsedate_to_datetime(header).astimezone(UTC)
+    except (TypeError, ValueError):
         return None

@@ -1,0 +1,96 @@
+{
+ "code": 0,
+ "msg": "Success",
+ "data": {
+  "list": [
+   {
+    "type": 3,
+    "symbol": "GOAT_IDR",
+    "baseAsset": "GOAT",
+    "basePrecision": 8,
+    "quoteAsset": "IDR",
+    "quotePrecision": 2,
+    "filters": [
+     {
+      "filterType": "PRICE_FILTER",
+      "minPrice": "0.10",
+      "maxPrice": "20000000",
+      "tickSize": "0.10",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "LOT_SIZE",
+      "minQty": "0.10000000",
+      "maxQty": "175000",
+      "stepSize": "0.10000000",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "MARKET_LOT_SIZE",
+      "minQty": "0.10000000",
+      "maxQty": "175000",
+      "stepSize": "0.10000000",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "MAX_NUM_ORDERS",
+      "applyToMarket": false,
+      "limit": "200"
+     },
+     {
+      "filterType": "MIN_NOTIONAL",
+      "minNotional": "20000",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "MAX_NOTIONAL",
+      "maxNotional": "75000000",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "NOTIONAL",
+      "avgPriceMins": "5",
+      "minNotional": "20000",
+      "maxNotional": "75000000",
+      "applyToMarket": false
+     },
+     {
+      "filterType": "PERCENT_PRICE",
+      "multiplierUp": 1.2,
+      "multiplierDown": 0.8,
+      "multiplierDecimal": 1,
+      "applyToMarket": false
+     },
+     {
+      "filterType": "PERCENT_PRICE_BY_SIDE",
+      "multiplierDecimal": 1,
+      "bidMultiplierUp": 1.2,
+      "bidMultiplierDown": 0.8,
+      "askMultiplierUp": 1.2,
+      "askMultiplierDown": 0.8,
+      "avgPriceMins": "5",
+      "applyToMarket": false
+     }
+    ],
+    "orderTypes": [
+     "LIMIT",
+     "MARKET",
+     "STOP_LOSS_LIMIT",
+     "STOP_LOSS",
+     "TAKE_PROFIT_LIMIT",
+     "TAKE_PROFIT"
+    ],
+    "icebergEnable": 0,
+    "ocoEnable": 0,
+    "spotTradingEnable": 1,
+    "marginTradingEnable": 0,
+    "permissions": [
+     "SPOT"
+    ],
+    "defaultSelfTradePreventionMode": "",
+    "allowedSelfTradePreventionModes": []
+   }
+  ]
+ },
+ "timestamp": 1794382463947
+}

@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from taos.config.issues import ConfigIssue, plain
 from taos.config.schema import TaosConfig
+from taos.config.validate_cex import check_public_cex
 from taos.config.validate_dex import check_dex
 
 __all__ = ["HYPERLIQUID", "ConfigIssue", "validate_combinations"]
@@ -34,6 +35,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_mode_venues(config),
         *_check_hyperliquid(config),
         *check_dex(config),
+        *check_public_cex(config),
     ]
 
 

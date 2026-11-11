@@ -22,7 +22,12 @@ from taos.domain.types import Candle, OrderBook, PriceQuote
 from taos.journal import db
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.cache import MarketCache
-from taos.marketdata.exchanges import DEFAULT_EXCHANGE, SPOT_EXCHANGES, spot_exchange
+from taos.marketdata.exchanges import (
+    DEFAULT_EXCHANGE,
+    PAPER_FEE_BPS,
+    SPOT_EXCHANGES,
+    spot_exchange,
+)
 from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
@@ -51,7 +56,6 @@ _log = logging.getLogger("taos.runtime")
 LOCK_FILE = "run.lock"
 ATR_TIMEFRAME = "1h"
 ATR_PERIOD = 14
-PAPER_FEE_BPS = Decimal(10)
 PAPER_PERP_FEE_BPS = Decimal("4.5")  # fee taker perps Hyperliquid tier dasar
 # DEX (F7): fee pool sudah di dalam quote Jupiter/Uniswap; angka ini hanya estimasi biaya untuk Risk
 # Engine (fee pool umum ~0.3% plus fee jaringan), bukan fee yang ditagih paper venue.
@@ -236,13 +240,23 @@ def public_source(
 def spot_public_source(
     venue: VenueConfig, base_url: str | None, *, clock: Callable[[], datetime] = _utcnow
 ) -> MarketDataSource:
-    """Data publik bursa spot venue (B50): tabel `SPOT_EXCHANGES`, bawaan Binance."""
+    """Data publik bursa spot venue (B50): tabel `SPOT_EXCHANGES`, bawaan Binance.
+
+    `base_url` (= `marketdata.base_url`) adalah mirror Binance, jadi hanya dipakai untuk Binance;
+    bursa lain hanya menerima `venues.<nama>.base_url`.
+    """
     # Exchange tak dikenal tetap memakai Binance seperti sebelum B50.
-    entry = spot_exchange(venue.exchange) or SPOT_EXCHANGES[DEFAULT_EXCHANGE]
-    return entry.source(venue.base_url or base_url, clock)
+    binance = SPOT_EXCHANGES[DEFAULT_EXCHANGE]
+    entry = spot_exchange(venue.exchange) or binance
+    fallback = base_url if entry is binance else None
+    return entry.source(venue.base_url or fallback, clock)
 
 
-__all__ = ["dex_tokens", "jupiter_settings"]  # dipakai ulang test/CLI lewat `taos.runtime`
+__all__ = [
+    "PAPER_FEE_BPS",
+    "dex_tokens",
+    "jupiter_settings",
+]  # dipakai ulang test/CLI lewat `taos.runtime`
 
 
 def _paper_venue(
@@ -261,8 +275,10 @@ def _paper_venue(
                                fee_bps=PAPER_PERP_FEE_BPS, clock=clock)  # fmt: skip
         return venue, PAPER_PERP_FEE_BPS
     capabilities = VenueCapabilities(native_stop=native)
+    entry = spot_exchange(venue_config.exchange)
+    fee_bps = entry.fee_bps if entry is not None else PAPER_FEE_BPS
     return PaperVenue(name, source, connection, capabilities=capabilities,
-                      fee_bps=PAPER_FEE_BPS, clock=clock), PAPER_FEE_BPS  # fmt: skip
+                      fee_bps=fee_bps, clock=clock), fee_bps  # fmt: skip
 
 
 def _paper_dex_venue(

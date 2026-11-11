@@ -1,4 +1,5 @@
-"""Shadow tanpa akun untuk bursa yang baru punya data publik (Bybit, OKX; B50).
+"""Shadow tanpa akun untuk bursa yang baru punya data publik (Bybit, OKX, Indodax, Tokocrypto;
+B50).
 
 Shadow biasa (Binance) membaca saldo akun live. Tanpa akun dan kunci API itu tidak mungkin, jadi
 di sini shadow = harga publik bursa yang sebenarnya + saldo simulasi `equity_allocation`, dan
@@ -13,10 +14,9 @@ from datetime import datetime
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.journal import db
-from taos.marketdata.exchanges import LIVE_ADAPTER_MISSING, spot_exchange
+from taos.marketdata.exchanges import LIVE_ADAPTER_MISSING, PAPER_FEE_BPS, spot_exchange
 from taos.marketdata.source import MarketDataSource
 from taos.runtime import (
-    PAPER_FEE_BPS,
     AssemblySpec,
     RuntimeConfigError,
     TradingRuntime,
@@ -53,13 +53,14 @@ def build_public_shadow(  # noqa: PLR0913 - keyword-only, injeksi test
     venue_config = config.venues[name]
     entry = spot_exchange(venue_config.exchange)
     native = entry is not None and entry.native_stop
+    fee_bps = entry.fee_bps if entry is not None else PAPER_FEE_BPS
     market = source or spot_public_source(venue_config, config.marketdata.base_url, clock=clock)
     connection = db.open_database(paths.trades_db, "trades", check_same_thread=False)
     try:
         simulated = PaperVenue(name, market, connection, capabilities=VenueCapabilities(
-            native_stop=native), fee_bps=PAPER_FEE_BPS, clock=clock)  # fmt: skip
+            native_stop=native), fee_bps=fee_bps, clock=clock)  # fmt: skip
         simulated.seed_balance(config.base_currency, config.equity_allocation)
-        spec = AssemblySpec(name, ShadowVenue(simulated), "paper", PAPER_FEE_BPS / 10_000,
+        spec = AssemblySpec(name, ShadowVenue(simulated), "paper", fee_bps / 10_000,
                             market, connection)  # fmt: skip
         runtime = assemble_runtime(paths, config, spec, clock=clock, with_cache=with_cache,
                                    reconcile_on_start=reconcile_on_start)  # fmt: skip

@@ -68,7 +68,7 @@ def _from_journal(
     options: CollectOptions,
     now: datetime,
 ) -> ProfileView:
-    equity = queries.equity(conn, now)
+    equity = queries.equity(conn, now, config.base_currency)
     spent = queries.llm_cost_today(conn, now)
     current = equity.latest if equity.latest is not None else config.equity_allocation
     budget = RiskLimits.from_config(config).llm_budget(config.mode, current)
@@ -83,7 +83,7 @@ def _from_journal(
         equity=equity.equity,
         pnl_today=equity.pnl_today,
         drawdown_pct=equity.drawdown_pct,
-        positions=queries.positions(conn),
+        positions=queries.positions(conn, config.base_currency),
         orders=queries.active_orders(conn),
         signals=queries.signals(conn, options.signal_limit),
         reconciliations=queries.reconciliations(conn),
