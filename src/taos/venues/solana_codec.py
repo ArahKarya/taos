@@ -210,6 +210,18 @@ class TokenAccount:
         return to_decimal(self.amount, self.decimals)
 
 
+@dataclass(frozen=True)
+class AccountState:
+    """Satu entri `getMultipleAccounts` (jsonParsed). `token` hanya untuk akun token SPL
+    (Token/Token-2022) yang ter-parse; `token_owner` = pemilik akun token itu."""
+
+    address: str
+    lamports: int
+    program: str  # program pemilik akun (System, Token, Token-2022, ...)
+    token: TokenAccount | None
+    token_owner: str | None
+
+
 # --- signature -----------------------------------------------------------------------------
 
 

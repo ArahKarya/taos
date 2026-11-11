@@ -130,3 +130,16 @@ class PerpVenue(Protocol):
     def perp_positions(self) -> Mapping[str, VenuePosition]: ...
 
     def fetch_perp_events(self, since: datetime) -> tuple[PerpEvent, ...]: ...
+
+
+@runtime_checkable
+class ServerClock(Protocol):
+    """Kemampuan opsional: jam server venue (PRD 8.3 butir 5, pemeriksaan pergeseran jam).
+
+    Hanya venue yang punya endpoint waktu yang andal mengimplementasikannya; venue lain tidak
+    diperiksa (dilaporkan "not checked"), bukan ditebak dari timestamp lain.
+    """
+
+    def server_time(self) -> datetime:
+        """Waktu server (aware, UTC). `VenueError` bila tidak bisa dibaca."""
+        ...

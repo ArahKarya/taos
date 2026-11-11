@@ -102,6 +102,7 @@ saat ada order baru (#85, diperbaiki: pemeriksaan tiap snapshot PnL). Uji 72 jam
 
 ## Kriteria penerimaan F4
 
-- [ ] CI (lokal) hijau; coverage `rpc/`, `gateway/`, `scheduler/` ≥ 90%; `risk/` dan `oms/` ≥ 95%.
+- [x] CI (lokal) hijau; coverage `rpc/`, `gateway/`, `scheduler/` ≥ 90%; `risk/` dan `oms/` ≥ 95%
+      (92%, 94%, 92%; 98% dan 96%, 2026-11-11; ambang risk/oms kini dipaksa `scripts/check_coverage.py`).
 - [ ] Tidak ada test yang memanggil Telegram atau 9router sungguhan.
 - [ ] S2 dan S3 lulus; 72 jam tanpa job ganda.

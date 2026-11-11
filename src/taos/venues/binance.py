@@ -82,6 +82,7 @@ IP_BAN_BACKOFF = timedelta(seconds=120)
 _LIMITED = (ccxt.RateLimitExceeded, ccxt.DDoSProtection)  # bukan subkelas satu sama lain
 FILL_OVERLAP = timedelta(minutes=2)
 FILL_WINDOW = timedelta(hours=24)  # batas Binance untuk startTime..endTime myTrades
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 MAX_FILL_LOOKBACK = timedelta(days=30)
 PAGE = 1000
 _CODE = re.compile(r'"code"\s*:\s*(-?\d+)')
@@ -552,6 +553,16 @@ class BinanceVenue:
         """
         if not self._resync():
             raise VenueError("cannot read Binance server time", transient=True)
+
+    def server_time(self) -> datetime:
+        """`GET /api/v3/time` (PRD 8.3 butir 5); tunduk pada jeda batas laju seperti polling."""
+        body = _obj(self._call(self._client.public_get_time, {}))
+        raw = str(body.get("serverTime", ""))
+        # ASCII saja: `str.isdigit` juga menerima digit non-ASCII yang tetap dibaca `int()`.
+        if not (raw.isascii() and raw.isdigit()) or int(raw) <= 0:
+            raise VenueError("binance server time missing from response", transient=True)
+        # Tanpa float: milidetik tepat (review B15 L4).
+        return _EPOCH + timedelta(milliseconds=int(raw))
 
     def _resync(self) -> bool:
         try:

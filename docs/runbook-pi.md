@@ -124,11 +124,62 @@ laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedan
 | Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
 
 `kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
-Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif.
+Menghentikan layanan **tidak** menutup posisi; stop native di Binance tetap aktif. Stop yang
+dikelola **stop guardian** (venue tanpa stop native: DEX, Indodax, Tokocrypto, sebagian paper)
+**tidak aktif** selama TAOS mati: saat shutdown, `taos run` mendaftar posisi seperti itu dan
+memperingatkan (juga lewat Telegram bila notifikasi aktif; pesan ditunggu ≤ 3 detik, bila belum
+terkirim dikirim saat start berikutnya). Pesan "keep their protective stops" hanya muncul bila
+semua posisi punya stop native. Opsi `shutdown.cancel_open_entries: true` (default `false`)
+membatalkan order pembuka yang masih menunggu saat shutdown rapi; stop proteksi tidak pernah
+dibatalkan.
 
 Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
 `taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
+
+### Kill switch otomatis: rekonsiliasi dan jam (PRD 8.3 butir 4 dan 5)
+
+Dua pemicu ini mengaktifkan kill switch mode `kill`. Artinya order pembuka ditolak (R1), order
+pembuka yang masih terbuka dibatalkan, stop proteksi tetap aktif, dan penutupan posisi (agent,
+guardian, operator, panic) tetap jalan. Notifikasi Telegram level `errors` mengirim
+`🚨 Kill switch ON (kill, all venues) — trigger <pemicu>, by system`.
+
+| Pemicu | Kapan | Ambang di `risk:` |
+|---|---|---|
+| `reconcile:unresolved` | Selisih rekonsiliasi non-dust masih teramati 5 menit setelah mismatch pertama. `ok` atau `dust_only` mereset hitungan. Dust tidak pernah memicu. Rekonsiliasi yang gagal (`error`) tidak membuka dan tidak menutup episode, tetapi episode yang sudah terbuka tetap dinilai: rentetan `error` tidak menahan kill. | `reconcile_kill_after_s: 300` |
+| `clock_drift` | Jam Pi berbeda > 5 detik dari jam server venue pada 2 pengukuran beruntun. Pengukuran berjalan tiap 60 detik. Request jam berjalan di luar lock OMS dengan batas 3 detik, jadi endpoint yang macet tidak menahan stop guardian atau exit. Fetch yang gagal, lewat batas, atau terlalu lambat tidak dihitung. | `max_clock_drift_s: 5` |
+| `risk_state:unreadable` | Saat start, state cooldown/pemutus sirkuit di `trades.db` tidak bisa dibaca. Isi rusak: hanya kunci yang rusak dihapus dan isinya dicatat di log (`dropped unreadable risk state <kunci>`), jadi setelah resume, restart berikutnya tidak mengunci lagi. Gagal baca (DB terkunci, tabel hilang): dicoba 3×, lalu kill tanpa menghapus apa pun (`could not be read`). | — |
+
+Jam hanya diperiksa di venue yang punya jam server yang andal. Saat ini hanya Binance (live dan
+shadow). Paper tidak diperiksa. Hyperliquid dan Solana juga tidak diperiksa, karena timestamp lain
+tidak dipakai sebagai tebakan. Saat start, `taos run` menulis salah satu baris ini:
+`Clock drift vs binance: checked every 60s, kill switch above 5s` atau
+`Clock drift vs <venue>: not checked (venue has no server time)`. Untuk venue yang tidak diperiksa,
+pastikan NTP sendiri (`timedatectl`).
+
+Yang perlu dilakukan:
+
+1. `taos status --profile <p>` dan `journalctl -u taos-run@<p> -n 200` untuk melihat penyebabnya.
+   Untuk `clock_drift`, log berisi `system clock is <n>s off the <venue> clock`. Untuk
+   `reconcile:unresolved`, log berisi `reconciliation mismatch on <venue> unresolved since <waktu>`.
+2. Perbaiki penyebabnya. Untuk jam: `timedatectl`, tunggu `System clock synchronized: yes`, atau
+   `sudo systemctl restart systemd-timesyncd`. Untuk selisih: lihat paragraf mismatch di atas.
+3. `taos resume --profile <p> --yes`.
+
+Setelah resume, pemicu tidak langsung menyala lagi. Rekonsiliasi menghitung ulang 5 menit dari
+mismatch pertama yang teramati **sesudah** resume. Jam butuh 2 pengukuran buruk baru (± 2 menit).
+Jadi, jika penyebabnya belum selesai, kill switch akan menyala lagi. Selama mismatch masih ada,
+order pembuka tetap ditolak R5.
+
+Episode mismatch tersimpan di `trades.db`, jadi restart tidak mereset 5 menitnya. Akibatnya,
+mismatch yang belum selesai sejak **sebelum** restart (dan belum di-resume operator) bisa langsung
+memicu kill switch pada mismatch pertama yang teramati setelah restart. Ini disengaja: restart
+bukan cara untuk menunda pemicu.
+
+Cooldown transient (60 detik) dan pemutus sirkuit (penolakan policy dalam 10 menit, error venue
+beruntun) disimpan di `trades.db` (tabel `risk_state`). Restart tidak mengosongkannya. Cooldown
+yang sudah lewat selama proses mati dibuang. Sisa cooldown juga tidak pernah lebih dari
+`transient_cooldown_s`, meskipun jam Pi mundur setelah boot.
 
 ### Telegram dan notifikasi (F4)
 
@@ -146,7 +197,7 @@ Token bot di `.env`: `TELEGRAM_BOT_TOKEN=...`. Tingkat notifikasi bertingkat:
 
 | Level | Isi |
 |---|---|
-| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, budget LLM habis |
+| `errors` | kill switch on/off, stop ditolak venue, guardian menutup/gagal, selisih rekonsiliasi, rekonsiliasi gagal 3× beruntun dan pulihnya, data venue basi > 10 menit, harga simbol basi > `marketdata.stale_alert_after_s` (default 120 s) dan pulihnya (sekali per episode per simbol), budget LLM habis |
 | `trades` | `errors` + order terisi, ditolak risk/venue, ringkasan harian |
 | `all` | `trades` + order terkirim, dibatalkan, kedaluwarsa |
 
@@ -154,6 +205,48 @@ Notifikasi dibaca dari journal oleh thread terpisah; Telegram yang tidak terjang
 pesan (digabung dan dicoba lagi), tidak pernah menahan trading. Start pertama tidak mengirim
 riwayat lama. Setiap perintah operator tercatat di `logs/taos.log` sebagai
 `gateway: /status from operator ...` (tanpa isi pesan).
+
+### Dead-man heartbeat ke monitor eksternal (FR-SCH-06)
+
+Stop guardian mati bersama TAOS; Telegram dari TAOS juga ikut mati. Karena itu TAOS bisa mem-ping
+sebuah URL di luar Pi, dan **monitor di sana** yang memberi tahu Anda saat ping berhenti. Fitur
+ini berbeda dari dead-man switch Hyperliquid (`scheduleCancel`, B40) di bawah.
+
+1. Buat check gratis di layanan monitor bergaya *healthchecks* (mis. akun gratis healthchecks.io,
+   atau instans [Healthchecks](https://github.com/healthchecks/healthchecks) open-source yang Anda
+   jalankan sendiri **di luar Pi**, mis. di VPS yang sudah ada). Tidak perlu layanan berbayar;
+   monitor apa pun yang menerima HTTP GET ke URL unik dan memberi alarm bila ping tidak datang
+   sudah cukup. Atur *period* = interval TAOS (60 s) dan *grace* mis. 3–5 menit, lalu sambungkan
+   notifikasinya ke email/Telegram Anda (di sisi monitor, bukan bot TAOS).
+2. URL ping memuat token: simpan di `.env` profil (izin 600), bukan di `config.yaml`:
+
+   ```bash
+   sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
+   #   HEARTBEAT_URL=https://hc-ping.com/<uuid-anda>
+   ```
+
+   `heartbeat.url` di config tetap didukung, tetapi `HEARTBEAT_URL` di `.env` menang. Hanya
+   `https://`. Log hanya menyebut host-nya, tidak pernah URL lengkap.
+3. Opsional di `config.yaml`:
+
+   ```yaml
+   heartbeat:
+     interval_s: 60   # 30..3600
+     timeout_s: 10    # 1..25, batas waktu satu ping
+   ```
+
+4. Restart layanan; saat start tercetak `Dead-man heartbeat on: <host> every 60 s`.
+
+TAOS hanya mem-ping selama loop trading **sehat**: feed harga tidak basi, thread stop guardian
+menyelesaikan tick dalam 15 detik terakhir, dan rekonsiliasi terakhir bukan `error`/`mismatch`
+serta tidak lebih tua dari 180 detik (tenggat sama setelah start). Bila tidak sehat, ping berhenti
+dengan sengaja sehingga monitor membunyikan alarm, dan `logs/errors.log` mencatat alasannya
+sekali (`dead-man heartbeat ... paused ...: <alasan>`). Ping yang gagal (jaringan, HTTP ≥ 400)
+dicatat sekali per episode dan tidak pernah menghambat trading.
+
+Shutdown yang disengaja (`systemctl stop`, upgrade) juga menghentikan ping: jeda (*pause*) check
+di monitor dulu, atau abaikan satu alarm. Di mode `shadow`/`live_micro` tanpa URL, `taos run`
+mencetak `Dead-man heartbeat off: set HEARTBEAT_URL ...`.
 
 ### Scheduler, laporan, dan mode monitor (F4)
 
@@ -612,7 +705,8 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
 Satu halaman untuk memantau profil: mode, venue, PID daemon, kill switch, ekuitas, PnL hari ini,
 drawdown, posisi (perps: sisi, leverage, harga likuidasi, margin), order aktif termasuk stop,
 sinyal terakhir dengan keputusan/alasan risk, rekonsiliasi terakhir, strategi aktif, biaya LLM
-hari ini vs budget, dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
+hari ini vs budget, papan pipeline (run, tugas, pemutus, usulan terakhir; lihat bagian papan di
+bawah), dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
 
 Dashboard **hanya membaca**: tidak ada tombol kill/panic/order, setiap metode selain GET/HEAD
 dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/panic` atau Telegram.
@@ -730,14 +824,36 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
 - CLI: `taos board run <nama> -p <profil>` (antrikan; daemon yang mengerjakan),
   `taos board list -p <profil>`, `taos board show <run-id> -p <profil>`,
   `taos board cancel <run-id> -p <profil>` (idempoten).
+- Tanpa daemon: `taos board run <nama> -p <profil> --inline` mengerjakan run baru itu di
+  foreground dengan handler, budget LLM, dan lease yang sama, lalu mencetak status tiap tugas dan
+  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: hanya profil `paper` (shadow/live tetap
+  lewat daemon yang menjaga venue); ditolak tanpa mengantrikan apa pun bila `taos run` sedang
+  memegang profil (pakai perintah tanpa `--inline`); lock profil dipegang selama berjalan, jadi
+  daemon tidak bisa start di tengahnya; loop trading (guardian, sinkron, rekonsiliasi) tidak
+  dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run selesai (exit 0), saat tidak ada
+  lagi yang bisa jalan (budget LLM habis, kunci LLM tidak ada → tugas analis/sintesis tidak punya
+  handler), atau setelah 30 menit; sisa tugas tetap di papan untuk daemon (exit 1). Usulan inline
+  tidak dikirim ke Telegram (operator melihatnya langsung).
 - Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
   `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
-- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Lease tidak
-  diperpanjang selama tugas berjalan, jadi nilainya harus di atas durasi terburuk satu tugas (child
-  analis berhenti sendiri di 240 s). Lease yang lewat dihitung sebagai percobaan gagal dan tugas
-  kembali `ready` (sampai `max_attempts`, default 3, dengan backoff). Hasil hanya tercatat sekali
-  (token lease); usulan sintesis diantrikan ke outbox dalam transaksi yang sama dengan penyelesaian
-  tugasnya. Run yang masih terbuka setelah `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Selama tugas
+  berjalan, runner memperpanjang lease-nya tiap sepertiga lease (heartbeat, token lease yang sama),
+  jadi panggilan LLM/child yang lambat tidak diklaim ulang dan dibayar dua kali. Perpanjangan tidak
+  pernah melewati umur maksimum run (`pipeline.max_run_age_h`), dan pekerja yang lease-nya sudah
+  lewat atau tugasnya dibatalkan tidak bisa memperpanjang maupun menyelesaikan. `lease_s` kini hanya
+  menentukan seberapa cepat tugas milik proses yang mati diambil alih. Lease yang lewat dihitung
+  sebagai percobaan gagal dan tugas kembali `ready` (sampai `max_attempts`, default 3, dengan
+  backoff). Hasil hanya tercatat sekali (token lease); usulan sintesis diantrikan ke outbox dalam
+  transaksi yang sama dengan penyelesaian tugasnya. Run yang masih terbuka setelah
+  `pipeline.max_run_age_h` (default 24) ditutup `failed`.
+- Kolam iterasi analis: `pipeline.delegate_iteration_pool` (default 40, rentang 8–400) = jumlah
+  iterasi child analis papan per jendela 15 menit (satu child memakai paling banyak 8). Habis →
+  tugas analis ditunda (bukan gagal) sampai jendela berikutnya. Naikkan bila template punya banyak
+  analis; biaya tetap dibatasi budget LLM harian R17.
+- Dashboard (`taos dashboard`) menampilkan bagian **Papan pipeline** per profil: run terbaru (nama,
+  pemicu, status, umur), tugas dengan status/percobaan, pemutus yang terbuka, dan usulan sintesis
+  terakhir (di-escape, berlabel USULAN, BUKAN ORDER), juga di `/api/summary.json` (`board`).
+  `state.db` dibuka `mode=ro`; DB atau tabel papan yang belum ada tampil "belum ada".
 - Pemutus sirkuit per jenis tugas: `pipeline.breaker_failures` kegagalan beruntun (bukan kegagalan
   permanen seperti payload salah) dalam `breaker_window_s` → tidak ada klaim baru selama
   `breaker_cooldown_s`, lalu satu tugas percobaan (half-open) yang menentukan buka/tutup. Jenis yang
@@ -746,6 +862,47 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
   `pipeline`) dan ikut budget R17 yang sama.
 - Putaran pekerja tanpa pekerjaan hanya membaca `state.db` (tidak mengambil kunci tulis); `/board`
   membuka DB hanya-baca tanpa migrasi.
+
+### Journal: cari dan ekspor (FR-JRN-04)
+
+`taos journal` hanya membaca (`mode=ro` + `query_only`, busy timeout 5 detik), jadi aman
+dijalankan saat layanan `taos run` hidup; tidak ada migrasi dan berkas DB tidak berubah.
+
+```bash
+# jenis: orders | fills | signals | decisions | trades | kill | notes
+taos journal search -p binance-live --kind signals --symbol BTC/USDT --from 2026-11-01 --text breakout
+taos journal search -p binance-live --kind trades --strategy ema-trend-4h --limit 20 --json
+taos journal export -p binance-live --kind fills --from 2026-01-01 --to 2026-12-31 --out fills-2026.csv
+taos journal export -p binance-live --kind fills --from 2026-01-01 --out fills.parquet   # Parquet (DuckDB)
+```
+
+- `--to` berupa tanggal ikut menyertakan hari itu; waktu ISO lengkap bersifat eksklusif. Semua
+  waktu keluaran ISO-8601 UTC; harga/qty/fee teks desimal apa adanya (tanpa float/eksponen), juga
+  di Parquet (semua kolom VARCHAR). Urutan kolom tetap per jenis (kontrak untuk spreadsheet/pajak).
+- Teks lewat redaksi log: nilai di `.env` profil dan pola token tidak pernah keluar. `.env` dengan
+  izin selain 600 membuat perintah menolak jalan (`chmod 600`). Id uuid tampil bertanda hubung.
+- Berkas ekspor ditulis atomik dengan izin 600; berkas yang sudah ada tidak ditimpa tanpa `--force`.
+- `--symbol`/`--strategy` ditolak untuk jenis yang tidak memilikinya (`kill`, `notes`).
+
+### Evaluasi saat promosi (FR-EVAL-04)
+
+`taos profile promote` kini juga mencetak tabel FR-EVAL-02 per strategi yang aktif di periode
+evaluasi (paper: sejak aktivitas pertama; shadow: 7 hari terakhir), angka dari `taos report`:
+return bersih setelah fee dan biaya LLM, max drawdown, Sharpe, expectancy, win rate, jumlah trade,
+biaya LLM total dan per trade, plus buy & hold simbol dan periode yang sama (butuh data pasar;
+`--no-baselines` untuk melewatinya).
+
+```bash
+taos profile promote -p binance-llm --script-profile binance-script
+```
+
+- Journal tidak mencatat `decision_mode`, jadi versi `script` "berdampingan" hanya dikenali dari
+  profil lain (`--script-profile`) yang menjalankan strategi bernama sama dengan
+  `decision_mode: script` dan punya jejaknya di journal periode itu. Tanpa itu tertulis
+  **no script baseline recorded**; backtest versi script tampil sebagai perkiraan saja.
+- `WARNING:` muncul bila strategi `llm_filter`/`llm_full` tidak mengalahkan versi script-nya
+  setelah biaya, atau bila tidak ada baseline script tercatat. Peringatan tidak mengubah syarat
+  naik mode (tidak memblokir, tidak meloloskan).
 
 ## 7. Upgrade
 
@@ -794,6 +951,7 @@ lama saat pasar bergejolak.
 | `profile ... is in use` | Profil sedang dijalankan proses lain (layanan, atau `taos run` manual). |
 | Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
 | Rekonsiliasi `mismatch` | Bagian 6. |
+| Kill switch `clock_drift` / `reconcile:unresolved` | Bagian 6, "Kill switch otomatis". |
 
 ## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
 

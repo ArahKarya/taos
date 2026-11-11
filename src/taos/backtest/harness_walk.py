@@ -14,17 +14,13 @@ from decimal import Decimal
 
 from taos.backtest.engine import BacktestError, run_backtest
 from taos.backtest.grid import Variant
-from taos.backtest.harness_exec import RunFn, Runner, closes_at
-from taos.backtest.harness_results import WalkForwardResult, Window, WindowResult
-from taos.backtest.harness_select import (
-    MIN_TRADES,
-    HarnessError,
-    Objective,
-    multiple_testing,
-    score,
-    script_note,
-    select_best,
-)
+from taos.backtest.harness_coverage import insufficient, period_gaps
+from taos.backtest.harness_diag import robustness
+from taos.backtest.harness_exec import RunFn, Runner, closes_at, slice_data
+from taos.backtest.harness_holdout import holdout_start, run_holdout
+from taos.backtest.harness_results import HoldoutResult, WalkForwardResult, Window, WindowResult
+from taos.backtest.harness_select import HarnessError, Objective, score, script_note, select_best
+from taos.backtest.harness_warnings import holdout_warnings, walk_warnings
 from taos.backtest.results import BacktestData, BacktestOptions
 from taos.config.schema import TaosConfig
 from taos.eval.metrics import (
@@ -35,6 +31,7 @@ from taos.eval.metrics import (
     filled_daily_returns,
     sharpe_ratio,
 )
+from taos.skills.schema import StrategySpec
 
 __all__ = [
     "WalkForwardPlan",
@@ -43,6 +40,7 @@ __all__ = [
     "plan_windows",
     "run_walkforward",
     "stitch",
+    "window_gaps",
 ]
 
 _BPS = Decimal(10_000)
@@ -55,6 +53,7 @@ class WalkForwardPlan:
     train: timedelta
     test: timedelta
     step: timedelta | None = None  # default = test: periode test bersambung tanpa celah
+    holdout: timedelta | None = None  # periode akhir yang disisihkan, dinilai sekali di akhir
 
     @property
     def stride(self) -> timedelta:
@@ -106,29 +105,39 @@ def run_window(  # noqa: PLR0913 - satu jendela: seleksi di train, evaluasi di t
     objective: Objective,
     runner: Runner,
     baseline: Decimal | None,
+    gaps: Sequence[str] = (),
 ) -> WindowResult:
+    size = len(variants)
+    if gaps:  # riwayat bursa tidak menutup jendela ini: hasilnya akan menyesatkan
+        return WindowResult(index, window, size, 0, None, None, None, None, insufficient(gaps))
     train = replace(options, start=window.train_start, end=window.train_end)
     try:
         # Runner memotong data di akhir train: seleksi tidak pernah melihat candle test.
         results = runner.batch([v.strategy for v in variants], config, train)
     except BacktestError as exc:  # jendela tanpa candle: lewati, jangan gagalkan semuanya
-        return WindowResult(index, window, len(variants), 0, None, None, None, None, str(exc))
+        return WindowResult(index, window, size, 0, None, None, None, None, str(exc))
     metrics = [r.metrics for r in results]
+    scores = [score(m, objective) for m in metrics]
     best = select_best(metrics, objective)
-    eligible = sum(1 for m in metrics if score(m, objective) is not None)
+    eligible = sum(1 for s in scores if s is not None)
     if best is None:
-        return WindowResult(index, window, len(variants), eligible, None, None, None, baseline)
+        return WindowResult(index, window, size, eligible, None, None, None, baseline)
     test = replace(options, start=window.train_end, end=window.test_end)
     try:
         [oos] = runner.batch([variants[best].strategy], config, test)
     except BacktestError as exc:
-        return WindowResult(
-            index, window, len(variants), eligible, None, None, None, None, str(exc)
-        )
-    chosen = variants[best].params
+        return WindowResult(index, window, size, eligible, None, None, None, None, str(exc))
     return WindowResult(
-        index, window, len(variants), eligible, chosen, metrics[best], oos, baseline
-    )
+        index, window, size, eligible, variants[best].params, metrics[best], oos, baseline,
+        robustness=robustness(best, variants, scores),
+    )  # fmt: skip
+
+
+def window_gaps(data: BacktestData, spec: StrategySpec, window: Window) -> list[str]:
+    """Alasan cakupan untuk train dan test; kosong = riwayat cukup untuk jendela ini."""
+    periods = ((window.train_start, window.train_end), (window.train_end, window.test_end))
+    gaps = [g for p in periods for g in period_gaps(data, spec.symbols, spec.timeframe, p)]
+    return list(dict.fromkeys(gaps))
 
 
 def stitch(
@@ -191,18 +200,20 @@ def run_walkforward(  # noqa: PLR0913, PLR0917 - varian, data, periode, rencana,
     run: RunFn = run_backtest,
     skipped: tuple[str, ...] = (),
 ) -> WalkForwardResult:
-    closing = replace(options, close_at_end=True)
     spec = variants[0].strategy.spec
-    key = (spec.symbols, spec.timeframe)
-    with Runner(data, jobs=jobs, run=run) as runner:
-        windows = tuple(
-            run_window(
-                i, w, variants, config, closing, objective=objective, runner=runner,
-                baseline=buy_and_hold_between(data, key, (w.train_end, w.test_end), options),
-            )
-            for i, w in enumerate(plan_windows(options.start, options.end, plan), start=1)
-        )  # fmt: skip
+    cut = holdout_start(options, plan.holdout)
+    # Penjaga struktural: tanpa candle holdout di data jendela, tidak ada seleksi yang bisa
+    # melihatnya, apa pun periode yang diminta run.
+    selection = slice_data(data, cut) if plan.holdout else data
+    windows = _run_windows(
+        variants, config, selection, replace(options, end=cut), plan, objective,
+        jobs=jobs, run=run,
+    )  # fmt: skip
+    holdout = _holdout(windows[-1], variants, config, data, replace(options, start=cut), run)
     curve, pnls, fees = stitch(windows, config.equity_allocation)
+    warnings = walk_warnings(
+        windows, objective, len(variants), gaps_between_tests=plan.stride > plan.test
+    )
     return WalkForwardResult(
         strategy=spec.name,
         decision_mode=spec.decision_mode,
@@ -218,46 +229,54 @@ def run_walkforward(  # noqa: PLR0913, PLR0917 - varian, data, periode, rencana,
         buy_and_hold_pct=compound_pct([w.buy_and_hold_pct for w in windows]),
         script_note=script_note(spec.decision_mode),
         skipped=skipped,
-        warnings=tuple(_warnings(windows, objective, len(variants), plan)),
+        warnings=(*warnings, *holdout_warnings(holdout)),
         notes=tuple(_notes(windows)),
+        holdout=holdout,
     )
 
 
-def _warnings(
-    windows: Sequence[WindowResult], objective: Objective, combinations: int, plan: WalkForwardPlan
-) -> list[str]:
-    warnings: list[str] = []
-    total = 0
-    for w in windows:
-        if w.skipped_reason is not None:
-            warnings.append(f"window {w.index}: skipped ({w.skipped_reason}); counted as flat")
-        elif w.out_of_sample is None:
-            warnings.append(
-                f"window {w.index}: no parameter set met the objective ({objective.describe()});"
-                " stayed flat"
+def _run_windows(  # noqa: PLR0913, PLR0917 - varian, data, periode, rencana, objektif, eksekusi
+    variants: Sequence[Variant],
+    config: TaosConfig,
+    data: BacktestData,
+    options: BacktestOptions,
+    plan: WalkForwardPlan,
+    objective: Objective,
+    *,
+    jobs: int,
+    run: RunFn,
+) -> tuple[WindowResult, ...]:
+    """Semua jendela atas `options` (akhir = awal holdout), satu pool untuk semuanya."""
+    closing = replace(options, close_at_end=True)
+    spec = variants[0].strategy.spec
+    key = (spec.symbols, spec.timeframe)
+    with Runner(data, jobs=jobs, run=run) as runner:
+        return tuple(
+            run_window(
+                i, w, variants, config, closing, objective=objective, runner=runner,
+                baseline=buy_and_hold_between(data, key, (w.train_end, w.test_end), options),
+                gaps=window_gaps(data, spec, w),
             )
-        else:
-            total += w.out_of_sample.metrics.trades
-            warnings.extend(_window_sample(w))
-    if total < MIN_TRADES:
-        warnings.append(
-            f"out-of-sample total: {total} trades, fewer than {MIN_TRADES}: the headline result"
-            " is not statistically meaningful"
-        )
-    warnings.extend(multiple_testing(combinations))
-    if plan.stride > plan.test:
-        warnings.append("--step is longer than --test: out-of-sample periods have gaps")
-    return warnings
+            for i, w in enumerate(plan_windows(options.start, options.end, plan), start=1)
+        )  # fmt: skip
 
 
-def _window_sample(window: WindowResult) -> list[str]:
-    trades = window.out_of_sample.metrics.trades if window.out_of_sample else 0
-    if trades >= MIN_TRADES:
-        return []
-    return [
-        f"window {window.index}: {trades} out-of-sample trades, fewer than {MIN_TRADES}:"
-        " too few to judge this window"
-    ]
+def _holdout(  # noqa: PLR0913, PLR0917 - jendela terakhir dan periode holdout
+    last: WindowResult,
+    variants: Sequence[Variant],
+    config: TaosConfig,
+    data: BacktestData,
+    options: BacktestOptions,
+    run: RunFn,
+) -> HoldoutResult | None:
+    if options.start >= options.end:
+        return None  # tanpa --holdout: awal holdout = akhir periode
+    spec = variants[0].strategy.spec
+    baseline = buy_and_hold_between(
+        data, (spec.symbols, spec.timeframe), (options.start, options.end), options
+    )
+    closing = replace(options, close_at_end=True)
+    return run_holdout(last, variants, config, data, closing, run=run, baseline=baseline)
 
 
 def _notes(windows: Sequence[WindowResult]) -> list[str]:

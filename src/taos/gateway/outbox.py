@@ -10,6 +10,7 @@ chat digabung jadi satu pesan, supaya tetap di bawah batas laju Telegram.
 import logging
 import sqlite3
 import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,6 +48,35 @@ def queue_texts(state_db: Path, recipients: Sequence[int], texts: Sequence[str])
     try:
         with transaction(conn):
             enqueue(conn, recipients, texts)
+    finally:
+        conn.close()
+
+
+def queue_and_wait(
+    state_db: Path,
+    recipients: Sequence[int],
+    texts: Sequence[str],
+    *,
+    timeout_s: float,
+    poll_s: float = 0.1,
+) -> bool:
+    """Antrikan lalu tunggu (terbatas) sampai thread outbox mengirimnya; dipakai saat shutdown,
+    sebelum outbox berhenti. False = masih di antrian (terkirim saat start berikutnya)."""
+    conn = db.open_database(state_db, "state")
+    try:
+        with transaction(conn):
+            after = int(
+                conn.execute("SELECT COALESCE(MAX(id), 0) FROM notify_outbox").fetchone()[0]
+            )
+            enqueue(conn, recipients, texts)
+        deadline = time.monotonic() + timeout_s
+        while True:
+            left = conn.execute("SELECT COUNT(*) FROM notify_outbox WHERE id > ?", (after,))
+            if int(left.fetchone()[0]) == 0:
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(poll_s)
     finally:
         conn.close()
 

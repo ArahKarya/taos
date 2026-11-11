@@ -115,6 +115,21 @@ def by_strategy(conn: sqlite3.Connection, *, since: datetime) -> list[CostLine]:
     return sorted(lines.values(), key=lambda line: (line.strategy is None, line.strategy or ""))
 
 
+_ACTIVE_STRATEGIES = (
+    "SELECT DISTINCT name FROM strategies WHERE id IN ("
+    " SELECT strategy_id FROM signals WHERE created_at >= ?"
+    " UNION SELECT strategy_id FROM trades WHERE opened_at >= ? OR closed_at >= ?"
+    " UNION SELECT strategy_id FROM llm_costs WHERE at >= ?)"
+    " ORDER BY name"
+)
+
+
+def active_strategies(conn: sqlite3.Connection, *, since: datetime) -> list[str]:
+    """Nama strategi yang punya sinyal, trade, atau biaya LLM sejak `since` (FR-EVAL-04)."""
+    stamp = since.isoformat()
+    return [str(row[0]) for row in conn.execute(_ACTIVE_STRATEGIES, (stamp,) * 4)]
+
+
 def equity_curve(conn: sqlite3.Connection, *, since: datetime) -> list[EquityPoint]:
     rows = conn.execute(
         "SELECT at, equity FROM pnl_snapshots WHERE at >= ? ORDER BY at, rowid",

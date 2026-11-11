@@ -33,7 +33,10 @@ class Periodic:
 
     def _due(self) -> bool:
         now = self._clock()
-        if self._last is not None and now - self._last < self._interval:
+        # Jam mundur (Pi tanpa RTC, NTP mengoreksi): `now < last` dianggap jatuh tempo, bukan
+        # menunggu sampai jam lama terlewati lagi (bisa berjam-jam tanpa rekonsiliasi/dead-man).
+        elapsed = None if self._last is None else now - self._last
+        if elapsed is not None and timedelta(0) <= elapsed < self._interval:
             return False
         # Dicatat sebelum mencoba: kegagalan berulang dicoba lagi per interval, bukan tiap detik.
         self._last = now

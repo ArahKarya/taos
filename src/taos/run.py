@@ -25,9 +25,10 @@ from taos.core.session_store import SessionStore
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
-from taos.gateway.outbox import Outbox, queue_texts
+from taos.gateway.outbox import Outbox, queue_and_wait, queue_texts
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
+from taos.heartbeat import serve_heartbeat
 from taos.live_runtime import ClientFactory, build_live_runtime, default_client
 from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
@@ -35,12 +36,14 @@ from taos.llm_budget import budget_exhausted
 from taos.marketdata.source import MarketDataSource
 from taos.memory.review import BackgroundReviewer
 from taos.obs.logging import configure_logging, shutdown_logging
+from taos.oms.clock_drift import CLOCK_CHECK_INTERVAL_S, ClockDriftMonitor
 from taos.pipeline.wiring import serve_board
 from taos.rpc.handlers import DaemonControl, daemon_handlers
 from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.scheduler.daemon import serve_scheduler
 from taos.scheduler.ledger import RunLedger
+from taos.shutdown import ShutdownWarning, cancel_entries, open_positions
 from taos.skills.activation import reviewed
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
 from taos.skills.runner import StepResult, StrategyRunner
@@ -51,6 +54,7 @@ _log = logging.getLogger("taos.run")
 TICK_INTERVAL_S = 1.0
 _QUIET = frozenset({"no_signal", "ignored", "no_data"})
 RUN_MODES = frozenset({"paper", "shadow", "live_micro"})
+SHUTDOWN_NOTICE_WAIT_S = 3.0  # outbox mengirim tiap <= 1 s; batas agar shutdown tidak tertahan
 
 
 class RunError(Exception):
@@ -73,6 +77,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
     client_factory: ClientFactory = default_client,
     telegram_client: httpx.Client | None = None,
+    heartbeat_client: httpx.Client | None = None,
 ) -> int:
     stop = stop or threading.Event()
     try:
@@ -83,14 +88,16 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
     configure_logging(paths.logs)
     try:
         with ExitStack() as stack:
-            runner = _assemble(
+            runner, warning = _assemble(
                 paths, config, stack, write=write, source=market_source, model=model,
-                client_factory=client_factory, telegram_client=telegram_client,
+                client_factory=client_factory,
+                clients=_Clients(telegram=telegram_client, heartbeat=heartbeat_client),
             )  # fmt: skip
             stack.enter_context(_stop_on_signals(stop))
             write(f"TAOS run · profile {paths.name} · mode {config.mode} · Ctrl-C to stop")
             _loop(runner, stop, options.tick_interval_s, clock, write)
-        write("Stopped. Open positions keep their protective stops.")
+        for line in warning.lines:  # FR-CLI-04: stop guardian mati bersama proses ini
+            write(line)
         return 0
     except RunError as exc:
         write(f"Error: {exc}")
@@ -127,8 +134,8 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     source: MarketDataSource | None,
     model: ModelClient | None,
     client_factory: ClientFactory,
-    telegram_client: httpx.Client | None = None,
-) -> StrategyRunner:
+    clients: "_Clients",
+) -> tuple[StrategyRunner, ShutdownWarning]:
     report = load_strategies(paths.skills)
     for path, error in report.errors:
         write(f"Skipped strategy {path.parent.name}: {error}")
@@ -160,16 +167,53 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     except ValueError as exc:
         raise RunError(f"strategy setup refused: {exc}") from None
     runtime.start()
+    if config.shutdown.cancel_open_entries:
+        # Didaftarkan di sini (LIFO): berjalan setelah scheduler/gateway berhenti, sebelum runtime.
+        stack.callback(lambda: _cancel_entries_on_shutdown(runtime, write))
     _serve_rpc(paths, runtime, stack, write)
-    desk = _serve_gateway(paths, config, runtime, stack, write, client=telegram_client, model=model)
+    desk = _serve_gateway(paths, config, runtime, stack, write, client=clients.telegram,
+                          model=model)  # fmt: skip
     serve_scheduler(
         paths, config, runtime, stack, write=write, desk=desk,
         on_status_change=runner.update_status,
     )  # fmt: skip
     # Papan pipeline (F8, B49): hanya analisis/usulan; gagal start tidak menghentikan trading.
     serve_board(paths, config, runtime, stack, write=write, model=model)
+    serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
     write(_summary(report, active))
-    return runner
+    # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
+    # diantrikan selagi outbox Telegram masih hidup.
+    warning = ShutdownWarning(lambda: open_positions(runtime.oms),
+                              notify=_shutdown_notify(paths, config))  # fmt: skip
+    stack.callback(warning.capture)
+    return runner, warning
+
+
+@dataclass(frozen=True)
+class _Clients:
+    """Klien HTTP yang bisa disuntik test (tanpa jaringan)."""
+
+    telegram: httpx.Client | None = None
+    heartbeat: httpx.Client | None = None
+
+
+def _cancel_entries_on_shutdown(runtime: TradingRuntime, write: Callable[[str], None]) -> None:
+    count = cancel_entries(runtime.oms)
+    if count:
+        write(f"Cancelled {count} open entry order(s) (shutdown.cancel_open_entries).")
+
+
+def _shutdown_notify(paths: ProfilePaths, config: TaosConfig) -> Callable[[str], None] | None:
+    telegram = config.gateway.telegram
+    recipients = telegram.allowed_user_ids
+    if telegram.notify_level == "none" or not recipients:
+        return None
+
+    def notify(text: str) -> None:
+        if not queue_and_wait(paths.state_db, recipients, [text], timeout_s=SHUTDOWN_NOTICE_WAIT_S):
+            _log.warning("shutdown notice still queued; it is sent when TAOS starts again")
+
+    return notify
 
 
 def _runnable(
@@ -253,12 +297,7 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
         return
     notifier: Notifier | None = None
     try:
-        notifier = Notifier(
-            paths,
-            config,
-            venues=(runtime.venue.name,),
-            budget=lambda: budget_exhausted(runtime.oms, config),
-        )
+        notifier = notifier_for(paths, config, runtime)
         outbox = Outbox(paths.state_db, send, header=f"TAOS · {paths.name} · {config.mode}")
     except Exception as exc:
         if notifier is not None:
@@ -270,6 +309,17 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
     stack.callback(outbox.stop)
     notifier.start()
     stack.callback(notifier.close)  # LIFO: notifier berhenti dulu, lalu outbox
+
+
+def notifier_for(paths: ProfilePaths, config: TaosConfig, runtime: TradingRuntime) -> Notifier:
+    """Notifier daemon: journal, kesehatan venue, budget, dan harga basi (FR-MD-03)."""
+    return Notifier(
+        paths,
+        config,
+        venues=(runtime.venue.name,),
+        budget=lambda: budget_exhausted(runtime.oms, config),
+        feed_stale=runtime.feed.stale_symbols,
+    )
 
 
 def _agent_desk(
@@ -343,7 +393,20 @@ def _runtime(
         "SHADOW (orders are never sent)" if config.mode == "shadow" else "LIVE MICRO (real orders)"
     )
     write(f"{label} · {runtime.venue.name} · {note}")
+    write(_clock_check_line(runtime))
     return runtime
+
+
+def _clock_check_line(runtime: TradingRuntime) -> str:
+    """PRD 8.3 butir 5: operator harus tahu apakah pergeseran jam benar-benar diperiksa."""
+    check = runtime.clock_check
+    if not isinstance(check, ClockDriftMonitor):
+        return f"Clock drift vs {runtime.venue.name}: not checked (venue has no server time)"
+    limit = int(check.max_drift.total_seconds())
+    every = CLOCK_CHECK_INTERVAL_S
+    return (
+        f"Clock drift vs {runtime.venue.name}: checked every {every}s, kill switch above {limit}s"
+    )
 
 
 def _trading_context(runtime: TradingRuntime, config: TaosConfig) -> TradingContext:

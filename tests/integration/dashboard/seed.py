@@ -8,6 +8,9 @@ from pathlib import Path
 
 from taos.config.profile import ProfilePaths, init_profile
 from taos.journal import db
+from taos.pipeline.board import Board
+from taos.pipeline.breaker import BreakerPolicy
+from taos.pipeline.model import TaskSpec
 
 TOKEN = "dash-token-0123456789-abcdefghij"
 API_KEY = "binance-key-SHOULD-NEVER-RENDER-9f8e7d"
@@ -40,6 +43,34 @@ def write_token(paths: ProfilePaths, token: str, mode: int = 0o600) -> Path:
     path.write_text(token + "\n", encoding="utf-8")
     path.chmod(mode)
     return path
+
+
+XSS_PROPOSAL = 'Watch BTC <script>alert("p")</script> & wait'
+XSS_TRIGGER = "cli:<b>bold</b>"
+
+
+def seed_board(paths: ProfilePaths) -> None:
+    """Satu run selesai dengan usulan sintesis, satu run gagal yang membuka pemutus analis."""
+    moment = [FIXED_NOW - timedelta(minutes=90)]
+    policy = BreakerPolicy(1, timedelta(hours=1), timedelta(hours=2))
+    board = Board.open(paths.state_db, clock=lambda: moment[0], policy=policy)
+    try:
+        specs = [TaskSpec("scan", "market_scan"),
+                 TaskSpec("final", "synthesis", after=("scan",))]  # fmt: skip
+        assert board.create_run("scan-brief", specs, trigger=XSS_TRIGGER) is not None
+        for kind, result in (("market_scan", {"top": ["BTC/USDT"]}),
+                             ("synthesis", {"proposal": XSS_PROPOSAL})):  # fmt: skip
+            claim = board.claim("w", (kind,), lease=timedelta(minutes=5))
+            assert claim is not None
+            assert board.complete(claim, result)
+        moment[0] = FIXED_NOW - timedelta(minutes=10)
+        brief = [TaskSpec("ta1", "analyst_brief", max_attempts=1)]
+        assert board.create_run("brief-only", brief, trigger="schedule:x") is not None
+        claim = board.claim("w", ("analyst_brief",), lease=timedelta(minutes=5))
+        assert claim is not None
+        board.fail(claim, "child timed out")
+    finally:
+        board.close()
 
 
 def _now(offset_min: int = 0) -> str:

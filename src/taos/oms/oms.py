@@ -33,9 +33,9 @@ from taos.oms.perp_events import apply_perp_event, fetch_perp_events
 from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.protection import unprotected_symbol
+from taos.oms.risk_state import restore_guards
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
-from taos.risk.breakers import PolicyRejectionBreaker, VenueErrorBreaker
 from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
 from taos.risk.killswitch import KillSwitchStore
@@ -108,9 +108,9 @@ class Oms:
         self._clock = clock
         # RLock: proteksi stop memanggil submit dari dalam sync, di thread yang sama.
         self._lock = threading.RLock()
-        self._cooldown_until: datetime | None = None
-        self._policy_breaker = PolicyRejectionBreaker()
-        self._venue_breaker = VenueErrorBreaker()
+        # Cooldown + pemutus sirkuit dipulihkan dari trades.db (NFR-02, risk_state.py).
+        self._guards = restore_guards(journal.connection, venue.name, engine.limits.config,
+                                      killswitch, clock=clock, actor=SYSTEM_ACTOR)  # fmt: skip
         self._protecting = False
         # Kapan terakhir setiap order terlihat aktif di venue (stop yang tak terverifikasi
         # terlalu lama dianggap tidak ada oleh stop guardian).
@@ -181,7 +181,7 @@ class Oms:
         # Jaring pengaman terakhir: snapshot atau engine yang error berarti intent ditolak.
         self._ensure_day_snapshot()
         try:
-            snapshot = self.builder.build(cooldown_until=self._cooldown_until)
+            snapshot = self.builder.build(cooldown_until=self._guards.cooldown_until)
         except Exception as exc:
             _log.exception("building risk snapshot failed")
             return _rejected(intent, f"snapshot error: {type(exc).__name__}"), None
@@ -237,7 +237,7 @@ class Oms:
             # jangan biarkan exception lolos ke pemanggil (kill/panic, guardian).
             _log.exception("venue raised unexpectedly while placing %s", cid)
             return self._send_failed(order_id, cid, VenueError(type(exc).__name__, transient=True))
-        self._venue_breaker.record_success(self.venue.name)
+        self._guards.venue_ok()
         return self._apply_ack(order_id, ack)
 
     def _send_failed(self, order_id: str, cid: str, exc: VenueError) -> OrderStatus:
@@ -247,7 +247,7 @@ class Oms:
             with self.journal.transaction() as conn:
                 self.journal.transition(conn, order_id, "VENUE_REJECTED", {"error": str(exc)})
             return "VENUE_REJECTED"
-        if self._venue_breaker.record_error(self.venue.name):
+        if self._guards.venue_error():
             self._kill_venue("breaker:venue_errors")
         if not exc.transient:
             with self.journal.transaction() as conn:
@@ -290,8 +290,8 @@ class Oms:
             return
         if decision.cooldown:
             seconds = self._engine.limits.config.transient_cooldown_s
-            self._cooldown_until = now + timedelta(seconds=seconds)
-        tripped = decision.failure_category == "policy" and self._policy_breaker.record(now)
+            self._guards.start_cooldown(now + timedelta(seconds=seconds))
+        tripped = decision.failure_category == "policy" and self._guards.policy_rejected(now)
         if tripped and self.killswitch.state().global_mode is None:
             self.killswitch.activate(mode="kill", trigger="breaker:policy", actor=SYSTEM_ACTOR)
 
@@ -712,7 +712,7 @@ class Oms:
 
     def snapshot(self) -> RiskSnapshot:
         with self._lock:
-            return self.builder.build(cooldown_until=self._cooldown_until)
+            return self.builder.build(cooldown_until=self._guards.cooldown_until)
 
     def record_pnl(self) -> bool:
         """Catat snapshot ekuitas; dilewati jika ada posisi yang tidak bisa dinilai (review #51)."""
