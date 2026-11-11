@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from typing import Literal, cast
 
 from taos.config.schema import NotifyLevel
+from taos.domain.money_format import price_for
+from taos.journal.decimal_codec import from_db
 
 Level = Literal["errors", "trades", "all"]
 _RANK: dict[str, int] = {"none": 0, "errors": 1, "trades": 2, "all": 3}
@@ -42,11 +44,22 @@ class Source:
     format: Formatter
 
 
+def _price(price: object, symbol: object) -> object:
+    """Harga pasangan IDR dengan pemisah ribuan; lainnya apa adanya dari journal."""
+    if not isinstance(price, str) or not isinstance(symbol, str):
+        return price
+    try:
+        return price_for(from_db(price), symbol) or price
+    except ValueError:
+        return price
+
+
 def _order_event(row: Row) -> Notice | None:
     _rowid, status, role, venue, symbol, side, qty, filled, price = row
     what = f"{side} {qty} {symbol} on {venue} ({role})"
     if status == "FILLED":
-        return Notice("trades", f"✅ Filled: {side} {filled} {symbol} @ {price} ({role})")
+        shown = _price(price, symbol)
+        return Notice("trades", f"✅ Filled: {side} {filled} {symbol} @ {shown} ({role})")
     if status == "PARTIALLY_FILLED":
         return Notice("trades", f"◐ Partly filled: {filled} of {what}")
     if status == "SUBMITTED":
@@ -98,7 +111,8 @@ def _kill_event(row: Row) -> Notice:
 def _guardian_event(row: Row) -> Notice | None:
     _rowid, event, price, symbol, venue = row
     if event == "executed":
-        return Notice("errors", f"🛡 Stop guardian closed {symbol} on {venue} at {price}")
+        shown = _price(price, symbol)
+        return Notice("errors", f"🛡 Stop guardian closed {symbol} on {venue} at {shown}")
     if event == "failed":
         return Notice("errors", f"🚨 Stop guardian FAILED to close {symbol} on {venue}")
     return None

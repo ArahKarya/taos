@@ -29,6 +29,7 @@ from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
 from taos.marketdata.jupiter import DEFAULT_BASE_URL as JUPITER_BASE_URL
 from taos.marketdata.jupiter import JupiterQuoteSource, JupiterSettings
+from taos.marketdata.public_cex import public_cex
 from taos.marketdata.source import MarketDataError, MarketDataSource
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -227,6 +228,11 @@ def public_source(
     if venue.market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
+    cex = public_cex(venue.exchange)
+    if cex is not None:
+        # CEX data-publik (B50): data bursa itu sendiri; base URL hanya dari venue, karena
+        # marketdata.base_url adalah mirror Binance.
+        return cex.build(venue.base_url, clock)
     binance = BinancePublicSource(base_url=base_url or BINANCE_DATA_URL, clock=clock)
     if venue.chain == "solana":
         # DEX (F7-1, B42): harga dari quote Jupiter nyata, candle dari pasar acuan Binance.
@@ -274,8 +280,10 @@ def _paper_venue(
                                fee_bps=PAPER_PERP_FEE_BPS, clock=clock)  # fmt: skip
         return venue, PAPER_PERP_FEE_BPS
     capabilities = VenueCapabilities(native_stop=native)
+    cex = public_cex(venue_config.exchange)
+    fee_bps = cex.fee_bps if cex is not None else PAPER_FEE_BPS
     return PaperVenue(name, source, connection, capabilities=capabilities,
-                      fee_bps=PAPER_FEE_BPS, clock=clock), PAPER_FEE_BPS  # fmt: skip
+                      fee_bps=fee_bps, clock=clock), fee_bps  # fmt: skip
 
 
 def _paper_dex_venue(
@@ -390,7 +398,11 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
 
 
 def paper_native_stop(exchange: str | None) -> bool:
-    # Paper meniru venue target: Binance spot dan Hyperliquid punya stop native; lainnya tidak.
+    # Paper meniru venue target: Binance spot dan Hyperliquid punya stop native; CEX data-publik
+    # menurut katalognya (Tokocrypto ya, Indodax tidak); lainnya tidak.
+    cex = public_cex(exchange)
+    if cex is not None:
+        return cex.native_stop
     return exchange in {None, "paper", "binance", "hyperliquid"}
 
 

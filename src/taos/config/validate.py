@@ -1,9 +1,10 @@
 """Validasi kombinasi config (FR-CFG-05). Semua pelanggaran dikumpulkan sekaligus."""
 
-from dataclasses import dataclass
 from decimal import Decimal
 
 from taos.config.schema import TaosConfig, VenueConfig
+from taos.config.validate_cex import check_public_cex
+from taos.config.validate_types import ConfigIssue
 from taos.domain.onchain import NATIVE_SOL_MINT
 from taos.marketdata.jupiter_budget import (
     FEED_LANE_CALLS,
@@ -14,6 +15,8 @@ from taos.marketdata.jupiter_budget import (
     feed_calls_per_window,
     order_calls_per_trade,
 )
+
+__all__ = ["ConfigIssue", "validate_combinations"]
 
 _HUNDRED = Decimal(100)
 HYPERLIQUID = "hyperliquid"
@@ -31,15 +34,6 @@ _RISK_PERCENT_FIELDS = (
 )
 
 
-@dataclass(frozen=True)
-class ConfigIssue:
-    field: str
-    reason: str
-
-    def __str__(self) -> str:
-        return f"{self.field}: {self.reason}"
-
-
 def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
     return [
         *_check_percentages(config),
@@ -50,6 +44,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_mode_venues(config),
         *_check_hyperliquid(config),
         *_check_dex(config),
+        *check_public_cex(config),
     ]
 
 

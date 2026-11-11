@@ -270,6 +270,70 @@ risk:
   (dihitung 0, tercatat di catatan hasil).
 - Jalankan sebagai layanan terpisah: `sudo systemctl start taos-run@hl-perps-paper`.
 
+### Paper/shadow rupiah: Indodax dan Tokocrypto (B50)
+
+Data pasar **publik** dua bursa Indonesia (tanpa kunci, tanpa biaya), mata uang dasar **IDR**.
+Belum ada adapter order live: `live_micro`/`live` ditolak sampai operator punya akun dan kunci API.
+Ini bursa Indonesia: jalur jaringan dan kepatuhan regulasi tanggung jawab operator; TAOS hanya
+menyediakan `venues.<nama>.base_url` dan cek konektivitas.
+
+```bash
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos init indodax-idr
+```
+
+`/var/lib/taos/profiles/indodax-idr/config.yaml`:
+
+```yaml
+mode: paper
+base_currency: IDR              # wajib: pasangan ber-quote IDR
+equity_allocation: 100000000    # dalam IDR; default 300 hanya masuk akal untuk USDT
+venues:
+  indodax: {type: paper, exchange: indodax}    # atau tokocrypto: {type: paper, exchange: tokocrypto}
+risk:
+  allowlist:
+    indodax: [BTC/IDR]          # Indodax: satu simbol (batas 180 permintaan/menit per IP)
+  max_price_age_s: 35           # Indodax: ticker/depth lewat cache CDN hingga 30 s
+  stop_attach_timeout_s: 35     # guardian menutup posisi bila feed lebih tua dari ini
+```
+
+Override yang wajib untuk IDR (validasi config menolak profil tanpa ini):
+
+- `equity_allocation` dalam rupiah. Order terbesar `equity_allocation x max_order_pct` harus
+  >= minimum bursa (Indodax 10.000 IDR, Tokocrypto 20.000 IDR untuk BTC/IDR). Indodax tidak punya
+  stop native lewat API, jadi Risk Engine (R8) membatasi order ke **1% ekuitas**: untuk BTC/IDR
+  butuh ekuitas >= 1.000.000 IDR; 100.000.000 memberi ruang.
+- Indodax: `max_price_age_s >= 34` dan `stop_attach_timeout_s >= 33`. Tokocrypto tidak di-cache,
+  default (10 s) cukup.
+- Indodax: satu simbol per profil pada poll default (feed harga + feed guardian 1 s = 90
+  permintaan/menit; batas yang dipakai TAOS 120 dari 180).
+
+Yang tidak dipakai di IDR (dalam USD, tidak ikut terkonversi):
+
+- `risk.max_micro_order_usd` (plafon live_micro): tak relevan selama live_micro ditolak; nilainya
+  dibandingkan langsung dengan notional dalam mata uang dasar.
+- `llm.research_budget_usd` dan biaya LLM tetap dalam USD (dibandingkan dengan biaya USD, benar).
+
+Detail per bursa:
+
+- **Indodax**: simbol `BTC/IDR` (API `btcidr`), fee paper 0,2% (taker dari `/api/pairs`), stop
+  lewat stop guardian. Candle dari `/tradingview/history_v2` (1m/5m/15m/1h/4h/1d); riwayat 1 menit
+  hanya ~9 hari, jam/hari lebih dari setahun.
+- **Tokocrypto**: hanya pasangan **IDR** MAIN (type 1, mis. `BTC/IDR`, `ETH/IDR`; tidak ada lagi
+  IDRT). Data dari `www.tokocrypto.site/api/v3` (gaya Binance), aturan dari
+  `www.tokocrypto.com/open/v1/common/symbols`. Pasangan NEXT (type 3, mis. `GOAT/IDR`) ditolak.
+  Punya stop native (STOP_LOSS_LIMIT), jadi paper menirunya. Fee tidak ada di API publik: paper
+  memakai 0,2% (konservatif). Riwayat BTC/IDR mulai 2025-11-29; candle pertama berisi lonjakan
+  peluncuran.
+- `taos backtest` dan `taos report` (baseline) memakai sumber bursa yang sama.
+- **Shadow tanpa akun**: venue `{type: ccxt, exchange: indodax}` dengan `mode: shadow` memakai data
+  publik bursa itu dan akun simulasi senilai `equity_allocation`; intent melewati Risk Engine dan
+  OMS, tetapi tidak ada order yang dikirim atau terisi (berbeda dengan shadow Binance yang membaca
+  akun sungguhan).
+- Cek konektivitas: `taos doctor --profile indodax-idr --live` (quote, tick, dan minimum order per
+  simbol allowlist).
+- Telegram, ringkasan harian, dan dashboard menampilkan IDR bulat dengan pemisah ribuan
+  (`100,250,001 IDR`).
+
 ### Paper DEX Solana lewat Jupiter (F7)
 
 Swap token spot di Solana hanya **paper** sampai venue live F7-3 (B41/B42). Harga eksekusi diambil

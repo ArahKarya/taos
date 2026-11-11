@@ -31,6 +31,12 @@ from taos.doctor_hyperliquid import (
     hyperliquid_venues,
 )
 from taos.doctor_llm import check_llm_live
+from taos.doctor_public_cex import (
+    CexSourceFactory,
+    check_public_cex_live,
+    check_public_cex_offline,
+    default_source,
+)
 from taos.doctor_types import CheckResult
 from taos.journal import db
 from taos.research.health import channel_statuses
@@ -63,6 +69,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
     client_factory: ClientFactory = build_client,
     llm_http: httpx.Client | None = None,
     hl_info_factory: InfoFactory = info_poster,
+    cex_source_factory: CexSourceFactory = default_source,
 ) -> DoctorReport:
     try:
         paths = profile_paths(profile)
@@ -81,10 +88,12 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         _check_logs(paths),
         _check_research(paths, config),
         *check_hyperliquid_offline(paths, config),
+        *check_public_cex_offline(config),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))
         checks = (*checks, *check_hyperliquid_live(paths, config, hl_info_factory))
+        checks = (*checks, *check_public_cex_live(config, cex_source_factory))
         checks = (*checks, _llm_live(paths, config, llm_http))
     return DoctorReport(profile, checks)
 

@@ -31,9 +31,11 @@ from taos.live_hyperliquid import (
     hyperliquid_source,
 )
 from taos.marketdata.binance_public import BinancePublicSource
+from taos.marketdata.public_cex import public_cex
 from taos.marketdata.source import MarketDataSource
 from taos.oms.journal import OmsJournal
 from taos.runtime import AssemblySpec, RuntimeConfigError, TradingRuntime, assemble_runtime
+from taos.shadow_public import build_public_shadow
 from taos.venues import binance_setup, hyperliquid_setup
 from taos.venues.base import Venue, VenueError
 from taos.venues.binance import BinanceVenue, RawBinance
@@ -65,7 +67,9 @@ def default_client(config: VenueConfig, secrets: Secrets) -> LiveClient:
 
 def live_venue_name(config: TaosConfig) -> str:
     names = [
-        n for n, v in config.venues.items() if v.type == "ccxt" and v.exchange in LIVE_EXCHANGES
+        n
+        for n, v in config.venues.items()
+        if v.type == "ccxt" and (v.exchange in LIVE_EXCHANGES or public_cex(v.exchange))
     ]
     if not names:
         raise RuntimeConfigError(
@@ -103,6 +107,12 @@ def build_live_runtime(  # noqa: PLR0913 - keyword-only, injeksi test
         )
     name = live_venue_name(config)
     venue_config = config.venues[name]
+    cex = public_cex(venue_config.exchange)
+    if cex is not None:
+        # B50: tanpa adapter akun; shadow memakai data publik, live_micro ditolak.
+        return build_public_shadow(paths, config, name, cex, source=source, clock=clock,
+                                   with_cache=with_cache,
+                                   reconcile_on_start=reconcile_on_start)  # fmt: skip
     live = _live_venue(
         name, config, paths.env, client_factory, info_factory, source=source, clock=clock
     )
