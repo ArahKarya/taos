@@ -1,12 +1,14 @@
-"""Token on-chain (F7, Solana): registry token, mint base58, dan konversi jumlah <-> unit.
+"""Token on-chain (F7): registry token, mint Solana / kontrak ERC-20, konversi jumlah <-> unit.
 
-Jumlah on-chain adalah bilangan bulat unit terkecil (lamport / 10^decimals). Konversi selalu
+Jumlah on-chain adalah bilangan bulat unit terkecil (lamport, wei / 10^decimals). Konversi selalu
 eksak: `Decimal` -> unit dibulatkan ke BAWAH (qty tidak pernah naik diam-diam), unit -> `Decimal`
 tanpa pembulatan.
 """
 
 from dataclasses import dataclass
 from decimal import ROUND_FLOOR, Decimal, localcontext
+
+from taos.domain.evm import DEPLOYMENTS, is_checksum_address
 
 BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _INDEX = {char: index for index, char in enumerate(BASE58_ALPHABET)}
@@ -16,6 +18,14 @@ NATIVE_SOL_MINT = "So11111111111111111111111111111111111111112"
 LAMPORTS_PER_SOL = 10**9
 # Fee dasar Solana per tanda tangan; swap Jupiter paper = satu tanda tangan (fee payer).
 BASE_FEE_LAMPORTS = 5000
+SOLANA = "solana"
+
+
+def native_token_id(chain: str) -> str:
+    """Id token pembayar fee jaringan: SOL native (Solana) atau WETH (EVM: ETH native = WETH)."""
+    if chain == SOLANA:
+        return NATIVE_SOL_MINT
+    return DEPLOYMENTS[chain].weth
 
 
 def base58_decode(text: str) -> bytes:
@@ -75,17 +85,31 @@ def unit_step(decimals: int) -> Decimal:
 
 @dataclass(frozen=True)
 class Token:
-    """Satu token di registry venue DEX. `reference`: simbol Binance untuk candle (token base)."""
+    """Satu token di registry venue DEX. `reference`: simbol Binance untuk candle (token base).
+
+    `mint` = id token on-chain: mint base58 di Solana, alamat kontrak ERC-20 (EIP-55) di EVM.
+    """
 
     symbol: str
     mint: str
     decimals: int
     reference: str | None = None
+    chain: str = SOLANA
 
     def __post_init__(self) -> None:
-        if not is_mint(self.mint):
-            raise ValueError(f"{self.symbol}: mint is not a base58 32-byte address")
+        if self.chain == SOLANA:
+            if not is_mint(self.mint):
+                raise ValueError(f"{self.symbol}: mint is not a base58 32-byte address")
+        elif self.chain not in DEPLOYMENTS:
+            raise ValueError(f"{self.symbol}: unsupported chain {self.chain!r}")
+        elif not is_checksum_address(self.mint):
+            raise ValueError(f"{self.symbol}: address is not an EIP-55 checksummed address")
         _check_decimals(self.decimals)
+
+    @property
+    def address(self) -> str:
+        """Nama EVM untuk `mint`: alamat kontrak ERC-20."""
+        return self.mint
 
     def to_units(self, amount: Decimal) -> int:
         return to_units(amount, self.decimals)
