@@ -56,7 +56,13 @@ for py in 3.12 3.14; do
   # Pengaman yang sama dengan CI: test tidak boleh menyentuh ~/.taos.
   job "Test (Python $py)" env TAOS_HOME="$WORK/taos-home-guard-$py" \
     bash -c "uv run --no-sync pytest -q -p no:cacheprovider --cov --cov-report=term && uv run --no-sync taos --version"
+  # NFR-05: ambang coverage per paket (scripts/check_coverage.py membaca .coverage di atas).
+  job "Coverage per package (Python $py, NFR-05)" uv run --no-sync python scripts/check_coverage.py
 done
+
+# FR-SEC-06: audit kerentanan uv.lock (scripts/audit_deps.py); offline -> lulus dengan label skip.
+job "Dependency audit (pip-audit, FR-SEC-06)" uv run --no-sync python scripts/audit_deps.py
+AUDIT_SKIP="$(grep -m1 '^dependency audit skipped' "$LOG")" && RESULTS+=("⚠️ ${AUDIT_SKIP}")
 
 SUMMARY="$(grep -E '^[0-9]+ passed|^TOTAL' "$LOG" | sed 's/^/    /')"
 REPORT="## CI lokal (\`scripts/ci.sh\`)

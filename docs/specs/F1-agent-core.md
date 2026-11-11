@@ -208,7 +208,8 @@ Test tidak pernah memanggil jaringan. Satu smoke test opsional ke API asli hanya
 ## Kriteria penerimaan F1
 
 - [ ] CI hijau: ruff, pyright strict, pytest, test arsitektur (lisensi termasuk dependensi baru).
-- [ ] Coverage `src/taos` ≥ 80%; `core/` dan `tools/dispatch.py` ≥ 90%.
+- [x] Coverage `src/taos` ≥ 80%; `core/` dan `tools/dispatch.py` ≥ 90% (94%; 99% dan 100%,
+      2026-11-11).
 - [ ] Agent menjawab dan memanggil tool dummy (`taos chat` E2E dengan provider diskrip).
 - [ ] Persist-before-execute terbukti oleh test crash-injection.
 - [ ] Prompt sistem byte-identik selama satu sesi, termasuk setelah resume.
