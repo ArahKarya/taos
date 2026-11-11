@@ -13,6 +13,7 @@ import pytest
 from taos.signer import peercred
 from taos.signer.app import ensure_private_dir
 from taos.signer.server import SignerServer, SignerStartupError
+from taos.unixsock import send_request
 
 REPLY = {"pubkey": "x"}
 
@@ -40,7 +41,9 @@ def _ask(path: Path, payload: bytes = b'{"op":"pubkey"}\n') -> bytes:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(5)
         sock.connect(str(path))
-        sock.sendall(payload)
+        # Seperti SignerClient: peer yang ditolak dijawab lalu ditutup sebelum permintaan dibaca,
+        # jadi `sendall` bisa kena EPIPE padahal penolakannya sudah ada di buffer (flaky dulu).
+        send_request(sock, payload)
         return sock.makefile("rb").readline()
 
 

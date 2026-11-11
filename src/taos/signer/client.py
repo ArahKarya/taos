@@ -14,6 +14,7 @@ from typing import Any, cast
 from taos.config.profile import ProfilePaths
 from taos.signer.paths import signer_paths
 from taos.signer.protocol import ENCODING, MAX_REPLY_BYTES, SignContext
+from taos.unixsock import send_request
 
 DEFAULT_TIMEOUT_S = 5.0
 
@@ -68,7 +69,7 @@ class SignerClient:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(self._timeout_s)
                 sock.connect(str(self._path))
-                sock.sendall(payload)
+                send_request(sock, payload)
                 line = sock.makefile("rb").readline(MAX_REPLY_BYTES + 1)
         except (OSError, TimeoutError) as exc:
             raise SignerUnavailableError(f"signer did not answer: {type(exc).__name__}") from None
