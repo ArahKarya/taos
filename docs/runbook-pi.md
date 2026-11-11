@@ -361,8 +361,11 @@ Override yang wajib untuk IDR (validasi config menolak profil tanpa ini):
 
 Yang tidak dipakai di IDR (dalam USD, tidak ikut terkonversi):
 
-- `risk.max_micro_order_usd` (plafon live_micro): tak relevan selama live_micro ditolak; nilainya
-  dibandingkan langsung dengan notional dalam mata uang dasar.
+- `risk.max_micro_order_usd` (plafon live_micro dalam USD) tidak dipakai untuk mata uang dasar
+  non-USD. Untuk live_micro IDR wajib `risk.max_micro_order_quote` (plafon dalam rupiah, minimal
+  1,25 × min_notional venue); tanpa itu config ditolak dan R8 menolak setiap order (fail-closed).
+- Mode `live` IDR wajib `llm.live_budget_usd` (anggaran LLM harian eksplisit dalam USD): rasio
+  ekuitas tidak bisa dikonversi tanpa kurs. Tanpa nilai itu anggaran = 0.
 - `llm.research_budget_usd` dan biaya LLM tetap dalam USD (dibandingkan dengan biaya USD, benar).
 
 Detail per bursa:

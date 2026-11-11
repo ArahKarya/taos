@@ -23,7 +23,11 @@ from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum
 from taos.domain.onchain import is_mint
 
 Mode = Literal["paper", "shadow", "live_micro", "live"]
-BaseCurrency = Literal["USDT", "IDR", "USDC"]  # USDC: collateral perps Hyperliquid (F6)
+BaseCurrency = Literal["USDT", "IDR", "USDC"]
+# Mata uang dasar berpatok USD: batas berdenominasi USD bisa dibandingkan langsung (B50).
+USD_BASES: frozenset[str] = frozenset({"USDT", "USDC"})
+# Lantai notional live_micro (R8): 1.25 x min_notional venue.
+MICRO_NOTIONAL_FLOOR = Decimal("1.25")  # USDC: collateral perps Hyperliquid (F6)
 VenueType = Literal["paper", "ccxt"]
 Market = Literal["spot", "perp"]
 # F7: venue DEX; bagi Risk Engine tetap `market: spot` (B44). base = EVM, Uniswap v3 (B47).
@@ -93,6 +97,12 @@ class LlmConfig(BaseModel):
     pricing: dict[str, ModelPrice] = Field(
         default_factory=dict[str, ModelPrice],
         description="harga per model; isi sendiri dari halaman harga provider",
+    )
+    live_budget_usd: Money | None = Field(
+        default=None,
+        gt=0,
+        description="anggaran LLM harian mode live (USD) untuk mata uang dasar non-USD (IDR);"
+        " wajib di sana karena rasio ekuitas tidak bisa dikonversi tanpa kurs",
     )
     research_budget_usd: Money = Field(
         default=Decimal("20"),

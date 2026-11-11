@@ -58,7 +58,10 @@ def test_symbols_must_be_quoted_in_idr() -> None:
 def test_live_modes_are_left_to_runtime_and_doctor() -> None:
     # Penolakan live_micro sama untuk semua bursa data-publik (Bybit/OKX/Indodax/Tokocrypto):
     # RuntimeConfigError saat start dan baris gagal `taos doctor`, bukan error config.
-    assert _issues(_config(mode="live_micro", venue={"type": "ccxt"})) == {}
+    # Plafon rupiah diisi: yang diuji hanya aturan bursa (batas risiko IDR diuji di risk/).
+    config = _config(mode="live_micro", venue={"type": "ccxt"},
+                     risk={"max_micro_order_quote": "250000"})  # fmt: skip
+    assert _issues(config) == {}
 
 
 def test_shadow_with_a_ccxt_venue_is_allowed() -> None:

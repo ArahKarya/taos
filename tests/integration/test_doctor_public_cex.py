@@ -20,6 +20,7 @@ risk:
     indodax: [BTC/IDR]
   max_price_age_s: 35
   stop_attach_timeout_s: 35
+  max_micro_order_quote: 250000  # wajib untuk live_micro IDR (B50, risk base currency)
 """
 LABEL = "indodax:public (indodax)"
 

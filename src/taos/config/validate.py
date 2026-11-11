@@ -3,7 +3,7 @@
 from decimal import Decimal
 
 from taos.config.issues import ConfigIssue, plain
-from taos.config.schema import TaosConfig
+from taos.config.schema import MICRO_NOTIONAL_FLOOR, USD_BASES, TaosConfig
 from taos.config.validate_cex import check_public_cex
 from taos.config.validate_dex import check_dex
 
@@ -34,6 +34,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_min_notional(config),
         *_check_mode_venues(config),
         *_check_hyperliquid(config),
+        *_check_base_currency_limits(config),
         *check_dex(config),
         *check_public_cex(config),
     ]
@@ -103,6 +104,32 @@ def _check_min_notional(config: TaosConfig) -> list[ConfigIssue]:
                 f"minimum equity_allocation needed: {_plain(needed)} {config.base_currency}",
             )
         )
+    return issues
+
+
+def _check_base_currency_limits(config: TaosConfig) -> list[ConfigIssue]:
+    """Batas USD tidak bisa dipakai pada mata uang dasar non-USD tanpa kurs (B50, review B15)."""
+    usd = config.base_currency in USD_BASES
+    issues: list[ConfigIssue] = []
+    if config.mode == "live" and not usd and config.llm.live_budget_usd is None:
+        issues.append(ConfigIssue("llm.live_budget_usd",
+                                  f"required for mode live on base currency {config.base_currency}"
+                                  " (the equity ratio cannot be converted to USD)"))  # fmt: skip
+    if config.mode != "live_micro":
+        return issues
+    cap = config.risk.max_micro_order_quote or (config.risk.max_micro_order_usd if usd else None)
+    if cap is None:
+        base = config.base_currency
+        reason = f"required for live_micro on base currency {base}: set a cap in {base}"
+        return [*issues, ConfigIssue("risk.max_micro_order_quote", reason)]
+    for name, venue in config.venues.items():
+        floor = venue.min_notional * MICRO_NOTIONAL_FLOOR if venue.min_notional else None
+        if floor is not None and cap < floor:
+            field = ("risk.max_micro_order_quote" if config.risk.max_micro_order_quote
+                     else "risk.max_micro_order_usd")  # fmt: skip
+            issues.append(ConfigIssue(field, f"live_micro cap {_plain(cap)} is below 1.25 x "
+                                      f"venues.{name}.min_notional ({_plain(floor)}): orders "
+                                      "would be rejected by the venue"))  # fmt: skip
     return issues
 
 
