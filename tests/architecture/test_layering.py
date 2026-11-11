@@ -48,6 +48,13 @@ RULES = (
     ("taos.signer", "taos.gateway"),
     ("taos.signer", "taos.runtime"),
     # Dashboard hanya-baca (#135, B46): tidak menyentuh pasar, LLM, tool, atau RPC daemon.
+    # `taos journal` (FR-JRN-04) hanya membaca journal: tanpa pasar, LLM, tool, RPC, atau OMS.
+    ("taos.browse", "taos.venues"),
+    ("taos.browse", "taos.llm"),
+    ("taos.browse", "taos.tools"),
+    ("taos.browse", "taos.rpc"),
+    ("taos.browse", "taos.oms"),
+    ("taos.browse", "taos.risk"),
     ("taos.dashboard", "taos.venues"),
     ("taos.dashboard", "taos.llm"),
     ("taos.dashboard", "taos.tools"),

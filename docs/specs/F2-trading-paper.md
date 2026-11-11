@@ -298,7 +298,9 @@ Catatan terbuka untuk fase berikutnya:
 - #50: dust spot menumpuk dan tidak ikut dijual (perlu review silang B15).
 - Thread tool yang timeout bisa hidup melewati `runtime.close`; posisi milik strategi yang
   diarsipkan dievaluasi dengan batas profil.
-- Baseline "versi script" memakai backtest periode yang sama, bukan shadow run berdampingan.
+- Baseline "versi script" di `taos report` memakai backtest periode yang sama, bukan shadow run
+  berdampingan. `taos profile promote --script-profile <p>` (FR-EVAL-04) memakai run berdampingan
+  yang tercatat bila ada, dan menulis "no script baseline recorded" bila tidak.
 
 ## Keputusan tambahan yang diambil saat menulis spesifikasi ini
 
