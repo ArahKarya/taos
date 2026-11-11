@@ -256,3 +256,13 @@ def test_channels_are_off_by_default() -> None:
 def test_feed_config_validation(bad: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         ResearchConfig.model_validate({"rss": bad})
+
+
+def test_small_internal_entity_is_refused_too() -> None:
+    """Pertahanan sendiri, bukan hanya batas amplifikasi bawaan expat."""
+    body = b'<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "spoof">]><rss><channel>' + (
+        b"<item><title>&a;</title></item></channel></rss>"
+    )
+    result = rss_ok(body)
+    assert result["ok"] is False
+    assert "DTD" in str(result["error"])
