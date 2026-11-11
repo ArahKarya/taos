@@ -1,4 +1,9 @@
-"""`taos chat`: REPL in-process untuk satu sesi agent (F1; daemon + RPC menyusul di F4)."""
+"""`taos chat`: REPL in-process untuk satu sesi agent (F1; daemon + RPC menyusul di F4).
+
+Toolset `delegate` (FR-SUB-01) dirakit sama seperti chat Telegram (`build_delegator`): batas
+Delegator yang sama, role yang sama, child tanpa trade/memory/delegate. Ia butuh runtime paper
+(toolset `market` child dan pencatatan biaya ke sesi parent), jadi ikut menyalakan runtime.
+"""
 
 import logging
 import signal
@@ -9,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
 
+from taos.agents.wiring import build_delegator
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
@@ -22,13 +28,15 @@ from taos.llm.client import LlmClient
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import ModelClient
 from taos.marketdata.source import MarketDataSource
-from taos.memory.wiring import session_memory
+from taos.memory.wiring import SessionMemory, candle_history, session_memory
 from taos.obs.logging import configure_logging, session_context, shutdown_logging
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import SystemPrompt, build_system_prompt, inputs_from_config
 from taos.research.service import build_service
 from taos.runtime import RuntimeConfigError, build_paper_runtime, profile_lock
 from taos.tools.builtin.debug import register_debug_tools
+from taos.tools.builtin.delegate_tools import TOOLSET as DELEGATE_TOOLSET
+from taos.tools.builtin.delegate_tools import register_delegate_tools
 from taos.tools.builtin.memory_tools import register_memory_tools
 from taos.tools.builtin.research import TOOLSET as RESEARCH_TOOLSET
 from taos.tools.builtin.research import register_research_tools
@@ -43,6 +51,8 @@ from taos.tools.dispatch import Dispatcher
 from taos.tools.registry import RegistryError, ToolRegistry, ToolView
 
 _log = logging.getLogger("taos.chat")
+# Toolset yang butuh runtime trading paper (lock profil, OMS, market).
+RUNTIME_TOOLSETS = (*TRADING_TOOLSETS, DELEGATE_TOOLSET)
 EXIT_COMMANDS = frozenset({"/exit", "/quit"})
 PROMPT_MARK = "> "
 
@@ -92,7 +102,7 @@ def run_chat(  # noqa: PLR0913 - semua opsi injeksi bersifat keyword-only
             if on_agent is not None:
                 on_agent(agent)
             _repl(agent, read_line, write)
-        _finish(store, agent.session_id, write)
+        _finish(store, agent, write)
         return 0
     except ChatError as exc:
         write(f"Error: {exc}")
@@ -138,8 +148,9 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
 ) -> Agent:
     # Prompt sesi diambil dari DB, bukan dirakit ulang: byte-identik walau config sudah berubah.
     prompt = SystemPrompt.of(record.system_prompt)
-    view = _tool_view(record.toolsets, setup, trading)
-    agent_config = setup.config.agent
+    history = candle_history(trading.market) if trading is not None else None
+    memory = session_memory(setup.paths, _symbols(setup), record.toolsets, history=history)
+    view = _tool_view(record.toolsets, setup, trading, parent=(record.id, model, memory))
     write(
         f"TAOS chat · session {record.id} · profile {setup.paths.name} · "
         f"mode {setup.config.mode} · model {record.model}\n"
@@ -151,6 +162,8 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         ledger = LlmCostLedger.for_oms(trading.oms, clock=trading.clock)
         compress_model = CostRecordingModel(model, ledger, record.id, task="compress")
         model = CostRecordingModel(model, ledger, record.id)
+    compressor = build_compressor(setup.config, compress_model, trading.oms if trading else None,
+                                  pre_compress=memory.manager.on_pre_compress)  # fmt: skip
     return Agent(
         session=record,
         prompt=prompt,
@@ -159,12 +172,13 @@ def _start_session(  # noqa: PLR0913 - titik perakitan sesi
         dispatcher=Dispatcher(view),
         tools=view.specs(),
         settings=AgentSettings(
-            max_iterations=agent_config.max_iterations,
-            max_output_tokens=agent_config.max_output_tokens,
+            max_iterations=setup.config.agent.max_iterations,
+            max_output_tokens=setup.config.agent.max_output_tokens,
         ),
         stop_checkers=(unread_order_checker,) if trading is not None else (),
-        context=session_memory(setup.paths, _symbols(setup), record.toolsets).context,
-        compressor=build_compressor(setup.config, compress_model, trading.oms if trading else None),
+        context=memory.context,
+        compressor=compressor,
+        hooks=memory.manager,
     )
 
 
@@ -218,8 +232,16 @@ def _open_record(
     )
 
 
+# (id sesi parent, model mentah, memori sesi): untuk mendaftarkan `delegate`.
+_Parent = tuple[str, ModelClient, SessionMemory]
+
+
 def _tool_view(
-    toolsets: tuple[str, ...], setup: _Setup, trading: TradingContext | None
+    toolsets: tuple[str, ...],
+    setup: _Setup,
+    trading: TradingContext | None,
+    *,
+    parent: _Parent | None = None,
 ) -> ToolView:
     _check_combination(toolsets)
     registry = ToolRegistry()
@@ -228,6 +250,8 @@ def _tool_view(
     register_skill_tools(registry, setup.paths.skills)
     if trading is not None:
         register_trading_tools(registry, trading)
+        if DELEGATE_TOOLSET in toolsets and parent is not None:
+            _register_delegate(registry, setup, trading, parent)
     if RESEARCH_TOOLSET in toolsets:
         sensitive = _sensitive(trading) if trading is not None else _no_sensitive
         service = build_service(setup.paths, setup.config, setup.secrets, sensitive=sensitive)
@@ -236,6 +260,18 @@ def _tool_view(
         return registry.view(toolsets, available_secrets=setup.secrets.available())
     except RegistryError as exc:
         raise ChatError(str(exc)) from None
+
+
+def _register_delegate(
+    registry: ToolRegistry, setup: _Setup, trading: TradingContext, parent: _Parent
+) -> None:
+    """Sama dengan chat Telegram: biaya child dicatat ke sesi parent, brief ke hook memori."""
+    session_id, model, memory = parent
+    delegator = build_delegator(
+        paths=setup.paths, config=setup.config, secrets=setup.secrets, trading=trading,
+        model=model, parent_session_id=session_id, on_brief=memory.manager.on_delegation,
+    )  # fmt: skip
+    register_delegate_tools(registry, delegator)
 
 
 # memory: catatan/profil operator bisa memuat detail trade dan preferensi (review #96, M1).
@@ -276,7 +312,7 @@ def _sensitive(trading: TradingContext) -> Callable[[], tuple[str, ...]]:
 def _validate_toolsets(toolsets: tuple[str, ...], setup: _Setup) -> None:
     # Toolset trading baru bisa dirakit setelah runtime menyala; di sini cukup dikenali namanya.
     _check_combination(toolsets)
-    _tool_view(tuple(t for t in toolsets if t not in TRADING_TOOLSETS), setup, None)
+    _tool_view(tuple(t for t in toolsets if t not in RUNTIME_TOOLSETS), setup, None)
 
 
 @contextmanager
@@ -284,7 +320,7 @@ def _trading_runtime(
     setup: _Setup, toolsets: tuple[str, ...], source: MarketDataSource | None
 ) -> Generator[TradingContext | None]:
     """Sesi dengan toolset trading memiliki profil: lock, runtime paper, guardian, monitor."""
-    if not set(toolsets) & set(TRADING_TOOLSETS):
+    if not set(toolsets) & set(RUNTIME_TOOLSETS):
         yield None
         return
     if setup.config.mode != "paper":
@@ -338,11 +374,11 @@ def _show(result: TurnResult, write: Callable[[str], None]) -> None:
         write(f"[turn {result.status}{detail}]")
 
 
-def _finish(store: SessionStore, session_id: str, write: Callable[[str], None]) -> None:
-    store.end_session(session_id)
-    record = store.get_session(session_id)
+def _finish(store: SessionStore, agent: Agent, write: Callable[[str], None]) -> None:
+    agent.end_session()  # + hook memori on_session_end (FR-MEM-02)
+    record = store.get_session(agent.session_id)
     write(
-        f"Session {session_id} ended · tokens {record.input_tokens} in / "
+        f"Session {agent.session_id} ended · tokens {record.input_tokens} in / "
         f"{record.output_tokens} out · cost ${record.cost_usd}"
     )
 

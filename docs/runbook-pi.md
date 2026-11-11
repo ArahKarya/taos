@@ -281,7 +281,15 @@ taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 
   `/memory` (lihat), `/memory accept <id>`, `/memory reject <id>`, `/memory forget <teks>`;
   di Pi juga `taos memory --profile <p> [accept <id>]`.
 - Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
-  journal ikut dikirim ke agent sebagai blok berpagar.
+  journal ikut dikirim ke agent sebagai blok berpagar. Bila candle 1h tersedia (cache
+  `market.duckdb` milik runtime), blok itu juga memuat maksimal 3 trade lampau yang masuk pada
+  **kondisi pasar serupa** beserta hasilnya (PnL, keluar karena stop-loss/take-profit/close).
+  "Serupa" dihitung kode, bukan LLM: arah tren (EMA20 vs EMA50), bucket RSI14, persentil
+  volatilitas ATR14, dan posisi harga di rentang 50 candle, semuanya dari candle yang sudah tutup
+  sebelum entry (tanpa lookahead). Ini konteks historis, bukan sinyal. Tanpa candle di cache
+  (mis. `taos chat` tanpa toolset trading, atau cache dipegang daemon) bagian ini dilewati.
+- Blok yang sama tidak dikirim ulang dalam satu sesi selama isinya tidak berubah; setelah kompresi
+  konteks atau `/new` dikirim lagi. Sesi `research` tidak pernah mendapat memori.
 - Tiap 10 giliran chat (`memory.review_every`, 0 = mati), review latar belakang dengan model aux
   meninjau trade yang selesai sejak review terakhir lalu menyimpan pelajaran / draft strategi.
   Tanpa trade baru tidak ada panggilan LLM; budget harian tetap dicek; review tidak bisa trading.
@@ -313,11 +321,13 @@ dikirim ke Telegram.
 
 ### Sub-agent analis (F5)
 
-Agent chat Telegram bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
+Agent chat Telegram dan `taos chat` (`--toolsets market,delegate`, perlu mode `paper` karena
+menyalakan runtime) bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
 `macro_news` dan `sentiment` (riset publik). Analis mengembalikan `AnalystBrief` (bias, skor,
 keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasikan lagi, maksimal
 4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
-masuk ke sesi chat yang memanggilnya.
+masuk ke sesi chat yang memanggilnya. Role `whale_onchain` belum ada (belum ada sumber data
+on-chain; B31).
 
 ### Kompresi konteks (F5)
 

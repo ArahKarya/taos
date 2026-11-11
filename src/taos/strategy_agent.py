@@ -20,7 +20,7 @@ from taos.core.stop_gate import StopChecker
 from taos.cost_tracking import CostRecordingModel
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_reason
-from taos.memory.wiring import session_memory
+from taos.memory.wiring import candle_history, session_memory
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.skills.library import SignalOutcome
@@ -64,7 +64,7 @@ class StrategyAgents:
             result = agent.run_turn(_candidate_text(candidate))
             _log.info("review of %s: %s", candidate.signal_id, result.status)
         finally:
-            self.store.end_session(agent.session_id)
+            agent.end_session()
         return box.decision or Review("reject", reason="reviewer gave no decision")
 
     def decide(
@@ -92,7 +92,7 @@ class StrategyAgents:
         try:
             result = agent.run_turn(_decision_text(strategy, symbol, outcome))
         finally:
-            self.store.end_session(agent.session_id)
+            agent.end_session()
         return f"{result.status}: {result.text[:200]}"
 
     def _over_budget(self) -> str | None:
@@ -106,7 +106,8 @@ class StrategyAgents:
         *,
         owner: tuple[str | None, str | None],
     ) -> Agent:
-        memory = session_memory(profile_paths(self.profile), self.trading.symbols, toolsets)
+        memory = session_memory(profile_paths(self.profile), self.trading.symbols, toolsets,
+                                history=candle_history(self.trading.market))  # fmt: skip
         inputs = inputs_from_config(
             self.profile,
             self.config,
@@ -145,6 +146,7 @@ class StrategyAgents:
             ),
             stop_checkers=checkers,
             context=memory.context,
+            hooks=memory.manager,
         )
 
 

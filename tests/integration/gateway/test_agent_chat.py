@@ -226,3 +226,31 @@ def test_desk_calls_after_turn_for_background_review(runtime: TradingRuntime) ->
         desk.stop()
 
     assert len(turns) == 2
+
+
+def test_new_ends_the_old_session_through_the_memory_hooks(
+    runtime: TradingRuntime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from taos.memory.provider import TradeMemoryProvider  # noqa: PLC0415
+
+    events: list[tuple[str, str]] = []
+    monkeypatch.setattr(TradeMemoryProvider, "sync_turn",
+                        lambda _self, user, _reply: events.append(("sync", user)))  # fmt: skip
+    monkeypatch.setattr(TradeMemoryProvider, "on_session_end",
+                        lambda _self, sid: events.append(("end", sid)))  # fmt: skip
+    outbox = Outbox()
+    desk = _desk(runtime, outbox, say("one"), say("two"))
+    try:
+        desk.submit(_msg("a"))
+        outbox.wait(1)
+        first = desk.session_of(OPERATOR)
+        desk.reset(OPERATOR)
+        desk.submit(_msg("b"))
+        outbox.wait(2)
+        second = desk.session_of(OPERATOR)
+    finally:
+        desk.stop()
+
+    assert first is not None
+    assert second is not None
+    assert events == [("sync", "a"), ("end", first), ("sync", "b"), ("end", second)]

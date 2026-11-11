@@ -7,6 +7,7 @@
 - Output child divalidasi sebagai AnalystBrief; tidak valid = kegagalan child.
 """
 
+import logging
 import re
 import threading
 import time
@@ -23,8 +24,11 @@ from taos.prompt.builder import SystemPrompt
 from taos.tools.dispatch import Dispatcher
 from taos.tools.registry import RegistryError, ToolRegistry, ToolView
 
+_log = logging.getLogger("taos.agents")
 Registrar = Callable[[ToolRegistry], None]
 WrapModel = Callable[[ModelClient, str], ModelClient]
+# Hook memori parent `on_delegation(role, goal, summary)` (FR-MEM-02); child tetap tanpa memori.
+BriefObserver = Callable[[str, str, str], None]
 MAX_CHILDREN = 4
 ITERATION_POOL = 40
 CHILD_ITERATIONS = 8
@@ -75,6 +79,7 @@ class Delegator:
         limits: DelegationLimits | None = None,
         budget: Callable[[], str | None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        on_brief: BriefObserver | None = None,
     ) -> None:
         self._state_db = state_db
         self._profile = profile
@@ -90,6 +95,7 @@ class Delegator:
         self._budget = budget  # budget LLM harian (R17/NFR-11) dicek sebelum tiap child
         self._clock = clock
         self._window_start = clock()
+        self._on_brief = on_brief
 
     @property
     def toolsets(self) -> frozenset[str]:
@@ -126,7 +132,17 @@ class Delegator:
             self._slots.release()
             # Jatah yang tidak terpakai selalu kembali, juga saat child gagal (review #99, M1).
             self._refund(iterations - used[0])
+        self._observe(role, question.strip() or topic, brief)
         return {"role": role, "symbol": symbol, "brief": brief.model_dump(mode="json")}
+
+    def _observe(self, role: str, goal: str, brief: AnalystBrief) -> None:
+        if self._on_brief is None:
+            return
+        try:
+            self._on_brief(role, goal, brief.one_line_summary)
+        except Exception:
+            # Hook memori gagal: brief tetap sampai ke parent.
+            _log.exception("delegation memory hook failed")
 
     def _task(self, role: Role, symbol: str, topic: str, question: str, context: str) -> str:
         if symbol not in self._symbols:

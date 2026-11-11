@@ -26,7 +26,7 @@ from taos.cost_tracking import CostRecordingModel
 from taos.gateway.base import IncomingMessage
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_reason
-from taos.memory.wiring import session_memory
+from taos.memory.wiring import candle_history, session_memory
 from taos.oms.costs import LlmCostLedger
 from taos.prompt.builder import build_system_prompt, inputs_from_config
 from taos.runtime import TradingRuntime
@@ -62,7 +62,8 @@ def build_agent_factory(
         register_memory_tools(registry, runtime.paths.state_db)
         register_skill_tools(registry, runtime.paths.skills)
         view = registry.view(tuple(t for t in toolsets if t != "delegate"))
-        memory = session_memory(runtime.paths, trading.symbols, toolsets)
+        memory = session_memory(runtime.paths, trading.symbols, toolsets,
+                                history=candle_history(runtime.market))  # fmt: skip
         inputs = inputs_from_config(
             runtime.paths.name, config, toolsets=toolsets, started_on=datetime.now(UTC).date(),
             memory=memory.snapshot,
@@ -79,6 +80,7 @@ def build_agent_factory(
             delegator = build_delegator(
                 paths=runtime.paths, config=config, secrets=_secrets(runtime.paths),
                 trading=trading, model=model, parent_session_id=record.id,
+                on_brief=memory.manager.on_delegation,
             )  # fmt: skip
             register_delegate_tools(registry, delegator)
             view = registry.view(toolsets)
@@ -98,9 +100,11 @@ def build_agent_factory(
             stop_checkers=(unread_order_checker,) if "trade" in toolsets else (),
             context=memory.context,
             compressor=build_compressor(
-                config, _compress_model(model, runtime, record.id), runtime.oms
+                config, _compress_model(model, runtime, record.id), runtime.oms,
+                pre_compress=memory.manager.on_pre_compress,
             ),
-        )
+            hooks=memory.manager,
+        )  # fmt: skip
 
     return make
 
@@ -210,7 +214,7 @@ class AgentDesk:
         finally:
             with self._lock:
                 for agent in self._agents.values():
-                    store.end_session(agent.session_id)
+                    agent.end_session()  # + hook memori on_session_end (FR-MEM-02)
                 self._agents.clear()
             store.close()
 
@@ -241,7 +245,7 @@ class AgentDesk:
                 self._resets.discard(chat)
                 old = self._agents.pop(chat, None)
                 if old is not None:
-                    store.end_session(old.session_id)
+                    old.end_session()  # `/new`: + hook memori on_session_end
             agent = self._agents.get(chat)
         if agent is None:
             agent = self._factory(store)
