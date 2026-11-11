@@ -172,10 +172,24 @@ class WebhookConfig(BaseModel):
         default=300, strict=True, ge=30, le=900, description="selisih timestamp maksimum (detik)"
     )
     per_source_per_minute: int = Field(
-        default=10, strict=True, ge=1, le=120, description="permintaan per menit per alamat sumber"
+        default=10,
+        strict=True,
+        ge=1,
+        le=120,
+        description="permintaan per menit per alamat sumber (termasuk yang ditolak)",
     )
     global_per_minute: int = Field(
-        default=30, strict=True, ge=1, le=600, description="permintaan per menit seluruh sumber"
+        default=6,
+        strict=True,
+        ge=1,
+        le=120,
+        description="permintaan TERAUTENTIKASI per menit dari semua sumber",
+    )
+    max_wakes_per_day: int = Field(
+        default=10, strict=True, ge=0, le=200, description="giliran agent dari webhook per hari UTC"
+    )
+    max_pipeline_runs_per_day: int = Field(
+        default=4, strict=True, ge=0, le=50, description="run pipeline dari webhook per hari UTC"
     )
 
     @model_validator(mode="after")
@@ -188,6 +202,4 @@ class WebhookConfig(BaseModel):
             raise ValueError(
                 "webhook.bind: only loopback or a Tailscale address (100.64.0.0/10) is allowed"
             )
-        if self.per_source_per_minute > self.global_per_minute:
-            raise ValueError("webhook.per_source_per_minute cannot exceed global_per_minute")
         return self

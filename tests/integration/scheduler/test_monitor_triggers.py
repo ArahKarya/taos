@@ -232,3 +232,34 @@ def test_webhook_origin_is_stated_in_the_prompt(runtime: TradingRuntime) -> None
 
     assert job.evaluate(wakes, origin="webhook").startswith("threshold crossed")
     assert "evaluated early on an authenticated webhook request" in wakes.calls[0][1]
+
+
+def test_webhook_evaluation_never_consumes_the_scheduled_trigger(
+    runtime: TradingRuntime,
+) -> None:
+    """Review M3: pemegang rahasia webhook tidak boleh mendahului run terjadwal (agent penuh)."""
+    market, scheduled, hooked, clock = Market(), Wakes(), Wakes(), Clock()
+    job = _job(runtime, market, scheduled, clock, funding_abs_gte="0.01", cooldown="1h")
+    _run(job)
+    market.funding = D("0.0005")
+
+    assert job.evaluate(hooked, origin="webhook").startswith("threshold crossed")
+    assert job.evaluate(hooked, origin="webhook").startswith("threshold crossed")  # tanpa cooldown
+    assert _run(job).startswith("threshold crossed")
+
+    assert len(hooked.calls) == 2
+    assert len(scheduled.calls) == 1
+
+
+def test_webhook_evaluation_respects_the_scheduled_cooldown(runtime: TradingRuntime) -> None:
+    market, scheduled, hooked, clock = Market(), Wakes(), Wakes(), Clock()
+    job = _job(runtime, market, scheduled, clock, spread_pct_gte="0.5", cooldown="1h")
+    _run(job)
+    market.half_spread = D("0.3")
+    _run(job)  # bangun terjadwal: cooldown 1 jam mulai
+    market.half_spread = D("0.01")
+    _run(job)
+    market.half_spread = D("0.4")
+
+    assert job.evaluate(hooked, origin="webhook").startswith("cooldown")
+    assert hooked.calls == []

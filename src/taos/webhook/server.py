@@ -33,7 +33,9 @@ from taos.webhook.protocol import (
     PayloadError,
     RateLimiter,
     ReplayCache,
+    content_length,
     parse_payload,
+    safe_method,
     signature_ok,
     timestamp_problem,
 )
@@ -60,8 +62,10 @@ class WebhookApp:
     overall: RateLimiter
     replay: ReplayCache
     clock: Callable[[], float] = time.time
-    request_timeout_s: float = 10
+    request_timeout_s: float = 5  # per baca socket
+    request_deadline_s: float = 15  # total per koneksi, termasuk aksi (M1)
     max_connections: int = 8
+    max_per_ip: int = 2
 
     @classmethod
     def build(
@@ -70,7 +74,7 @@ class WebhookApp:
         settings: WebhookConfig,
         dispatch: Dispatch,
         *,
-        request_timeout_s: float = 10,
+        request_timeout_s: float = 5,
     ) -> "WebhookApp":
         return cls(
             secret, settings, dispatch,
@@ -111,8 +115,15 @@ class WebhookHandler(BaseHTTPRequestHandler):
         raise AttributeError(name)
 
     def _not_allowed(self) -> None:
-        _log.info("webhook rejected 405 from %s: method %s", self.client_address[0], self.command)
+        client = self.client_address[0]
+        method = safe_method(self.command or "")  # dari pengirim: disaring sebelum masuk log
         self.close_connection = True
+        if not self.app.per_source.allow(client_key(client)):
+            _log.info("webhook rejected 429 from %s: per-source rate limit (%s)", client, method)
+            self._send(HTTPStatus.TOO_MANY_REQUESTS,
+                       {"status": "rejected", "detail": "per-source rate limit"})  # fmt: skip
+            return
+        _log.info("webhook rejected 405 from %s: method %s", client, method)
         self._send(HTTPStatus.METHOD_NOT_ALLOWED, {"status": "rejected", "detail": "POST only"},
                    ("Allow", "POST"))  # fmt: skip
 
@@ -146,25 +157,24 @@ class WebhookHandler(BaseHTTPRequestHandler):
         return self.app.dispatch(payload, request_id)
 
     def _guard(self, client: str) -> None:
+        # Lalu lintas tanpa autentikasi hanya dibatasi per sumber; batas global dihitung setelah
+        # HMAC, jadi sampah dari satu alamat tidak bisa menutup webhook bagi pengirim sah (M1).
+        if not self.app.per_source.allow(client_key(client)):
+            raise Rejected(HTTPStatus.TOO_MANY_REQUESTS, "per-source rate limit")
         if self.path != PATH:
             raise Rejected(HTTPStatus.NOT_FOUND, "unknown path", "not found")
         allowed = self.app.settings.allowed_hosts
         if not host_allowed(self.headers.get("Host"), self.bound_host, allowed):
             raise Rejected(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed")
-        if not self.app.per_source.allow(client_key(client)):
-            raise Rejected(HTTPStatus.TOO_MANY_REQUESTS, "per-source rate limit")
-        if not self.app.overall.allow("*"):
-            raise Rejected(HTTPStatus.TOO_MANY_REQUESTS, "global rate limit")
 
     def _body(self) -> bytes:
         if self.headers.get("Transfer-Encoding"):
             raise Rejected(HTTPStatus.LENGTH_REQUIRED, "chunked body", "Content-Length required")
-        raw = self.headers.get("Content-Length", "")
-        if not raw.isdigit():
+        length = content_length(self.headers.get("Content-Length", ""))
+        if length is None:
             raise Rejected(
-                HTTPStatus.LENGTH_REQUIRED, "no content length", "Content-Length required"
+                HTTPStatus.LENGTH_REQUIRED, "bad content length", "Content-Length required"
             )
-        length = int(raw)
         if length > self.app.settings.max_body_bytes:
             raise Rejected(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"body {length} bytes", "too large")
         media = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
@@ -187,6 +197,8 @@ class WebhookHandler(BaseHTTPRequestHandler):
         if not signature_ok(app.secret, (stamp or "").strip(), body, presented):
             raise Rejected(HTTPStatus.UNAUTHORIZED, "bad signature", "unauthorized")
         key = presented.strip().lower()
+        if not app.overall.allow("*"):  # sebelum replay dicatat: pengirim sah bisa mengulang
+            raise Rejected(HTTPStatus.TOO_MANY_REQUESTS, "global rate limit")
         # Kedaluwarsa = akhir jendela timestamp ini; setelah itu timestamp-nya sudah basi.
         if not app.replay.first_use(key, expires_at=int(stamp or 0) + window + 1, now=now):
             raise Rejected(HTTPStatus.UNAUTHORIZED, "replayed request", "unauthorized")
@@ -211,4 +223,7 @@ class WebhookHandler(BaseHTTPRequestHandler):
 def make_webhook_server(app: WebhookApp, host: str, port: int) -> ThreadingHTTPServer:
     attrs = {"app": app, "bound_host": host, "timeout": app.request_timeout_s}
     handler = type("BoundWebhookHandler", (WebhookHandler,), attrs)
-    return bounded_server(host, port, handler, max_connections=app.max_connections)
+    return bounded_server(
+        host, port, handler, max_connections=app.max_connections, max_per_ip=app.max_per_ip,
+        deadline_s=app.request_deadline_s,
+    )  # fmt: skip

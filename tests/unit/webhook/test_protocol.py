@@ -10,9 +10,12 @@ from taos.webhook.protocol import (
     PayloadError,
     RateLimiter,
     ReplayCache,
+    content_length,
     fence_note,
     parse_payload,
+    safe_method,
     sanitize_note,
+    secret_problem,
     sign,
     signature_ok,
     timestamp_problem,
@@ -165,3 +168,42 @@ def test_note_cannot_close_the_fence() -> None:
 
     assert fenced.count("UNTRUSTED_NOTE>>>") == 1
     assert fenced.rstrip().endswith("UNTRUSTED_NOTE>>>")
+
+
+# --- review: LOW-1/2/3/5 -------------------------------------------------------------------
+
+
+def test_links_are_stripped_from_the_note() -> None:
+    raw = "see https://evil.example/x?a=1 and http://1.2.3.4/p or www.evil.example/y now"
+
+    assert sanitize_note(raw) == "see and or now"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [("12", 12), ("0", 0), ("", None), (" 12", None), ("1e3", None), ("-1", None),
+     ("²", None), ("١٢", None), ("1" * 8, None)],
+)  # fmt: skip
+def test_content_length_is_ascii_digits_with_a_length_cap(raw: str, expected: int | None) -> None:
+    assert content_length(raw) == expected
+
+
+def test_logged_method_is_sanitized_and_truncated() -> None:
+    assert safe_method("GET") == "GET"
+    assert safe_method("X\x1b[31mEVIL" + "A" * 50) == "X31MEVILAAAAAAAA"
+    assert safe_method(RLO) == "?"
+
+
+@pytest.mark.parametrize(
+    ("secret", "problem"),
+    [("short", "at least 32"), ("a" * 40, "too few distinct"), ("ab" * 20, "too few distinct"),
+     ("0123456789abcdef" * 2, None)],
+)  # fmt: skip
+def test_secret_strength(secret: str, problem: str | None) -> None:
+    found = secret_problem(secret)
+    if problem is None:
+        assert found is None
+    else:
+        assert found is not None
+        assert problem in found
+        assert secret not in found

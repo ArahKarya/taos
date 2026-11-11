@@ -26,9 +26,14 @@ TIMESTAMP_HEADER = "X-Taos-Timestamp"
 PATH = "/webhook"
 MAX_NOTE_CHARS = 280
 _SCHEME = "sha256="
-_HEX_DIGEST = re.compile(r"^[0-9a-f]{64}$")
-_TIMESTAMP = re.compile(r"^[0-9]{1,12}$")
-_TARGET = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+_HEX_DIGEST = re.compile(r"[0-9a-f]{64}")
+_TIMESTAMP = re.compile(r"[0-9]{1,12}")
+_LENGTH = re.compile(r"[0-9]{1,7}")  # ASCII saja: `str.isdigit` menerima digit Unicode (LOW-2)
+_TARGET = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
+_LINK = re.compile(r"(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)\S*")
+MIN_SECRET_CHARS = 32
+MIN_DISTINCT_CHARS = 10
+_METHOD_CHARS = 16
 _FIELDS = frozenset({"action", "target", "note"})
 _NOTE_ALLOWED = frozenset(string.ascii_letters + string.digits + " .,:;!?%+-=/()#@$&'\"_*")
 Action = Literal["wake", "monitor", "pipeline"]
@@ -55,7 +60,7 @@ def signature_ok(secret: str, timestamp: str, body: bytes, presented: str) -> bo
     """Waktu-konstan; format salah tetap melewati compare_digest (dengan nilai kosong)."""
     expected = sign(secret, timestamp, body).encode("ascii")
     candidate = presented.strip().lower()
-    valid_shape = candidate.startswith(_SCHEME) and bool(_HEX_DIGEST.match(candidate[7:]))
+    valid_shape = candidate.startswith(_SCHEME) and bool(_HEX_DIGEST.fullmatch(candidate[7:]))
     given = candidate.encode("ascii", "replace") if valid_shape else b""
     return hmac.compare_digest(expected, given) and valid_shape
 
@@ -63,7 +68,7 @@ def signature_ok(secret: str, timestamp: str, body: bytes, presented: str) -> bo
 def timestamp_problem(raw: str | None, *, now: float, window_s: int) -> str | None:
     if not raw:
         return "missing timestamp"
-    if not _TIMESTAMP.match(raw.strip()):
+    if not _TIMESTAMP.fullmatch(raw.strip()):
         return "malformed timestamp"
     if abs(now - int(raw.strip())) > window_s:
         return "stale timestamp"
@@ -169,7 +174,7 @@ def _target(action: Action, value: object) -> str | None:
         if value is not None:
             raise PayloadError("target is not allowed for action wake")
         return None
-    if not isinstance(value, str) or not _TARGET.match(value):
+    if not isinstance(value, str) or not _TARGET.fullmatch(value):
         raise PayloadError(f"target must name a configured {action}")
     return value
 
@@ -184,8 +189,9 @@ def _note(value: object) -> str | None:
 
 def sanitize_note(text: str) -> str:
     """ASCII polos tanpa baris baru, kurung siku/sudut, backtick, atau karakter kontrol."""
+    unlinked = _LINK.sub(" ", text)  # tautan tidak pernah sampai ke agent (LOW-5)
     kept = "".join(
-        " " if ch.isspace() else ch for ch in text if ch.isspace() or ch in _NOTE_ALLOWED
+        " " if ch.isspace() else ch for ch in unlinked if ch.isspace() or ch in _NOTE_ALLOWED
     )
     return " ".join(kept.split())[:MAX_NOTE_CHARS]
 
@@ -200,3 +206,23 @@ def fence_note(note: str) -> str:
         sanitize_note(note) or "(empty)",
         "UNTRUSTED_NOTE>>>",
     ])  # fmt: skip
+
+
+def content_length(raw: str) -> int | None:
+    """Panjang body dari header; None bila bukan 1-7 digit ASCII (tanpa tanda/spasi)."""
+    return int(raw) if _LENGTH.fullmatch(raw) else None
+
+
+def safe_method(raw: str) -> str:
+    """Metode HTTP dari pengirim, aman untuk log: alfanumerik ASCII, huruf besar, terpotong."""
+    kept = "".join(ch for ch in raw if ch.isascii() and ch.isalnum()).upper()
+    return kept[:_METHOD_CHARS] or "?"
+
+
+def secret_problem(secret: str) -> str | None:
+    """Alasan rahasia ditolak (tanpa menyebut isinya), atau None bila cukup kuat."""
+    if len(secret) < MIN_SECRET_CHARS:
+        return f"WEBHOOK_SECRET must be at least {MIN_SECRET_CHARS} characters"
+    if len(set(secret)) < MIN_DISTINCT_CHARS:
+        return f"WEBHOOK_SECRET has too few distinct characters (< {MIN_DISTINCT_CHARS})"
+    return None

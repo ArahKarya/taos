@@ -199,4 +199,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 def make_server(app: DashboardApp, host: str, port: int) -> ThreadingHTTPServer:
     attrs = {"app": app, "bound_host": host, "timeout": app.request_timeout_s}
     handler = type("BoundDashboardHandler", (DashboardHandler,), attrs)
-    return bounded_server(host, port, handler, max_connections=app.max_connections)
+    return bounded_server(
+        host, port, handler, max_connections=app.max_connections, max_per_ip=app.max_per_ip,
+        deadline_s=app.request_deadline_s,
+    )  # fmt: skip

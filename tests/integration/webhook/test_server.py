@@ -226,3 +226,127 @@ def test_oversized_request_line_gets_a_clean_414(hook: Running) -> None:
 
     assert response.status_code == 414
     assert hook.recorder.calls == []
+
+
+# --- review M1, LOW-1, LOW-2 -----------------------------------------------------------------
+
+
+def _raw(run: Running, data: bytes, wait_s: float = 3) -> bytes:
+    import socket  # noqa: PLC0415
+
+    host, port = run.url.removeprefix("http://").split(":")
+    with socket.create_connection((host, int(port)), timeout=wait_s) as sock:
+        sock.sendall(data)
+        chunks: list[bytes] = []
+        try:
+            while chunk := sock.recv(4096):
+                chunks.append(chunk)
+        except (TimeoutError, ConnectionResetError):
+            pass
+    return b"".join(chunks)
+
+
+def test_global_cap_counts_only_authenticated_requests() -> None:
+    settings = WebhookConfig(enabled=True, per_source_per_minute=20)
+    for run in _serve(settings, overall=1):
+        forged = [_post(run, _note(i), secret="x" * 48).status_code for i in range(3)]
+        assert forged == [401, 401, 401]  # sampah tanpa HMAC tidak menghabiskan kuota global
+        assert _post(run, _note(10)).status_code == 202
+        assert _post(run, _note(11)).status_code == 429
+
+
+def test_wrong_methods_count_against_the_per_source_limit() -> None:
+    settings = WebhookConfig(enabled=True, per_source_per_minute=2)
+    for run in _serve(settings):
+        codes = [run.client.get(run.url + PATH).status_code for _ in range(3)]
+        assert codes == [405, 405, 429]
+
+
+def test_hostile_method_is_sanitized_in_the_log(
+    hook: Running, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="taos.webhook")
+    method = b"X\x1b[31mEVIL" + b"A" * 200
+    reply = _raw(hook, method + b" /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+
+    assert reply.split(b" ")[1] == b"405"
+    assert "\x1b" not in caplog.text
+    assert "A" * 20 not in caplog.text
+    assert "X31MEVIL" in caplog.text
+
+
+@pytest.mark.parametrize("length", [b"\xb2", b"12345678", b"-1", b"1e3"])
+def test_bad_content_length_never_crashes(hook: Running, length: bytes) -> None:
+    reply = _raw(
+        hook,
+        b"POST /webhook HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+        b"Content-Length: " + length + b"\r\n\r\n{}",
+    )
+
+    assert reply.split(b" ")[1] in {b"400", b"411"}
+    assert hook.recorder.calls == []
+
+
+def trickle(url: str, path: bytes, every_s: float, total_s: float) -> float:
+    """Kirim satu baris header tiap `every_s` detik; kembalikan detik sampai server memutus."""
+    import socket  # noqa: PLC0415
+
+    host, port = url.removeprefix("http://").split(":")
+    started = time.monotonic()
+    with socket.create_connection((host, int(port)), timeout=5) as sock:
+        try:
+            sock.sendall(b"POST " + path + b" HTTP/1.1\r\n")
+            while time.monotonic() - started < total_s:
+                time.sleep(every_s)
+                sock.sendall(b"X-Slow: 1\r\n")
+        except OSError:
+            return time.monotonic() - started
+    return time.monotonic() - started
+
+
+def test_trickling_headers_hit_the_total_deadline() -> None:
+    settings = WebhookConfig(enabled=True)
+    app = replace(
+        WebhookApp.build(SECRET, settings, Recorder(), request_timeout_s=1),
+        request_deadline_s=1.5,
+    )
+    server = make_webhook_server(app, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}"
+        elapsed = trickle(url, PATH.encode(), every_s=0.4, total_s=6)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert elapsed < 4  # per-recv timeout (1 s) tidak pernah terlampaui, tenggat total iya
+
+
+def test_per_ip_connection_cap() -> None:
+    import socket  # noqa: PLC0415
+
+    app = replace(
+        WebhookApp.build(SECRET, WebhookConfig(enabled=True), Recorder(), request_timeout_s=2),
+        max_per_ip=2,
+    )
+    server = make_webhook_server(app, "127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    hogs = [socket.create_connection(("127.0.0.1", port)) for _ in range(2)]
+    try:
+        for hog in hogs:
+            hog.sendall(b"POST /webhook HT")
+        time.sleep(0.2)
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as extra:
+            extra.sendall(b"POST /webhook HTTP/1.0\r\n\r\n")
+            try:
+                dropped = extra.recv(1024) == b""
+            except ConnectionResetError:
+                dropped = True
+    finally:
+        for hog in hogs:
+            hog.close()
+        server.shutdown()
+        server.server_close()
+
+    assert dropped

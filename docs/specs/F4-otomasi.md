@@ -131,4 +131,9 @@ FR-SCH-03 diperluas di luar harga, FR-GW-06 + FR-SEC-03 dibangun sesuai B54. Det
       dengan model yang mencoba `propose_order` (`order_intents`/`orders`/kill/`risk_state`/config
       tidak berubah; `tests/integration/webhook/test_safety.py`), dibuktikan dengan sabotase.
 - [x] `note` diperlakukan sebagai teks tidak tepercaya (disaring + dipagari), tidak pernah dicatat.
+- [x] Review keamanan B54 (M1–M3): evaluasi monitor lewat webhook hanya melapor (tidak memajukan
+      state run terjadwal) dan wake yang tidak tersampaikan tidak dianggap ditangani; tenggat total
+      per koneksi + batas per alamat (dashboard dan webhook); batas global hanya untuk permintaan
+      ber-HMAC; sub-budget harian webhook, satu run aktif per pipeline, jalur agent webhook
+      berprioritas rendah dengan budget dicek ulang saat mulai. Dibuktikan dengan sabotase.
 - [ ] Uji nyata di Pi dengan pengirim sungguhan (relay di tailnet) — belum dilakukan.

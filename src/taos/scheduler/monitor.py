@@ -19,7 +19,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
-from typing import cast
+from typing import Literal, cast
 
 from taos.config.automation_schema import MonitorConfig
 from taos.config.profile import ProfilePaths
@@ -45,7 +45,7 @@ _log = logging.getLogger("taos.scheduler")
 Quote = Callable[[str], PriceQuote | None]
 # (ringkasan untuk operator, prompt agent) -> (pemicu sudah ditangani?, keterangan)
 Wake = Callable[[str, str], tuple[bool, str]]
-Origin = str  # "schedule" atau "webhook"
+Origin = Literal["schedule", "webhook"]
 
 
 @dataclass(frozen=True)
@@ -192,7 +192,12 @@ class MonitorJob:
         crossings = [*self._relative(baseline, reading), *(
             c for k, c in levels.items() if k not in fired
         )]  # fmt: skip
+        # Webhook hanya melapor: state bersama (baseline, `fired`, cooldown) milik run terjadwal,
+        # yang membangunkan agent penuh; webhook tidak boleh mendahuluinya (review M3).
+        persist = origin == "schedule"
         if not crossings:
+            if not persist:
+                return "below threshold"
             # Level yang kembali aman dipersenjatai lagi (dikeluarkan dari `fired`).
             kept = {**_fill(baseline, data), "fired": sorted(fired & levels.keys())}
             self._save(digest, kept)
@@ -201,7 +206,7 @@ class MonitorJob:
         if cooling:
             return f"cooldown: {len(crossings)} trigger(s) wait {cooling}"
         consumed, detail = wake(*self._texts(crossings, positions, origin))
-        if consumed:
+        if consumed and persist:
             woke = {**data, "fired": sorted(levels), "woke_at": self._clock().isoformat()}
             self._save(digest, woke)
         return f"threshold crossed: {detail}"
@@ -234,7 +239,7 @@ class MonitorJob:
         name = self._monitor.name
         held = ", ".join(f"{s} {plain(q)}" for s, q in positions.items()) or "none"
         source = (
-            f"monitor '{name}' (evaluated early on an authenticated webhook request)"
+            f"monitor '{name}' (evaluated early on an authenticated webhook request; report only)"
             if origin == "webhook"
             else f"monitor '{name}'"
         )

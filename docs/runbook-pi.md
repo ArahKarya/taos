@@ -409,7 +409,14 @@ terjadwal. Payload adalah data untuk agent, bukan perintah.
   tetap hanya lewat Telegram/CLI);
 - menulis memori atau skill agent, atau melanjutkan sesi chat operator;
 - memicu monitor/pipeline yang tidak ada di config;
-- melewati budget LLM harian atau antrian agent (agent sibuk → HTTP 503, coba lagi nanti).
+- memajukan state monitor: evaluasi monitor lewat webhook hanya **melapor** (giliran terbatas);
+  baseline, pemicu yang sudah menyala, dan cooldown tetap milik run terjadwal, yang membangunkan
+  agent penuh. Pemegang rahasia tidak bisa "menghabiskan" sebuah crossing lebih dulu;
+- melewati budget LLM harian, sub-budget harian webhook (`max_wakes_per_day`,
+  `max_pipeline_runs_per_day`), atau antrian agent: giliran webhook punya jalur sendiri satu
+  slot, berprioritas rendah, dan ditolak (HTTP 503) bila operator punya pesan yang menunggu;
+  budget diperiksa lagi saat giliran benar-benar mulai;
+- membuat lebih dari satu run aktif per pipeline (HTTP 409 sampai run sebelumnya selesai).
 
 Order tetap hanya lahir dari usulan agent di giliran biasa, lewat RiskEngine → OMS.
 
@@ -421,12 +428,15 @@ webhook:
   allowed_hosts: []               # nama MagicDNS Tailscale bila diakses lewat nama
   max_body_bytes: 2048
   replay_window_s: 300            # selisih timestamp maksimum
-  per_source_per_minute: 10
-  global_per_minute: 30
+  per_source_per_minute: 10       # SEMUA permintaan per alamat, termasuk yang ditolak
+  global_per_minute: 6            # hanya permintaan yang lolos HMAC, dari semua sumber
+  max_wakes_per_day: 10           # giliran agent (wake + monitor yang menyala) per hari UTC
+  max_pipeline_runs_per_day: 4
 ```
 
-Rahasia di `.env` profil (izin 600), minimal 32 karakter; tanpa rahasia yang sah webhook tetap
-mati dan `taos run` memberi tahu:
+Rahasia di `.env` profil (izin 600), minimal 32 karakter dan minimal 10 karakter berbeda
+(`taos doctor` dan `taos run` menolak rahasia lemah); tanpa rahasia yang sah webhook tetap mati
+dan `taos run` memberi tahu:
 
 ```bash
 openssl rand -hex 32            # salin hasilnya; ketik langsung di Pi
@@ -453,7 +463,8 @@ curl -sS -X POST http://127.0.0.1:8788/webhook \
   -H "X-Taos-Signature: sha256=$SIG" \
   --data-binary "$BODY"
 # 202 {"status": "accepted", ...}; 401 = tanda tangan/timestamp salah atau replay;
-# 429 = batas laju; 413 = body terlalu besar; 503 = agent sibuk
+# 429 = batas laju atau sub-budget harian habis; 409 = run pipeline webhook masih berjalan;
+# 413 = body terlalu besar; 503 = agent sibuk / tidak dibangunkan (coba lagi nanti)
 ```
 
 - Timestamp di luar ±`replay_window_s` ditolak; satu tanda tangan hanya diterima sekali (kirim
@@ -463,8 +474,19 @@ curl -sS -X POST http://127.0.0.1:8788/webhook \
   agent tidak mengikuti instruksi di dalamnya. Kode tidak pernah menafsirkannya.
 - Setiap permintaan dicatat di `logs/` (diterima/ditolak + alasan + alamat sumber), tanpa
   rahasia, body, atau note.
+- `note` juga dibersihkan dari tautan (`http://…`, `www.…`) sebelum sampai ke agent.
 - Pengirim di luar Pi (mis. TradingView) tidak bisa menjangkau loopback: pasang relay milik
   Anda di dalam tailnet, atau bind ke IP Tailscale Pi. Jangan pernah membuka port ini ke internet.
+
+**Ketahanan dan sisa risiko DoS.** Server memutus koneksi yang melewati tenggat total 15 detik
+(termasuk klien yang meneteskan header pelan-pelan), membatasi 8 koneksi serentak dan 2 per
+alamat sumber, dan menghitung batas global hanya untuk permintaan yang lolos HMAC, sehingga
+sampah tanpa rahasia dari satu alamat tidak menutup webhook bagi pengirim sah. Sisa risiko yang
+diterima: siapa pun yang bisa menjangkau port (mesin ini atau anggota tailnet) tetap bisa
+menghabiskan kuota per-sumber miliknya sendiri dan memakai 2 slot koneksi; pengirim sah dari
+alamat yang sama ikut terkena. Mitigasinya jaringan: bind loopback (default) atau batasi ACL
+Tailscale ke relay Anda saja. Dashboard memakai penjaga yang sama (tenggat 30 detik, 8 koneksi
+per alamat).
 
 ### Memori agent (F5)
 

@@ -124,6 +124,8 @@ def monitor_waker(
     trades = wanted(Notice("trades", ""), telegram.notify_level)
     notify = telegram.allowed_user_ids if trades else ()
 
+    told: set[str] = set()  # alasan "tidak dibangunkan" yang sudah diberitahukan (anti-spam)
+
     def wake(summary: str, prompt: str) -> tuple[bool, str]:
         _log.warning("%s", summary)
         if desk is None or not telegram.allowed_user_ids:
@@ -131,12 +133,18 @@ def monitor_waker(
             return True, "operator notified (no LLM agent configured)"
         # Satu giliran agent (operator pertama), bukan satu per operator (review #84, M4).
         reason = _call(desk, telegram.allowed_user_ids[0], prompt, restricted=restricted)
+        if reason is None:
+            told.clear()
+            _queue(paths, notify, summary)
+            return True, f"agent woken by {name}"
         if reason == AGENT_BUSY:
             return False, "agent busy; retried on the next run"
-        _queue(
-            paths, notify, summary if reason is None else f"{summary}\nAgent not woken: {reason}"
-        )
-        return True, f"agent not woken: {reason}" if reason else f"agent woken by {name}"
+        # Agent tidak benar-benar dibangunkan (budget habis, tanpa agent terbatas): pemicu tidak
+        # dianggap ditangani, dicoba lagi run berikutnya (review M3); operator diberi tahu sekali.
+        if reason not in told:
+            told.add(reason)
+            _queue(paths, notify, f"{summary}\nAgent not woken: {reason}")
+        return False, f"agent not woken: {reason}; retried on the next run"
 
     return wake
 

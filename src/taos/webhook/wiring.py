@@ -17,20 +17,21 @@ from taos.scheduler.daemon import Waker
 from taos.scheduler.monitor import MonitorJob
 from taos.scheduler.service import Scheduler
 from taos.webhook.dispatch import WebhookDispatcher
-from taos.webhook.protocol import PATH
+from taos.webhook.protocol import PATH, secret_problem
 from taos.webhook.server import WebhookApp, make_webhook_server
 
 _log = logging.getLogger("taos.webhook")
-MIN_SECRET_CHARS = 32
+GENERATE_HINT = "generate one with: openssl rand -hex 32"
 
 
-def webhook_secret(paths: ProfilePaths) -> str | None:
-    """`WEBHOOK_SECRET` dari `.env` profil bila ada dan cukup panjang; None selain itu."""
+def webhook_secret(paths: ProfilePaths) -> tuple[str | None, str]:
+    """(`WEBHOOK_SECRET` bila ada dan cukup kuat, alasan penolakan tanpa isi rahasia)."""
     try:
         secret = load_secrets(paths.env).get("WEBHOOK_SECRET")
     except (SecretsError, KeyError):
-        return None
-    return secret if len(secret) >= MIN_SECRET_CHARS else None
+        return None, f"WEBHOOK_SECRET missing in {paths.env}"
+    problem = secret_problem(secret)
+    return (None, problem) if problem is not None else (secret, "")
 
 
 def serve_webhook(  # noqa: PLR0913 - titik perakitan proses
@@ -45,10 +46,9 @@ def serve_webhook(  # noqa: PLR0913 - titik perakitan proses
     settings = config.webhook
     if not settings.enabled:
         return None
-    secret = webhook_secret(paths)
+    secret, problem = webhook_secret(paths)
     if secret is None:
-        write(f"Webhook off: WEBHOOK_SECRET (>= {MIN_SECRET_CHARS} characters) missing in"
-              f" {paths.env}")  # fmt: skip
+        write(f"Webhook off: {problem}; {GENERATE_HINT}")
         return None
     jobs = scheduler.jobs if scheduler is not None else ()
     monitors = {job.run.name: job.run for job in jobs if isinstance(job.run, MonitorJob)}
