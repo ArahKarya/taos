@@ -546,6 +546,8 @@ def skill_activate_command(
         raise typer.Exit(1) from None
     typer.echo(shown.content)
     typer.echo(f"sha256: {shown.sha256}")
+    for note in shown.notes:
+        typer.echo(f"• {note}")
     if shown.problems:
         for problem in shown.problems:
             typer.echo(f"✗ {problem}")

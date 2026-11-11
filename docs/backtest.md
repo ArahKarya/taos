@@ -122,6 +122,9 @@ initializer. Urutan dan hasil identik dengan `--jobs 1`.
 - Strategi multi-simbol dinilai sebagai satu portofolio (satu ekuitas, satu journal).
 - Strategi `llm_*`: yang dievaluasi adalah versi `script`-nya; itulah baseline FR-EVAL-01. Versi LLM
   harus mengalahkannya setelah biaya LLM lewat A/B di paper/shadow (FR-EVAL-04).
+- Filter `regime` (B52) deterministik dan ikut diputar. Sinyal `event` (model aux) dihapus dari
+  salinan strategi dengan catatan `event signal not backtested`; hasilnya strategi tanpa filter/pemicu
+  event. Strategi yang pemicunya hanya `event` tidak bisa di-backtest.
 - `--json`: semua uang dan rasio berupa string Decimal. `--csv` (sweep): satu baris per kombinasi,
   urut peringkat. `--csv` (walk-forward): satu baris per jendela (`kind=window`: periode, status
   ok/flat/skipped, set terpilih, metrik `train_*` in-sample, metrik `test_*` out-of-sample,

@@ -26,4 +26,10 @@ schedule: "5 */4 * * *"
 
 **Jangan trading:** saat data pasar basi atau kill switch aktif (ditangani Risk Engine).
 
+**Sumber sinyal lain (B52):** `signals:` bisa ditambah filter `regime` (tren/volatilitas/range
+dari candle tertutup, ikut di-backtest) atau `event` (berita/makro dari kanal riset `rss` /
+`calendar` yang diklasifikasi model aux; tidak di-backtest, nonaktif tanpa kunci LLM). Keduanya
+hanya membatasi sisi yang boleh dibuka; ukuran dan stop tetap dihitung kode. Lihat contoh
+`regime-ema-trend-4h`.
+
 Status awal `draft`. Ubah menjadi `status: active` untuk menjalankannya di `taos run`.

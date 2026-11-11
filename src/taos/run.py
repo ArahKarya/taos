@@ -22,6 +22,7 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
+from taos.event_wiring import build_event_source
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
@@ -154,6 +155,9 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     # Ledger eksekusi (FR-SCH-02): slot strategi tidak dijalankan ulang setelah restart (#71).
     ledger = RunLedger.open(paths.state_db)
     stack.callback(ledger.close)
+    # Sumber `event` (B52): tanpa kunci LLM tetap dirakit, tetapi nonaktif (fail-closed).
+    events = build_event_source(paths, config, stack, oms=runtime.oms, strategies=active,
+                                model=model, write=write)  # fmt: skip
     try:
         runner = StrategyRunner(
             ledger=ledger,
@@ -163,6 +167,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
             strategies=active,
             reviewer=agents.review if agents else None,
             full_decider=agents.decide if agents else None,
+            events=events,
         )
     except ValueError as exc:
         raise RunError(f"strategy setup refused: {exc}") from None

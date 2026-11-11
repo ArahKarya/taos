@@ -712,6 +712,38 @@ class MarketDataConfig(BaseModel):
     )
 
 
+class FeedChannelConfig(BaseModel):
+    """Kanal feed riset `rss` / `calendar` (B53): mati secara default, host wajib eksplisit."""
+
+    model_config = _FROZEN
+
+    enabled: bool = Field(default=False, description="aktifkan kanal (feed publik gratis)")
+    allowed_hosts: tuple[HostName, ...] = Field(
+        default=(),
+        max_length=50,
+        description="host HTTPS yang boleh dibaca (persis, tanpa wildcard), mis. feed berita",
+    )
+    max_items: int = Field(default=20, ge=1, le=100, strict=True, description="item maks per feed")
+    max_bytes: int = Field(
+        default=1_048_576, ge=1024, le=5_242_880, strict=True, description="ukuran feed maks"
+    )
+    timeout_s: int = Field(
+        default=20, ge=1, le=60, strict=True, description="tenggat baca feed (detik)"
+    )
+
+    @model_validator(mode="after")
+    def _explicit_hosts(self) -> Self:
+        for host in self.allowed_hosts:
+            try:
+                ipaddress.ip_address(host)
+            except ValueError:
+                continue
+            raise ValueError(f"allowed_hosts: {host} is an IP address; list DNS names")
+        if self.enabled and not self.allowed_hosts:
+            raise ValueError("enabled feed channel needs at least one host in allowed_hosts")
+        return self
+
+
 class ResearchConfig(BaseModel):
     model_config = _FROZEN
 
@@ -724,6 +756,12 @@ class ResearchConfig(BaseModel):
     )
     window_minutes: int = Field(
         default=15, gt=0, le=1440, strict=True, description="panjang jendela anggaran riset"
+    )
+    rss: FeedChannelConfig = Field(
+        default_factory=FeedChannelConfig, description="kanal RSS/Atom terkurasi (B53)"
+    )
+    calendar: FeedChannelConfig = Field(
+        default_factory=FeedChannelConfig, description="kanal kalender makro ICS/JSON (B53)"
     )
 
 

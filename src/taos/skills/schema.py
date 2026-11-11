@@ -1,14 +1,25 @@
 """Frontmatter `SKILL.md` (PRD 11.4) untuk strategi dari pustaka bawaan (F2-8, B18).
 
-Sinyal, stop, dan sizing hanya boleh merujuk blok bawaan; skrip strategi sendiri (`scripts/`)
-menyusul. Semua model frozen dan menolak kunci tak dikenal, agar salah ketik tidak diam-diam
+Sinyal, stop, dan sizing hanya boleh merujuk blok bawaan; skrip strategi tetap tidak dieksekusi
+(B32). Semua model frozen dan menolak kunci tak dikenal, agar salah ketik tidak diam-diam
 mengubah perilaku strategi.
+
+Sumber sinyal (B9, B52): pemicu `script` (ema_cross, rsi_reversion, breakout), filter `regime`
+(deterministik), dan `event` (dari kanal riset, diklasifikasi model aux; filter atau pemicu).
+`regime` dan `event` berperan filter tidak pernah membuka posisi sendiri.
 """
 
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from taos.marketdata.source import TIMEFRAMES
 
@@ -56,7 +67,94 @@ class Breakout(BaseModel):
     lookback: int = Field(ge=2, le=500)
 
 
-SignalSpec = Annotated[EmaCross | RsiReversion | Breakout, Field(discriminator="type")]
+Ratio = Annotated[Decimal, Field(gt=0, lt=1)]
+Side = Literal["long", "short"]
+
+
+class Regime(BaseModel):
+    """Filter regime pasar (B52) dari candle tertutup; tidak pernah membuka posisi sendiri.
+
+    Setiap komponen yang diisi harus setuju (irisan): tren (close vs EMA dan kemiringan EMA)
+    mengizinkan satu arah, volatilitas (peringkat ATR) dan efisiensi gerak (range vs tren)
+    mengizinkan keduanya atau tidak sama sekali.
+    """
+
+    model_config = _STRICT
+    type: Literal["regime"]
+    trend_ema: int | None = Field(default=None, ge=2, le=500)
+    trend_slope_bars: int = Field(default=5, ge=1, le=100)
+    atr_period: int = Field(default=14, ge=2, le=200)
+    vol_lookback: int | None = Field(default=None, ge=10, le=1000)
+    vol_min_pct: Annotated[Decimal, Field(ge=0, le=100, strict=True)] = Decimal(0)
+    vol_max_pct: Annotated[Decimal, Field(ge=0, le=100, strict=True)] = Decimal(100)
+    er_period: int | None = Field(default=None, ge=2, le=500)
+    er_min: Annotated[Ratio, Field(strict=True)] = Decimal("0.3")
+
+    @field_validator("vol_min_pct", "vol_max_pct", "er_min", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> object:
+        return _decimal_text(value)
+
+    @model_validator(mode="after")
+    def _usable(self) -> "Regime":
+        if self.trend_ema is None and self.vol_lookback is None and self.er_period is None:
+            raise ValueError("regime needs at least one of trend_ema, vol_lookback, er_period")
+        if self.vol_min_pct >= self.vol_max_pct:
+            raise ValueError("regime needs vol_min_pct < vol_max_pct")
+        return self
+
+
+class EventSource(BaseModel):
+    """Feed riset publik untuk sumber `event`; host-nya wajib ada di allowlist kanal (B53)."""
+
+    model_config = _STRICT
+    channel: Literal["rss", "calendar"]
+    url: str = Field(pattern=r"^https://[A-Za-z0-9.-]+(/[^\s]*)?$", max_length=500)
+
+
+class EventSignal(BaseModel):
+    """Berita/makro yang diklasifikasi model aux (B52). Hanya filter atau pemicu: ukuran dan
+    stop tetap dihitung kode, order tetap lewat RiskEngine -> OMS. Event kedaluwarsa, tanpa kunci
+    LLM, atau budget habis = sumber nonaktif dan strategi tidak masuk (fail-closed)."""
+
+    model_config = _STRICT
+    type: Literal["event"]
+    role: Literal["filter", "trigger"] = "filter"
+    sources: tuple[EventSource, ...] = Field(min_length=1, max_length=5)
+    # Masuk ke prompt klasifikasi: pola sempit, bukan teks bebas.
+    topic: str = Field(default="", max_length=120, pattern=r"^[A-Za-z0-9 ,./()_-]*$")
+    min_confidence: Annotated[Decimal, Field(gt=0, le=1, strict=True)] = Decimal("0.6")
+    ttl_minutes: int = Field(default=240, ge=5, le=1440)
+    refresh_minutes: int = Field(default=60, ge=5, le=1440)
+
+    @field_validator("min_confidence", mode="before")
+    @classmethod
+    def _no_float(cls, value: object) -> object:
+        return _decimal_text(value)
+
+
+def _decimal_text(value: object) -> object:
+    """Angka rasio dari YAML/JSON: int dan teks diterima, float ditolak (CLAUDE.md aturan 3)."""
+    if isinstance(value, (bool, float)):
+        raise ValueError("use a quoted decimal string, not a float")
+    if isinstance(value, (int, str)):
+        try:
+            return Decimal(str(value).strip())
+        except ArithmeticError:
+            raise ValueError("not a decimal number") from None
+    return value
+
+
+ScriptSignal = EmaCross | RsiReversion | Breakout
+AnySignal = ScriptSignal | Regime | EventSignal
+SignalSpec = Annotated[AnySignal, Field(discriminator="type")]
+
+
+def is_filter(signal: AnySignal) -> bool:
+    """Filter hanya membatasi sisi yang boleh DIBUKA; tidak pernah memicu masuk atau keluar."""
+    return isinstance(signal, Regime) or (
+        isinstance(signal, EventSignal) and signal.role == "filter"
+    )
 
 
 class AtrStop(BaseModel):
@@ -128,6 +226,17 @@ class StrategySpec(BaseModel):
             raise ValueError(f"timeframe must be one of {', '.join(sorted(TIMEFRAMES))}")
         return self
 
+    @model_validator(mode="after")
+    def _has_trigger(self) -> "StrategySpec":
+        if all(is_filter(s) for s in self.signals):
+            raise ValueError(
+                "signals need at least one trigger (ema_cross, rsi_reversion, breakout, or an"
+                " event with role: trigger); regime and event filters never open a position"
+            )
+        if sum(isinstance(s, EventSignal) for s in self.signals) > 1:
+            raise ValueError("at most one event signal per strategy (LLM cost)")
+        return self
+
     @property
     def lookback(self) -> int:
         """Jumlah candle tertutup yang dibutuhkan semua blok untuk satu keputusan."""
@@ -137,9 +246,24 @@ class StrategySpec(BaseModel):
         return max(needs) + 2
 
 
-def _signal_lookback(signal: EmaCross | RsiReversion | Breakout) -> int:
+def _signal_lookback(signal: AnySignal) -> int:
     if isinstance(signal, EmaCross):
         return signal.slow + 1
     if isinstance(signal, RsiReversion):
         return signal.period + 2
-    return signal.lookback + 1
+    if isinstance(signal, Breakout):
+        return signal.lookback + 1
+    if isinstance(signal, Regime):
+        return _regime_lookback(signal)
+    return 1  # event tidak membaca candle
+
+
+def _regime_lookback(spec: Regime) -> int:
+    needs = [1]
+    if spec.trend_ema is not None:
+        needs.append(spec.trend_ema + spec.trend_slope_bars + 1)
+    if spec.vol_lookback is not None:
+        needs.append(spec.atr_period + spec.vol_lookback + 1)
+    if spec.er_period is not None:
+        needs.append(spec.er_period + 1)
+    return max(needs)
