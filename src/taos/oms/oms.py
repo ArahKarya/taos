@@ -25,9 +25,12 @@ from taos.domain.types import (
     Position,
     VenueAck,
 )
+from taos.oms import closing
 from taos.oms.ids import client_order_id
 from taos.oms.journal import WIB, OmsJournal, OrderRecord
 from taos.oms.loss_limits import enforce_loss_limits
+from taos.oms.perp_events import sync_perp_events
+from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
@@ -204,6 +207,7 @@ class Oms:
             limit_price=intent.limit_price,
             trigger_price=intent.trigger_price,
             reduce_only=intent.reduce_only,
+            leverage=intent.leverage,
         )
         try:
             ack = self.venue.place(request)
@@ -309,99 +313,23 @@ class Oms:
         reason: str,
         signal_id: str | None = None,
     ) -> SubmitResult | None:
-        with self._lock:
-            self.sync()  # status order dan saldo terkini sebelum menghitung qty
-            position = self.journal.position(venue, symbol)
-            if position is None or position.qty <= 0:
-                return None
-            if not self.venue.is_tradable(symbol):
-                # Jangan batalkan stop yang masih bekerja jika penutupan tidak bisa dieksekusi.
-                _log.error("cannot close %s now: venue not tradable; keeping its stop", symbol)
-                return None
-            self.cancel_reducing(venue, symbol)
-            rules = self.venue.market_rules(symbol)
-            qty = closable_qty(position, self._taos_free(rules.base), rules)
-            if qty <= 0:
-                return None
-            intent = OrderIntent(
-                venue=venue,
-                symbol=symbol,
-                side="sell",
-                type="market",
-                qty=qty,
-                reduce_only=True,
-                origin=origin,
-                strategy_id=position.strategy_id or "",
-                signal_id=signal_id,
-                rationale=reason,
-            )
-            result = self.submit(intent, role="close")
-            if not result.accepted:
-                # Penutupan gagal setelah stop dibatalkan: pasang stop lagi (review silang B15).
-                self.protect(venue, symbol)
-            return result
+        return closing.close_position(
+            self, venue, symbol, origin=origin, reason=reason, signal_id=signal_id
+        )
 
     def reduce_position(
         self, venue: str, symbol: str, qty: Decimal, *, origin: Origin, reason: str
     ) -> SubmitResult | None:
-        """Kurangi sebagian posisi: batalkan stop, jual, lalu stop dipasang ulang untuk sisanya."""
-        with self._lock:
-            self.sync()
-            position = self.journal.position(venue, symbol)
-            if position is None or position.qty <= 0:
-                return None
-            self.cancel_reducing(venue, symbol)
-            rules = self.venue.market_rules(symbol)
-            amount = floor_to_step(
-                min(qty, closable_qty(position, self._taos_free(rules.base), rules)),
-                rules.lot_size,
-            )
-            if amount <= 0:
-                self.protect(venue, symbol)
-                return None
-            intent = OrderIntent(
-                venue=venue,
-                symbol=symbol,
-                side="sell",
-                type="market",
-                qty=amount,
-                reduce_only=True,
-                origin=origin,
-                strategy_id=position.strategy_id or "",
-                rationale=reason,
-            )
-            result = self.submit(intent, role="close")
-            self.protect(venue, symbol)  # sisa posisi mendapat stop dengan ukuran baru
-            return result
+        """Kurangi sebagian posisi: batalkan stop, tutup sebagian, stop dipasang ulang."""
+        return closing.reduce_position(self, venue, symbol, qty, origin=origin, reason=reason)
 
     def move_stop(self, venue: str, symbol: str, new_stop: Decimal) -> MoveStopResult:
-        """Geser stop posisi long. Hanya boleh mengetatkan (B9, FR-TOOL-06)."""
-        with self._lock:
-            position = self.journal.position(venue, symbol)
-            if position is None or position.qty <= 0:
-                return MoveStopResult(False, "no open position")
-            rules = self.venue.market_rules(symbol)
-            target = round_price(new_stop, rules.tick_size, side="sell")
-            old = position.stop_price
-            if old is not None and target <= old:
-                return MoveStopResult(False, f"stop {target} would loosen the current {old}", old)
-            quote = self.builder.market_quote(symbol)
-            if quote is None or (self._clock() - quote.source_ts).total_seconds() > (
-                self.builder.max_price_age_s
-            ):
-                # Bid basi bisa lebih tinggi dari pasar: stop baru langsung tersentuh (review B15).
-                return MoveStopResult(False, "no fresh price; stop not moved", old)
-            if target >= quote.bid:
-                return MoveStopResult(False, "new stop must be below the bid (outside spread)", old)
-            with self.journal.transaction() as conn:
-                stop_id = self.journal.stop_order_id(venue, symbol)
-                self.journal.save_position(
-                    conn, replace(position, stop_price=target), stop_order_id=stop_id
-                )
-            if position.stop_mode != "guardian":
-                # Stop native lama dibatalkan dan dipasang ulang di harga baru.
-                self.protect(venue, symbol)
-            return MoveStopResult(True, "moved", old, target)
+        """Geser stop posisi; hanya boleh mengetatkan (B9, FR-TOOL-06, B36)."""
+        return closing.move_stop(self, venue, symbol, new_stop)
+
+    @property
+    def clock(self) -> Callable[[], datetime]:
+        return self._clock
 
     # --- sinkronisasi fill -----------------------------------------------------------------
 
@@ -434,6 +362,8 @@ class Oms:
                     continue
                 if self._apply_fill(record, fill) and record.role == "entry":
                     entries.add(record.symbol)
+            # Perps (F6): funding dan likuidasi bukan fill order TAOS (event venue).
+            sync_perp_events(self.journal, self.venue, self.venue.name)
             self._refresh_statuses()
             for symbol in sorted(entries):
                 self.protect(self.venue.name, symbol)
@@ -449,7 +379,7 @@ class Oms:
         with self._lock:
             name = self.venue.name
             active = self.journal.active_orders(name)
-            positions = [p for p in self.journal.positions() if p.venue == name and p.qty > 0]
+            positions = [p for p in self.journal.positions() if p.venue == name and p.qty != 0]
             if not active and not positions and not self._fills_pending:
                 return False
             changed = self._fills_pending or self._refresh_statuses()
@@ -473,7 +403,7 @@ class Oms:
         if self._protecting:
             return
         for position in self.journal.positions():
-            if position.venue != self.venue.name or position.qty <= 0:
+            if position.venue != self.venue.name or position.qty == 0:
                 continue
             if position.stop_mode == "guardian":
                 continue
@@ -486,21 +416,29 @@ class Oms:
         if record is None or record.status not in ACTIVE:
             return False
         rules = self.venue.market_rules(position.symbol)
-        return record.remaining == floor_to_step(position.qty, rules.lot_size)
+        return record.remaining == floor_to_step(abs(position.qty), rules.lot_size)
 
     def _apply_fill(self, record: OrderRecord, fill: Fill) -> bool:
         rules = self.venue.market_rules(record.symbol)
         # Saldo venue dibaca SEBELUM transaksi: tidak ada panggilan jaringan selama journal
         # terkunci (F3-3). Hanya entry beli yang mungkin menggabungkan dust.
+        perp = self.venue.capabilities().perp
         held = (
-            self._base_total(rules.base) if fill.side == "buy" and record.role == "entry" else None
+            self._base_total(rules.base)
+            if fill.side == "buy" and record.role == "entry" and not perp
+            else None
         )
         with self.journal.transaction() as conn:
             if not self.journal.record_fill(conn, record.id, fill):
                 return False
             current = self.journal.position(record.venue, record.symbol)
-            base = self._with_dust(conn, record, current, fill, rules=rules, held=held)
-            update = apply_fill(base, fill, rules, venue=record.venue)
+            if perp:  # perps: qty bertanda, tanpa dust/fee base (F6, B36)
+                update = apply_perp_fill(current, fill, venue=record.venue,
+                                         leverage=record.leverage,
+                                         maintenance=rules.maintenance_margin)  # fmt: skip
+            else:
+                base = self._with_dust(conn, record, current, fill, rules=rules, held=held)
+                update = apply_fill(base, fill, rules, venue=record.venue)
             position = update.position
             if record.role == "entry":
                 position = _with_entry_stop(position, record)
@@ -517,9 +455,16 @@ class Oms:
                 position,
                 dust_qty=update.dust_qty,
                 dust_cost=update.dust_cost,
-                stop_order_id=stop_id if position.qty > 0 else None,
+                stop_order_id=stop_id if position.qty != 0 else None,
             )
         return True
+
+    def closable(self, position: Position, rules: MarketRules) -> Decimal:
+        """Qty yang bisa ditutup. Spot: dibatasi saldo base milik TAOS (B22). Perps: posisi
+        bertanda di venue margin, tanpa saldo base (F6)."""
+        if self.venue.capabilities().perp:
+            return floor_to_step(abs(position.qty), rules.lot_size)
+        return closable_qty(position, self._taos_free(rules.base), rules)
 
     def _taos_free(self, asset: str) -> Decimal:
         """Saldo bebas yang boleh dijual TAOS: saldo venue dikurangi baseline milik operator (B22).
@@ -636,7 +581,7 @@ class Oms:
 
     def _protect(self, venue: str, symbol: str) -> None:
         position = self.journal.position(venue, symbol)
-        if position is None or position.qty <= 0:
+        if position is None or position.qty == 0:
             return
         if position.stop_price is None:
             self._emergency_close(position, "position has no stop price")
@@ -677,16 +622,17 @@ class Oms:
     def _place_native_stop(self, position: Position) -> bool:
         assert position.stop_price is not None  # noqa: S101
         rules = self.venue.market_rules(position.symbol)
-        qty = closable_qty(position, self._taos_free(rules.base), rules)
+        qty = self.closable(position, rules)
         if qty <= 0:
             return False
+        side = position.closing_side
         intent = OrderIntent(
             venue=position.venue,
             symbol=position.symbol,
-            side="sell",
+            side=side,
             type="stop_market",
             qty=qty,
-            trigger_price=round_price(position.stop_price, rules.tick_size, side="sell"),
+            trigger_price=round_price(position.stop_price, rules.tick_size, side=side),
             reduce_only=True,
             origin="guardian",
             strategy_id=position.strategy_id or "",
@@ -794,7 +740,10 @@ def _with_entry_stop(position: Position, record: OrderRecord) -> Position:
     if stop is None:
         return position
     current = position.stop_price
-    tighter = stop if current is None else max(current, stop)
+    if current is None:
+        return replace(position, stop_price=stop)
+    # Lebih ketat = lebih dekat harga: lebih tinggi untuk long, lebih rendah untuk short (B36).
+    tighter = min(current, stop) if position.qty < 0 else max(current, stop)
     return replace(position, stop_price=tighter)
 
 

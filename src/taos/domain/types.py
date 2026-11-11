@@ -111,9 +111,15 @@ class MarketRules:
     lot_size: Decimal
     min_qty: Decimal
     min_notional: Decimal
+    # Perps (F6): maintenance margin rate dan leverage maks dari venue; spot tidak memakainya.
+    maintenance_margin: Decimal = Decimal("0.005")
+    max_leverage: Decimal | None = None
 
     def __post_init__(self) -> None:
-        _require_decimals(self, "tick_size", "lot_size", "min_qty", "min_notional")
+        _require_decimals(
+            self, "tick_size", "lot_size", "min_qty", "min_notional", "maintenance_margin",
+            "max_leverage",
+        )  # fmt: skip
         for name in ("tick_size", "lot_size"):
             if getattr(self, name) <= 0:
                 raise ValueError(f"{name} must be > 0")
@@ -166,6 +172,11 @@ class Position:
 
     def notional(self, price: Decimal) -> Decimal:
         return abs(self.qty) * price
+
+    @property
+    def closing_side(self) -> Literal["buy", "sell"]:
+        """Sisi order yang mengurangi posisi: jual untuk long, beli untuk short (B36)."""
+        return "buy" if self.qty < 0 else "sell"
 
     def unrealized_pnl(self, price: Decimal) -> Decimal:
         return (price - self.avg_entry) * self.qty

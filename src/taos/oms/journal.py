@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Literal, cast
+from typing import TYPE_CHECKING, Literal, cast
 
 from taos.domain.types import (
     Fill,
@@ -28,6 +28,9 @@ from taos.domain.types import (
 from taos.journal.decimal_codec import from_db, from_db_optional, to_db, to_db_optional
 from taos.oms.state_machine import ACTIVE, check_transition
 from taos.risk.engine import RiskDecision
+
+if TYPE_CHECKING:
+    from taos.venues.base import PerpEvent
 
 _ZERO = Decimal(0)
 _log = logging.getLogger("taos.oms")
@@ -57,6 +60,7 @@ class OrderRecord:
     strategy_id: str | None
     attached_stop_loss: Decimal | None
     created_at: datetime
+    leverage: Decimal | None = None  # perps (F6): leverage intent pembuka
 
     @property
     def remaining(self) -> Decimal:
@@ -304,6 +308,22 @@ class OmsJournal:
         ).fetchone()
         return datetime.fromisoformat(row[0]) if row and row[0] else None
 
+    def record_perp_event(self, conn: sqlite3.Connection, event: "PerpEvent") -> bool:
+        """Catat event funding/likuidasi venue (F6); False bila sudah tercatat (idempoten)."""
+        cursor = conn.execute(
+            "INSERT OR IGNORE INTO perp_events (id, venue, symbol, kind, qty, price, amount,"
+            " period, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (event.id, event.venue, event.symbol, event.kind, to_db(event.qty),
+             to_db(event.price), to_db(event.amount), event.period, event.at.isoformat()),
+        )  # fmt: skip
+        return cursor.rowcount == 1
+
+    def last_perp_event_at(self, venue: str) -> datetime | None:
+        row = self.connection.execute(
+            "SELECT MAX(at) FROM perp_events WHERE venue = ?", (venue,)
+        ).fetchone()
+        return datetime.fromisoformat(row[0]) if row and row[0] else None
+
     def position(self, venue: str, symbol: str) -> Position | None:
         rows = self._positions("venue = ? AND symbol = ?", (venue, symbol))
         return rows[0] if rows else None
@@ -382,8 +402,8 @@ class OmsJournal:
         order_id: str,
         at: datetime,
     ) -> None:
-        held = before is not None and before.qty > 0
-        if not held and after.qty > 0:
+        held = before is not None and before.qty != 0  # long atau short (F6)
+        if not held and after.qty != 0:
             # Baris terbuka yang basi (posisi sudah flat tanpa tercatat) ditutup tanpa PnL.
             conn.execute(
                 "UPDATE trades SET closed_at = ?, realized_pnl = '0' WHERE venue = ?"
@@ -403,7 +423,7 @@ class OmsJournal:
                     to_db(after.realized_pnl),
                 ),
             )
-        elif held and after.qty <= 0:
+        elif held and after.qty == 0:
             row = conn.execute(
                 "SELECT id, realized_at_open FROM trades WHERE venue = ? AND symbol = ?"
                 " AND closed_at IS NULL",
@@ -668,7 +688,7 @@ _ORDER_SELECT = (
     "SELECT o.id, o.intent_id, o.client_order_id, o.role, o.status, i.venue, i.symbol,"
     " i.side, i.type, o.qty, o.filled_qty, o.net_qty, o.avg_price, o.price_ref,"
     " i.limit_price, i.trigger_price, i.reduce_only, i.origin, i.strategy_id,"
-    " i.attached_stop_loss, o.created_at"
+    " i.attached_stop_loss, o.created_at, i.leverage"
     " FROM orders o JOIN order_intents i ON i.id = o.intent_id WHERE "
 )
 _ACTIVE_SQL = "o.status IN (" + ",".join(f"'{s}'" for s in sorted(ACTIVE)) + ")"
@@ -722,4 +742,5 @@ def _order_record(row: tuple[object, ...]) -> OrderRecord:
         strategy_id=cast("str | None", row[18]),
         attached_stop_loss=opt(19),
         created_at=datetime.fromisoformat(str(row[20])),
+        leverage=opt(21),
     )

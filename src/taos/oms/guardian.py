@@ -55,7 +55,7 @@ class StopGuardian:
             positions = self._oms.journal.positions()
             seen: set[str] = set()
             for position in positions:
-                if position.qty <= 0:
+                if position.qty == 0:
                     continue
                 seen.add(position.symbol)
                 try:
@@ -89,10 +89,13 @@ class StopGuardian:
             self._watchdog(position, "guardian price feed is stale", since=since)
             return
         self._unprotected_since.pop(position.symbol, None)
-        if quote.bid > position.stop_price:
+        # Long keluar saat bid turun ke stop; short saat ask naik ke stop (B36).
+        price = quote.ask if position.qty < 0 else quote.bid
+        hit = price >= position.stop_price if position.qty < 0 else price <= position.stop_price
+        if not hit:
             return
-        self._oms.journal.guardian_event(position, "triggered", quote.bid)
-        self._close(position, "guardian stop hit", quote.bid)
+        self._oms.journal.guardian_event(position, "triggered", price)
+        self._close(position, "guardian stop hit", price)
 
     def _has_valid_native_stop(self, position: Position) -> bool:
         if position.stop_mode != "native":

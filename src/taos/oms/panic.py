@@ -68,7 +68,7 @@ def _cancel_opening(oms: Oms) -> int:
 def _close_all(oms: Oms) -> int:
     closed = 0
     for position in oms.journal.positions():
-        if position.venue != oms.venue.name or position.qty <= 0:
+        if position.venue != oms.venue.name or position.qty == 0:
             continue
         try:
             result = oms.close_position(
@@ -91,7 +91,7 @@ def _close_all(oms: Oms) -> int:
 
 def open_positions(oms: Oms) -> int:
     with oms.lock:
-        return sum(1 for p in oms.journal.positions() if p.venue == oms.venue.name and p.qty > 0)
+        return sum(1 for p in oms.journal.positions() if p.venue == oms.venue.name and p.qty != 0)
 
 
 class KillSwitchMonitor:

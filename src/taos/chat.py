@@ -265,9 +265,9 @@ def _sensitive(trading: TradingContext) -> Callable[[], tuple[str, ...]]:
     def values() -> tuple[str, ...]:
         oms = trading.oms
         with oms.lock:
-            positions = [p for p in oms.journal.positions() if p.qty > 0]
+            positions = [p for p in oms.journal.positions() if p.qty != 0]
             orders = oms.journal.active_orders()
-        quantities = [p.qty for p in positions] + [o.remaining for o in orders]
+        quantities = [abs(p.qty) for p in positions] + [o.remaining for o in orders]
         return tuple(format(q.normalize(), "f") for q in quantities if q > 0)
 
     return values
