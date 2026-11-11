@@ -39,6 +39,7 @@ from taos.skills.loader import Strategy
 from taos.skills.runner import CLOSE_MARGIN, StrategyRunner
 from taos.venues.base import VenueCapabilities
 from taos.venues.paper import PaperVenue
+from taos.venues.paper_perp import PaperPerpVenue
 
 __all__ = ["BacktestData", "BacktestError", "BacktestOptions", "BacktestResult", "run_backtest"]
 
@@ -95,16 +96,7 @@ class _Simulation:
             data.candles, data.rules, self._clock, slippage_bps=options.slippage_bps
         )
         self._name = paper_venue_name(config)
-        self._venue = PaperVenue(
-            self._name,
-            self._market,
-            conn,
-            capabilities=VenueCapabilities(
-                native_stop=paper_native_stop(config.venues[self._name].exchange)
-            ),
-            fee_bps=options.fee_bps,
-            clock=self._clock,
-        )
+        self._venue = self._build_venue(conn)
         self._venue.seed_balance(config.base_currency, config.equity_allocation)
         self._oms = self._build_oms(conn)
         self._guardian = StopGuardian(
@@ -119,6 +111,17 @@ class _Simulation:
         self._tracker = TradeTracker(self._oms, self._venue, self._clock, strategy.spec.symbols)
         self._rejections: list[Rejection] = []
         self._signals = 0
+
+    def _build_venue(self, conn: sqlite3.Connection) -> PaperVenue:
+        venue = self._config.venues[self._name]
+        native = paper_native_stop(venue.exchange)
+        if venue.market == "perp":
+            # Perps (F6): leverage, short, likuidasi. Funding historis tidak disimulasikan (0).
+            return PaperPerpVenue(self._name, self._market, conn, native_stop=native,
+                                  fee_bps=self._options.fee_bps, clock=self._clock)  # fmt: skip
+        return PaperVenue(self._name, self._market, conn,
+                          capabilities=VenueCapabilities(native_stop=native),
+                          fee_bps=self._options.fee_bps, clock=self._clock)  # fmt: skip
 
     def _build_oms(self, conn: sqlite3.Connection) -> Oms:
         config = self._config
@@ -192,10 +195,17 @@ class _Simulation:
         self._clock.now = open_time + self._span - _INTRABAR
         touched = False
         for symbol, bar in bars.items():
-            trigger = self._stop_level(symbol)
-            # Bid simulasi = harga x (1 - slippage): sama dengan aturan trigger paper venue.
-            if trigger is not None and bar.low * (1 - self._slip) <= trigger:
+            level = self._stop_level(symbol)
+            if level is None:
+                continue
+            trigger, long = level
+            # Bid/ask simulasi = harga x (1 -/+ slippage): sama dengan aturan trigger paper venue.
+            # Short (F6): stop beli tersentuh saat ask naik ke trigger, di high candle.
+            if long and bar.low * (1 - self._slip) <= trigger:
                 self._market.set_price(symbol, min(trigger, bar.open))
+                touched = True
+            elif not long and bar.high * (1 + self._slip) >= trigger:
+                self._market.set_price(symbol, max(trigger, bar.open))
                 touched = True
         if touched:
             self._settle()
@@ -215,16 +225,18 @@ class _Simulation:
         self._guardian.tick()
         self._tracker.observe()
 
-    def _stop_level(self, symbol: str) -> Decimal | None:
+    def _stop_level(self, symbol: str) -> tuple[Decimal, bool] | None:
+        """Harga trigger stop dan apakah posisinya long."""
         journal = self._oms.journal
         position = journal.position(self._name, symbol)
-        if position is None or position.qty <= 0:
+        if position is None or position.qty == 0:
             return None
+        trigger = position.stop_price
         if position.stop_mode == "native":
             stop_id = journal.stop_order_id(self._name, symbol)
             record = journal.order(stop_id) if stop_id else None
-            return record.trigger_price if record else None
-        return position.stop_price
+            trigger = record.trigger_price if record else None
+        return None if trigger is None else (trigger, position.qty > 0)
 
     # --- hasil -----------------------------------------------------------------------------
 
@@ -292,6 +304,8 @@ class _Simulation:
                     f"{symbol}: {dust} leftover dust worth {(dust * price).quantize(_CENT)}"
                     " is included in equity but not in trade PnL"
                 )
+        if isinstance(self._venue, PaperPerpVenue):
+            warnings.append("perps: historical funding is not simulated (charged 0)")
         kill = self._oms.killswitch.state()
         if kill.active_for(self._name):
             warnings.append("kill switch tripped during the backtest; later entries were refused")

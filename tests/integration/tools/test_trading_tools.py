@@ -117,7 +117,8 @@ def test_model_cannot_supply_origin_limits_or_config(harness: Harness, field: st
 
 
 def test_no_tool_schema_accepts_privileged_fields(harness: Harness) -> None:
-    forbidden = {"origin", "venue", "config", "allowlist", "kill", "leverage"}
+    # `leverage` per order sah sejak F6 (spec F6-5): hanya usulan, dibatasi R11 Risk Engine.
+    forbidden = {"origin", "venue", "config", "allowlist", "kill", "max_leverage"}
     for spec in harness.registry.view(TRADING_TOOLSETS).specs():
         properties = set(spec.parameters.get("properties", {}))  # type: ignore[union-attr]
         assert not properties & forbidden, spec.name

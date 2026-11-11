@@ -20,7 +20,10 @@ from taos.marketdata.source import TIMEFRAMES
 from taos.oms.journal import SignalRecord
 from taos.oms.oms import Oms
 from taos.skills.library import (
+    Direction,
+    Side,
     SignalOutcome,
+    bullish_holds,
     combine,
     evaluate_signal,
     exit_holds,
@@ -70,6 +73,7 @@ class Candidate:
     qty: Decimal
     rationale: str
     strategy_id: str = ""  # untuk alokasi biaya review ke strategi (FR-EVAL-03)
+    side: Side = "long"
 
 
 @dataclass(frozen=True)
@@ -307,16 +311,17 @@ class StrategyRunner:
         outcome = self._with_exit_state(
             strategy, symbol, combine([evaluate_signal(s, closed) for s in spec.signals]), closed
         )
-        skip = self._skip_reason(strategy_id, symbol, outcome, watch=spec.status == "watch")
-        if skip is not None:
-            return StepResult(spec.name, symbol, *skip)
-        step = _Step(strategy, strategy_id, symbol, "", outcome, closed)
+        action = self._action(strategy, strategy_id, symbol, outcome)
+        if isinstance(action, tuple):
+            return StepResult(spec.name, symbol, *action)
+        # Arah yang dicatat = aksi: long/short = buka, flat = tutup (apa pun sisinya).
+        step = _Step(strategy, strategy_id, symbol, "", replace(outcome, direction=action), closed)
         with self._oms.lock:
             signal_id = self._oms.journal.record_signal(self._signal_record(step))
         if signal_id is None:
             return StepResult(spec.name, symbol, "duplicate", self._key(step))
         step = replace(step, signal_id=signal_id)
-        if outcome.direction == "flat":
+        if action == "flat":
             return self._exit(step)
         if spec.decision_mode == "llm_full" and self._full_decider is not None:
             detail = self._full_decider(strategy, symbol, outcome, signal_id)
@@ -326,36 +331,61 @@ class StrategyRunner:
     def _with_exit_state(
         self, strategy: Strategy, symbol: str, outcome: SignalOutcome, closed: list[Candle]
     ) -> SignalOutcome:
-        """Saat memegang posisi, kondisi keluar yang masih berlaku menjadi sinyal flat."""
-        if outcome.direction == "flat":
+        """Saat memegang posisi, kondisi keluar yang masih berlaku menjadi sinyal keluar:
+        `flat` untuk long, `long` (bullish) untuk short (F6)."""
+        held = self._held_side(symbol)
+        if held is None:
             return outcome
-        with self._oms.lock:
-            position = self._oms.journal.position(self._venue, symbol)
-        if position is None or position.qty <= 0:
+        against: Direction = "flat" if held == "long" else "long"
+        if outcome.direction == against:
             return outcome
+        check = exit_holds if held == "long" else bullish_holds
         for spec in strategy.spec.signals:
-            reason = exit_holds(spec, closed)
+            reason = check(spec, closed)
             if reason is not None:
-                return SignalOutcome("flat", reason)
+                return SignalOutcome(against, reason)
         return outcome
 
-    def _skip_reason(
-        self, strategy_id: str, symbol: str, outcome: SignalOutcome, *, watch: bool = False
-    ) -> tuple[StepStatus, str] | None:
-        if outcome.direction is None:
-            return "no_signal", outcome.rationale
-        if watch and outcome.direction == "long":
-            # Kurator menaruhnya di watch (B28): posisi lama boleh ditutup, posisi baru tidak.
-            return "ignored", "watch: exits only"
+    def _held_side(self, symbol: str) -> Side | None:
         with self._oms.lock:
             position = self._oms.journal.position(self._venue, symbol)
-        holding = position is not None and position.qty > 0
-        if (outcome.direction == "long") == holding:
-            return "ignored", f"{outcome.direction}; holding={holding}"
-        if position is not None and holding and position.strategy_id != strategy_id:
+        if position is None or position.qty == 0:
+            return None
+        return "long" if position.qty > 0 else "short"
+
+    def _action(
+        self, strategy: Strategy, strategy_id: str, symbol: str, outcome: SignalOutcome
+    ) -> Direction | tuple[StepStatus, str]:
+        """Terjemahkan sinyal menjadi aksi: buka long/short, tutup (`flat`), atau dilewati."""
+        if outcome.direction is None:
+            return "no_signal", outcome.rationale
+        with self._oms.lock:
+            position = self._oms.journal.position(self._venue, symbol)
+        if position is not None and position.qty != 0:
+            if (outcome.direction == "flat") != (position.qty > 0):
+                return "ignored", f"{outcome.direction}; holding {position.side}"
             # Strategi hanya menutup posisi miliknya sendiri, bukan milik operator/agent lain.
-            return "ignored", "position belongs to another owner"
-        return None
+            owned = position.strategy_id == strategy_id
+            return "flat" if owned else ("ignored", "position belongs to another owner")
+        opening: Direction = "long" if outcome.direction == "long" else "short"
+        allowed = self._allowed_sides(strategy)
+        if opening not in allowed:
+            return "ignored", f"{outcome.direction}; holding=False; sides={sorted(allowed)}"
+        if strategy.spec.status == "watch":
+            # Kurator menaruhnya di watch (B28): posisi lama boleh ditutup, posisi baru tidak.
+            return "ignored", "watch: exits only"
+        return opening
+
+    def _perp(self) -> bool:
+        with self._oms.lock:
+            return self._oms.venue.capabilities().perp
+
+    def _allowed_sides(self, strategy: Strategy) -> frozenset[str]:
+        sides = strategy.spec.sides
+        wanted = {"long", "short"} if sides == "both" else {sides}
+        if not self._perp():
+            wanted.discard("short")  # spot tidak bisa short (B36: hanya perps)
+        return frozenset(wanted)
 
     def _key(self, step: "_Step") -> str:
         candle = step.closed[-1].open_time.isoformat()
@@ -395,10 +425,12 @@ class StrategyRunner:
             if isinstance(reviewed, str):
                 return step.result("reviewed_out", reviewed)
             candidate = reviewed
+        perp = self._perp()
         intent = OrderIntent(
             venue=self._venue,
             symbol=step.symbol,
-            side="buy",
+            side="buy" if candidate.side == "long" else "sell",
+            leverage=step.strategy.spec.leverage if perp else None,
             type="market",
             qty=candidate.qty,
             attached_stop_loss=candidate.stop,
@@ -417,12 +449,14 @@ class StrategyRunner:
             return "no price"
         with self._oms.lock:
             rules = self._oms.venue.market_rules(step.symbol)
-        entry = quote.ask
+        side: Side = "short" if step.outcome.direction == "short" else "long"
+        entry = quote.ask if side == "long" else quote.bid
         try:
-            raw_stop = stop_price(spec.stop, entry, step.closed)
-            stop = round_price(raw_stop, rules.tick_size, side="sell")
+            raw_stop = stop_price(spec.stop, entry, step.closed, side)
+            # Stop jual (long) dibulatkan naik, stop beli (short) turun: terpicu lebih awal.
+            stop = round_price(raw_stop, rules.tick_size, side="sell" if side == "long" else "buy")
             equity = self._oms.snapshot().equity
-            sized = position_size(spec.sizing, equity=equity, entry=entry, stop=stop)
+            sized = position_size(spec.sizing, equity=equity, entry=entry, stop=stop, side=side)
         except ValueError as exc:
             return str(exc)
         limits = self._oms.limits_for(step.strategy_id).config
@@ -430,10 +464,9 @@ class StrategyRunner:
         qty = floor_to_step(min(sized, cap), rules.lot_size)
         if qty <= 0:
             return "size rounds to zero"
-        rationale = f"{spec.name}: {step.outcome.rationale}; stop {stop}; size {qty}"
-        return Candidate(
-            spec.name, step.symbol, step.signal_id, entry, stop, qty, rationale, step.strategy_id
-        )
+        rationale = f"{spec.name}: {side} {step.outcome.rationale}; stop {stop}; size {qty}"
+        return Candidate(spec.name, step.symbol, step.signal_id, entry, stop, qty, rationale,
+                         step.strategy_id, side)  # fmt: skip
 
     def _lot(self, symbol: str) -> Decimal:
         with self._oms.lock:
@@ -471,9 +504,16 @@ def _apply_review(candidate: Candidate, review: Review, lot: Decimal) -> Candida
         return "reviewed size rounds to zero"
     stop = candidate.stop
     tighter = review.tighter_stop
-    if tighter is not None and candidate.stop < tighter < candidate.entry:
+    if tighter is not None and _tightens(candidate, tighter):
         stop = tighter
     reason = (
         f"{candidate.rationale}; review: {review.reason}" if review.reason else candidate.rationale
     )
     return replace(candidate, qty=qty, stop=stop, rationale=reason)
+
+
+def _tightens(candidate: Candidate, stop: Decimal) -> bool:
+    """Stop baru harus di antara stop lama dan entry (lebih dekat), sesuai sisi posisi."""
+    if candidate.side == "long":
+        return candidate.stop < stop < candidate.entry
+    return candidate.entry < stop < candidate.stop

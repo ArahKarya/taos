@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from typing import Literal
 
 from taos.domain.types import Candle, MarketRules
 from taos.eval.metrics import EquityPoint, Metrics
@@ -35,6 +36,7 @@ class Trade:
     exit_price: Decimal | None  # VWAP fill jual; None jika masih terbuka
     exit_reason: TradeExit
     pnl: Decimal  # terealisasi setelah fee; untuk posisi terbuka: dinilai di close terakhir
+    side: Literal["long", "short"] = "long"  # perps (F6): short dibuka dengan jual
 
 
 @dataclass(frozen=True)

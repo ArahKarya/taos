@@ -18,10 +18,11 @@ _EPSILON = timedelta(microseconds=1)
 class _Open:
     entry_at: datetime
     realized_before: Decimal
+    long: bool = True
 
 
 class TradeTracker:
-    """Trade dibuka saat posisi menjadi long dan selesai saat flat lagi.
+    """Trade dibuka saat posisi menjadi long atau short (perps) dan selesai saat flat lagi.
 
     Fill baru juga diperiksa, sehingga entry dan stop di dalam satu fase (posisi tidak pernah
     terlihat terbuka) tetap tercatat sebagai trade (review #49).
@@ -46,33 +47,36 @@ class TradeTracker:
 
     def observe(self) -> None:
         """Dipanggil setelah setiap fase simulasi."""
-        bought = self._new_buys()
+        entered = self._new_entries()
         for symbol in self._symbols:
             position = self._oms.journal.position(self._venue.name, symbol)
             qty = position.qty if position else _ZERO
             realized = position.realized_pnl if position else _ZERO
             before = self._realized.get(symbol, _ZERO)
             self._realized[symbol] = realized
-            if symbol in self._open and qty <= 0:
+            if symbol in self._open and qty == 0:
                 opened = self._open.pop(symbol)
                 self._closed.append(self._trade(symbol, opened, realized - opened.realized_before))
-            elif symbol not in self._open and symbol in bought:
-                opened = _Open(bought[symbol], before)
-                if qty > 0:
+            elif symbol not in self._open and symbol in entered:
+                at, side = entered[symbol]
+                opened = _Open(at, before, long=side == "buy")
+                if qty != 0:
                     self._open[symbol] = opened
                 else:  # masuk dan keluar di fase yang sama
                     self._closed.append(self._trade(symbol, opened, realized - before))
 
-    def _new_buys(self) -> dict[str, datetime]:
+    def _new_entries(self) -> dict[str, tuple[datetime, str]]:
+        """Fill baru pertama per simbol: beli membuka long; di perps, jual saat flat membuka
+        short. Fill penutup tidak salah dibaca sebagai entry karena simbolnya masih terbuka."""
         since = (self._cursor - _EPSILON) if self._cursor else datetime.fromtimestamp(0, tz=UTC)
-        first: dict[str, datetime] = {}
+        first: dict[str, tuple[datetime, str]] = {}
         for fill in self._venue.fetch_fills(since):
             if fill.venue_fill_id in self._seen:
                 continue
             self._seen.add(fill.venue_fill_id)
             self._cursor = max(self._cursor or fill.at, fill.at)
-            if fill.side == "buy":
-                first.setdefault(fill.symbol, fill.at)
+            if fill.side == "buy" or self._venue.capabilities().perp:
+                first.setdefault(fill.symbol, (fill.at, fill.side))
         return first
 
     def trades(self, marks: Callable[[str], Decimal | None]) -> tuple[Trade, ...]:
@@ -99,18 +103,21 @@ class TradeTracker:
             f for f in self._venue.fetch_fills(opened.entry_at - _EPSILON) if f.symbol == symbol
         ]
         rules = self._venue.market_rules(symbol)
-        buys = [f for f in fills if f.side == "buy"]
-        sells = [] if still_open else [f for f in fills if f.side == "sell"]
-        net = sum((f.qty - (f.fee if f.fee_asset == rules.base else _ZERO) for f in buys), _ZERO)
+        opening, closing = ("buy", "sell") if opened.long else ("sell", "buy")
+        entries = [f for f in fills if f.side == opening]
+        exits = [] if still_open else [f for f in fills if f.side == closing]
+        net = sum((f.qty - (f.fee if f.fee_asset == rules.base else _ZERO) for f in entries),
+                  _ZERO)  # fmt: skip
         return Trade(
             symbol=symbol,
             entry_at=opened.entry_at,
-            entry_price=_vwap(buys) or _ZERO,
+            entry_price=_vwap(entries) or _ZERO,
             qty=net,
-            exit_at=sells[-1].at if sells else None,
-            exit_price=_vwap(sells),
-            exit_reason="open" if still_open else self._reason(sells),
+            exit_at=exits[-1].at if exits else None,
+            exit_price=_vwap(exits),
+            exit_reason="open" if still_open else self._reason(exits),
             pnl=pnl,
+            side="long" if opened.long else "short",
         )
 
     def _reason(self, sells: Sequence[Fill]) -> TradeExit:
