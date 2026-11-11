@@ -19,25 +19,26 @@ LOOKBACK = timedelta(hours=2)
 _ZERO = Decimal(0)
 
 
-def sync_perp_events(journal: OmsJournal, venue: object, venue_name: str) -> list[PerpEvent]:
-    """Tarik dan terapkan event baru; kembalikan yang baru diterapkan (untuk log/notifikasi)."""
+def fetch_perp_events(journal: OmsJournal, venue: object, venue_name: str) -> list[PerpEvent]:
+    """Event venue sejak event terakhir tercatat; diterapkan berurutan bersama fill (review
+    #110, M1: funding sebelum penutupan, likuidasi sebelum entry baru)."""
     if not isinstance(venue, PerpVenue):
         return []
     last = journal.last_perp_event_at(venue_name)
     since = (last - LOOKBACK) if last else datetime.fromtimestamp(0, tz=UTC)
     try:
-        events = venue.fetch_perp_events(since)
+        return list(venue.fetch_perp_events(since))
     except VenueError as exc:
         _log.warning("fetching perp events failed: %s", exc)
         return []
-    applied: list[PerpEvent] = []
-    for event in events:
-        with journal.transaction() as conn:
-            if not journal.record_perp_event(conn, event):
-                continue
-            _apply(journal, conn, event)
-        applied.append(event)
-    return applied
+
+
+def apply_perp_event(journal: OmsJournal, event: PerpEvent) -> bool:
+    with journal.transaction() as conn:
+        if not journal.record_perp_event(conn, event):
+            return False
+        _apply(journal, conn, event)
+    return True
 
 
 def _apply(journal: OmsJournal, conn: sqlite3.Connection, event: PerpEvent) -> None:
@@ -48,6 +49,12 @@ def _apply(journal: OmsJournal, conn: sqlite3.Connection, event: PerpEvent) -> N
     if event.kind == "funding":
         updated = replace(position, realized_pnl=position.realized_pnl + event.amount)
         journal.save_position(conn, updated, stop_order_id=stop_id)
+        return
+    if event.qty != position.qty:
+        # Likuidasi posisi lain (urutan tak terduga): jangan ratakan posisi yang salah;
+        # rekonsiliasi akan menandai selisihnya.
+        _log.error("liquidation of %s qty %s does not match the journal position %s",
+                   event.symbol, event.qty, position.qty)  # fmt: skip
         return
     pnl = (event.price - position.avg_entry) * position.qty
     _log.error("%s position %s liquidated at %s (pnl %s)", event.symbol, position.qty,

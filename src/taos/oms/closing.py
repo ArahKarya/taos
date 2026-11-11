@@ -94,10 +94,10 @@ def reduce_position(  # noqa: PLR0913 - meneruskan argumen Oms.reduce_position
 
 
 def move_stop(oms: Oms, venue: str, symbol: str, new_stop: Decimal) -> MoveStopResult:
-    from taos.oms.oms import MoveStopResult  # noqa: PLC0415 - hindari impor melingkar
-
     """Geser stop posisi. Hanya boleh mengetatkan (B9, FR-TOOL-06): naik untuk long, turun
     untuk short (B36)."""
+    from taos.oms.oms import MoveStopResult  # noqa: PLC0415 - hindari impor melingkar
+
     with oms.lock:
         position = oms.journal.position(venue, symbol)
         if position is None or position.qty == 0:

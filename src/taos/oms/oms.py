@@ -29,7 +29,7 @@ from taos.oms import closing
 from taos.oms.ids import client_order_id
 from taos.oms.journal import WIB, OmsJournal, OrderRecord
 from taos.oms.loss_limits import enforce_loss_limits
-from taos.oms.perp_events import sync_perp_events
+from taos.oms.perp_events import apply_perp_event, fetch_perp_events
 from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.snapshot_builder import SnapshotBuilder
@@ -42,6 +42,7 @@ from taos.risk.snapshot import RiskLimits, RiskSnapshot
 from taos.venues.base import (
     OrderRequest,
     PartialFillsError,
+    PerpEvent,
     Venue,
     VenueBackoffError,
     VenueError,
@@ -353,17 +354,20 @@ class Oms:
                 fills = ()
             else:
                 self._fills_pending = False
-            for fill in fills:
-                record = self.journal.order_by_client_id(fill.client_order_id)
+            events = fetch_perp_events(self.journal, self.venue, self.venue.name)
+            # Perps (F6): fill dan event venue (funding/likuidasi) diterapkan menurut waktu.
+            for item in sorted([*fills, *events], key=lambda x: x.at):
+                if isinstance(item, PerpEvent):
+                    apply_perp_event(self.journal, item)
+                    continue
+                record = self.journal.order_by_client_id(item.client_order_id)
                 if record is None:
                     _log.warning(
-                        "fill %s for unknown order %s", fill.venue_fill_id, fill.client_order_id
+                        "fill %s for unknown order %s", item.venue_fill_id, item.client_order_id
                     )
                     continue
-                if self._apply_fill(record, fill) and record.role == "entry":
+                if self._apply_fill(record, item) and record.role == "entry":
                     entries.add(record.symbol)
-            # Perps (F6): funding dan likuidasi bukan fill order TAOS (event venue).
-            sync_perp_events(self.journal, self.venue, self.venue.name)
             self._refresh_statuses()
             for symbol in sorted(entries):
                 self.protect(self.venue.name, symbol)

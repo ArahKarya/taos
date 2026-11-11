@@ -390,8 +390,15 @@ def check_r10_gross_exposure(ctx: CheckContext) -> CheckResult:
 
 
 def check_r11_leverage(ctx: CheckContext) -> CheckResult:
-    del ctx
-    return _skip("R11", "policy", "spot: no leverage (perps in F6)")
+    """Leverage order <= `risk.max_leverage` (B11/B35). Leverage efektif kumulatif: #106."""
+    leverage = ctx.intent.leverage
+    market = ctx.snap.venue_markets.get(ctx.intent.venue, "spot")
+    if market == "spot":
+        if leverage is not None and leverage != 1:
+            return _fail("R11", "policy", "spot venues do not support leverage")
+        return _skip("R11", "policy", "spot: no leverage")
+    limit = ctx.limits.config.max_leverage
+    return _bounded("R11", "policy", leverage or Decimal(1), limit, "order leverage")
 
 
 def check_r12_liquidation(ctx: CheckContext) -> CheckResult:

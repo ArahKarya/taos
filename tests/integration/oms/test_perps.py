@@ -188,3 +188,67 @@ def test_guardian_closes_a_short_when_the_ask_rises(tmp_path: Path) -> None:
         assert closed.qty == 0
     finally:
         stack.conn.close()
+
+
+# --- review silang #110 -------------------------------------------------------------------
+
+
+def test_panic_closes_a_position_that_uses_all_collateral(tmp_path: Path) -> None:
+    """H1: penutupan tidak boleh gagal karena saldo bebas habis."""
+    stack = make_stack(tmp_path, perp=True, max_order_pct="100", max_asset_exposure_pct="100",
+                       max_gross_exposure_pct="100", max_risk_per_trade_pct="3")  # fmt: skip
+    try:
+        stack.book.depth = D(100_000)
+        stack.refresh()
+        result = _short(stack, qty="9.9955", stop="102", leverage="1")
+        assert result.accepted, result.reason
+        assert stack.venue.balances()["USDT"].free < D("0.2")  # < fee penutupan (~0.45)
+        stack.killswitch.activate(mode="panic", trigger="operator", actor="operator:cli")
+
+        enforce(stack.oms)
+
+        assert _venue_qty(stack) == 0
+    finally:
+        stack.conn.close()
+
+
+def test_funding_before_a_close_in_the_same_sync_is_kept(stack: Stack) -> None:
+    """M1: fill dan event diterapkan menurut waktu; funding tidak hilang saat posisi ditutup."""
+    stack.book.funding = D("0.0001")
+    _short(stack)
+    stack.venue.process_market()  # funding jam ini, belum disinkron OMS
+    stack.clock.advance(60)
+    cover = OrderIntent(venue="paper", symbol=SYMBOL, side="buy", type="market", qty=D("0.1"),
+                        reduce_only=True, origin="operator", created_at=stack.clock())  # fmt: skip
+    stack.oms.cancel_reducing("paper", SYMBOL)
+    assert stack.oms.submit(cover, role="close").accepted
+
+    stack.oms.sync()  # fill penutupan dan event funding dalam satu putaran
+
+    position = stack.journal.position("paper", SYMBOL)
+    assert position is not None
+    assert position.qty == 0
+    (amount,) = stack.conn.execute(
+        "SELECT amount FROM perp_events WHERE kind = 'funding'"
+    ).fetchone()
+    assert D(amount) > 0
+    fees = sum((D(r[0]) for r in stack.conn.execute("SELECT fee FROM fills")), D(0))
+    gross = (D("99.99") - D("100.01")) * D("0.1")  # jual 99.99, beli tutup 100.01
+    assert position.realized_pnl == gross - fees + D(amount)  # funding ikut, bukan hilang
+
+
+def test_order_leverage_above_the_limit_is_refused(stack: Stack) -> None:
+    refused = _short(stack, leverage="5")
+
+    assert not refused.accepted
+    assert refused.decision.failed_check == "R11"
+
+
+def test_leverage_on_spot_is_refused(tmp_path: Path) -> None:
+    stack = make_stack(tmp_path)
+    try:
+        refused = stack.buy("0.1", leverage=D(2))
+
+        assert refused.decision.failed_check == "R11"
+    finally:
+        stack.conn.close()

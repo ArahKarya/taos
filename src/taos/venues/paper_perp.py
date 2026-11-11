@@ -84,7 +84,16 @@ class PaperPerpVenue(PaperVenue):
         )
 
     def process_market(self) -> None:
+        # Likuidasi dulu: stop yang terisi di harga gap tidak boleh mendahului likuidasi.
+        self._mark_to_market()
         super().process_market()
+
+    def _mark_to_market(self) -> None:
+        """Likuidasi dan funding per posisi.
+
+        Simplifikasi (review #110, M5): harga likuidasi dihitung dari entry dan leverage, tidak
+        dari margin yang berkurang karena funding; selisihnya kecil untuk leverage <= 3x.
+        """
         for symbol in tuple(self.perp_positions()):
             try:
                 book = self._source.order_book(symbol)
@@ -119,17 +128,11 @@ class PaperPerpVenue(PaperVenue):
         qty = position.qty if position is not None else _ZERO
         reduces = (qty > 0 and order.side == "sell") or (qty < 0 and order.side == "buy")
         if order.reduce_only:
-            if not reduces or order.qty > abs(qty):
-                return "reduce_only order does not reduce the open position"
-            return None
+            ok = reduces and order.qty <= abs(qty)
+            return None if ok else "reduce_only order does not reduce the open position"
         if qty != 0 and reduces:
             return "an order against the open position must be reduce_only (no flips)"
-        leverage = order.leverage or _ONE
-        if leverage <= 0 or (rules.max_leverage is not None and leverage > rules.max_leverage):
-            return f"leverage {leverage} outside the venue limit {rules.max_leverage}"
-        if position is not None and qty != 0 and leverage != position.leverage:
-            return f"leverage {leverage} differs from the open position ({position.leverage})"
-        return None
+        return _leverage_problem(order.leverage or _ONE, rules, position if qty != 0 else None)
 
     def _opening_lock(self, order: OrderRequest) -> Decimal:
         price = order.limit_price or order.trigger_price or _ZERO
@@ -141,8 +144,10 @@ class PaperPerpVenue(PaperVenue):
     ) -> _Order:
         plan = _sweep(book, order.side, order.qty, None, rules.lot_size)
         notional = sum((p * q for p, q in plan), _ZERO)
-        needed = _ZERO if reducing else notional / (order.leverage or _ONE)
-        if self._free(rules.quote) < needed + notional * self._fee_rate:
+        # Penutupan tidak boleh gagal karena saldo bebas: fee dibayar dari margin yang dilepas
+        # (review #110, H1 — panic/kill harus selalu bisa meratakan posisi).
+        needed = notional / (order.leverage or _ONE) + notional * self._fee_rate
+        if not reducing and self._free(rules.quote) < needed:
             return self._store_rejected_order(order, f"insufficient {rules.quote} margin")
         placed = self._insert(order, "SUBMITTED", rules.quote, _ZERO)
         placed = self._fill_plan(placed, plan, rules, from_locked=False)
@@ -233,10 +238,11 @@ class PaperPerpVenue(PaperVenue):
         pnl = (price - position.avg_entry) * closed * sign
         release = position.margin * closed / abs(position.qty)
         credit = release + pnl - fee
-        if self._free(quote) + credit < 0:
-            # Rugi melebihi margin + saldo bebas: isolated, rugi maksimal = margin posisi.
-            _log.error("paper perp loss on %s exceeds collateral; capped", symbol)
-            credit = -self._free(quote)
+        if credit < 0:
+            # Isolated (review #110, M2): rugi bagian ini paling banyak margin yang dilepas,
+            # walau stop terisi jauh melewati harga likuidasi (gap).
+            _log.error("paper perp loss on %s exceeds its margin; capped (isolated)", symbol)
+            credit = _ZERO
         self._adjust(quote, locked=-release, free=credit)
         remaining = position.qty - closed * sign
         if remaining == 0:
@@ -370,6 +376,18 @@ class PaperPerpVenue(PaperVenue):
 @runtime_checkable
 class FundingRateProvider(Protocol):
     def funding_rate(self, symbol: str) -> Decimal: ...
+
+
+def _leverage_problem(
+    leverage: Decimal, rules: MarketRules, position: VenuePosition | None
+) -> str | None:
+    if leverage <= 0 or (rules.max_leverage is not None and leverage > rules.max_leverage):
+        return f"leverage {leverage} outside the venue limit {rules.max_leverage}"
+    if _ONE / leverage <= rules.maintenance_margin:
+        return f"leverage {leverage} would be liquidated immediately"
+    if position is not None and leverage != position.leverage:
+        return f"leverage {leverage} differs from the open position ({position.leverage})"
+    return None
 
 
 def _mid(book: OrderBook) -> Decimal | None:

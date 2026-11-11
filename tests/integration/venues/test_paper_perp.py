@@ -102,3 +102,28 @@ def test_funding_beyond_free_balance_comes_out_of_margin(venue: PaperPerpVenue) 
     events = venue.fetch_perp_events(Clock().now.replace(year=2000))
     assert [e.kind for e in events] == ["funding"]
     assert events[0].amount < 0
+
+
+def test_leverage_that_liquidates_immediately_is_refused(venue: PaperPerpVenue) -> None:
+    book = venue._source  # pyright: ignore[reportPrivateUsage]
+    book.market_rules = lambda s: replace(Book.market_rules(book, s), max_leverage=None)  # type: ignore[method-assign]
+
+    ack = venue.place(order("x", "sell", "0.1", leverage=D(250)))
+
+    assert "liquidated immediately" in ack.reason
+
+
+def test_gap_through_liquidation_loses_at_most_the_margin(venue: PaperPerpVenue) -> None:
+    venue.place(order("a", "sell", "0.5", leverage=D(2)))  # margin ~25
+    venue.place(order("s", "buy", "0.5", type="stop_market", trigger_price=D(101),
+                      reduce_only=True))  # fmt: skip
+    free_before = venue.balances()["USDT"].free
+    book = venue._source  # pyright: ignore[reportPrivateUsage]
+    book.bid, book.ask = D(300), D("300.02")  # type: ignore[attr-defined]  # gap jauh
+
+    venue.process_market()
+
+    usdt = venue.balances()["USDT"]
+    assert SYMBOL not in venue.perp_positions()
+    assert usdt.locked == 0
+    assert usdt.free >= free_before  # rugi tidak memakan collateral bebas lain
