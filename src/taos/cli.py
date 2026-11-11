@@ -17,6 +17,7 @@ from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
 from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
+from taos.dashboard import command as dashboard
 from taos.doctor import render_table, report_to_dict, run_doctor
 from taos.eval.compare import (
     SignalDecision,
@@ -453,6 +454,44 @@ def skill_activate_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"Activated {name} (reviewed sha256 {digest[:12]}). Restart taos run to load it.")
+
+
+@app.command("dashboard")
+def dashboard_command(
+    profile: Annotated[
+        list[str] | None, typer.Option("--profile", "-p", help="Profil ditampilkan (bisa diulang).")
+    ] = None,
+    all_profiles: Annotated[bool, typer.Option("--all", help="Semua profil di TAOS_HOME.")] = False,
+    bind: Annotated[
+        str | None,
+        typer.Option("--bind", help="Alamat IP bind (default dari config, 127.0.0.1)."),
+    ] = None,
+    port: Annotated[int | None, typer.Option("--port", min=1, max=65535, help="Port HTTP.")] = None,
+    refresh: Annotated[int, typer.Option("--refresh", min=5, help="Auto-refresh, detik.")] = 15,
+) -> None:
+    """Dashboard web hanya-baca (token DASHBOARD_TOKEN dari .env profil wajib)."""
+    options = dashboard.DashboardOptions(
+        profiles=tuple(profile or ()), all_profiles=all_profiles, bind=bind, port=port,
+        refresh_s=refresh,
+    )  # fmt: skip
+    try:
+        plan = dashboard.prepare(options)
+    except dashboard.DashboardError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    if not plan.loopback:
+        typer.echo(
+            f"WARNING: listening on {plan.host}, not loopback. Use this only on a Tailscale address"
+            " or a trusted network; prefer an SSH tunnel.",
+            err=True,
+        )
+    typer.echo(f"Read-only dashboard for {', '.join(plan.app.profiles)} at {plan.url}")
+    typer.echo("Open it with ?token=<DASHBOARD_TOKEN> once, or send 'Authorization: Bearer'.")
+    try:
+        dashboard.serve(plan)
+    except OSError as exc:
+        typer.echo(f"Error: cannot listen on {plan.host}:{plan.port}: {exc}", err=True)
+        raise typer.Exit(1) from None
 
 
 profile_app = typer.Typer(help="Kelola mode profil (paper -> shadow -> live_micro).")

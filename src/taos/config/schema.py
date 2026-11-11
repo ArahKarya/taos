@@ -359,6 +359,31 @@ class HeartbeatConfig(BaseModel):
     )
 
 
+class DashboardConfig(BaseModel):
+    """Dashboard web hanya-baca (F8, B46). Alamat lain (mis. LAN) hanya lewat `--bind` eksplisit."""
+
+    model_config = _FROZEN
+
+    bind: str = Field(
+        default="127.0.0.1", description="alamat bind: loopback atau IP Tailscale (100.64.0.0/10)"
+    )
+    port: int = Field(default=8787, ge=1, le=65535, description="port HTTP dashboard")
+
+    @model_validator(mode="after")
+    def _loopback_or_tailscale(self) -> Self:
+        # Token dikirim lewat HTTP polos: hanya aman di mesin ini atau di dalam WireGuard Tailscale.
+        try:
+            ipaddress.ip_address(self.bind)
+        except ValueError:
+            raise ValueError("dashboard.bind must be an IP address") from None
+        if not _trusted_plain_host(self.bind):
+            raise ValueError(
+                "dashboard.bind: only loopback or a Tailscale address (100.64.0.0/10) is allowed"
+                " in config; pass --bind explicitly for anything else"
+            )
+        return self
+
+
 class MarketDataConfig(BaseModel):
     model_config = _FROZEN
 
@@ -452,4 +477,7 @@ class TaosConfig(BaseModel):
     )
     heartbeat: HeartbeatConfig = Field(
         default_factory=HeartbeatConfig, description="dead-man notification"
+    )
+    dashboard: DashboardConfig = Field(
+        default_factory=DashboardConfig, description="dashboard web hanya-baca (F8)"
     )

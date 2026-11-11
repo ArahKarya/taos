@@ -120,6 +120,7 @@ laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedan
 | Hidupkan lagi setelah kill/panic | `taos resume --profile binance-live --yes` |
 | Setelah deposit/penarikan manual | `taos baseline --profile binance-live --accept --yes` |
 | Laporan | `taos report --profile binance-live` |
+| Dashboard web hanya-baca | `taos dashboard --profile binance-live` (lihat di bawah) |
 | Hentikan layanan | `sudo systemctl stop taos-run@binance-live` |
 
 `kill` dan `panic` bekerja selagi layanan berjalan: panic diteruskan ke proses yang memegang profil.
@@ -347,6 +348,67 @@ memang agent akun itu. `taos run` menolak start bila verifikasi gagal (kecuali
 - **Dana testnet:** faucet testnet hanya untuk akun yang sudah pernah deposit di mainnet. Akun
   operator belum punya dana testnet, jadi uji sungguhan F6L-4 (stop native ≤ 10 s, rekonsiliasi,
   dead-man) **ditunda** sampai akun testnet aktif; profil di atas belum dijalankan.
+
+### Dashboard web hanya-baca (F8, B46)
+
+Satu halaman untuk memantau profil: mode, venue, PID daemon, kill switch, ekuitas, PnL hari ini,
+drawdown, posisi (perps: sisi, leverage, harga likuidasi, margin), order aktif termasuk stop,
+sinyal terakhir dengan keputusan/alasan risk, rekonsiliasi terakhir, strategi aktif, biaya LLM
+hari ini vs budget, dan notice terbaru. Halaman memuat ulang sendiri tiap 15 detik.
+
+Dashboard **hanya membaca**: tidak ada tombol kill/panic/order, setiap metode selain GET/HEAD
+dijawab 405, dan journal dibuka SQLite `mode=ro`. Aksi tetap lewat `taos kill/panic` atau Telegram.
+
+1. Buat token (wajib; tanpa token dashboard menolak start) dan simpan di `.env` profil:
+
+   ```bash
+   python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
+   sudo -u taos nano /var/lib/taos/profiles/binance-live/.env
+   #   DASHBOARD_TOKEN=<hasil di atas>
+   sudo -u taos chmod 600 /var/lib/taos/profiles/binance-live/.env
+   ```
+
+   Token hanya membuka profil yang token-nya sama. Pakai token berbeda per profil bila profil
+   paper boleh dilihat orang lain tetapi profil live tidak.
+
+2. Jalankan (foreground, Ctrl-C berhenti) atau sebagai layanan:
+
+   ```bash
+   taos dashboard --profile binance-live                 # 127.0.0.1:8787
+   taos dashboard --profile binance-live --profile paper # beberapa profil
+   taos dashboard --all                                  # semua profil
+   # layanan (satu profil):
+   sudo install -m 644 /opt/taos/deploy/taos-dashboard@.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now taos-dashboard@binance-live
+   ```
+
+3. Buka dari laptop. **Cara utama: SSH tunnel** (dashboard tetap hanya di loopback Pi):
+
+   ```bash
+   ssh -N -L 8787:127.0.0.1:8787 yay@<pi>
+   # browser laptop: http://127.0.0.1:8787/?token=<DASHBOARD_TOKEN>
+   ```
+
+   `?token=` hanya sekali: server menukarnya dengan cookie sesi acak (HttpOnly, SameSite=Strict,
+   12 jam) lalu mengalihkan ke `/` agar token hilang dari address bar. Dari skrip:
+   `curl -H "Authorization: Bearer <token>" http://127.0.0.1:8787/api/summary.json`.
+
+   **Lewat Tailscale** (tanpa SSH): set alamat Tailscale Pi di config profil pertama, lalu buka
+   `http://<ip-tailscale-pi>:8787/?token=...` dari perangkat di tailnet yang sama.
+
+   ```yaml
+   dashboard:
+     bind: 100.x.y.z   # `tailscale ip -4` di Pi; config hanya menerima loopback atau 100.64.0.0/10
+     port: 8787
+   ```
+
+   Alamat lain (LAN, `0.0.0.0`) hanya bisa lewat `--bind` eksplisit di baris perintah dan
+   dicetak peringatan. HTTP polos: jangan pernah membukanya ke internet atau Wi-Fi umum.
+
+Catatan: 10 percobaan token gagal dalam 5 menit dari satu alamat membuat alamat itu ditolak (429)
+selama 5 menit. Profil yang DB-nya terkunci, sedang dimigrasi, atau config-nya rusak tampil
+sebagai kotak error; profil lain tetap tampil. Log akses ke stderr/journalctl tidak memuat token.
 
 ## 7. Upgrade
 

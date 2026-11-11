@@ -36,6 +36,13 @@ RULES = (
     ("taos.research", "taos.risk"),
     ("taos.research", "taos.llm"),
     ("taos.research", "taos.tools"),
+    # Dashboard hanya-baca (#135, B46): tidak menyentuh pasar, LLM, tool, atau RPC daemon.
+    ("taos.dashboard", "taos.venues"),
+    ("taos.dashboard", "taos.llm"),
+    ("taos.dashboard", "taos.tools"),
+    ("taos.dashboard", "taos.rpc"),
+    ("taos.dashboard", "taos.oms.oms"),
+    ("taos.dashboard", "taos.operator"),
 )
 
 
