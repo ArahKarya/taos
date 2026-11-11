@@ -318,6 +318,12 @@ class RiskConfig(BaseModel):
     max_micro_order_usd: Money = Field(
         default=Decimal("15"), gt=0, description="plafon order live_micro (USD)"
     )
+    max_micro_order_quote: Money | None = Field(
+        default=None,
+        gt=0,
+        description="plafon order live_micro dalam mata uang dasar profil; wajib bila mata uang"
+        " dasar bukan USD (mis. IDR) karena TAOS tidak punya kurs",
+    )
     max_asset_exposure_pct: Money = Field(
         default=Decimal("10"), description="eksposur maks per aset, % ekuitas"
     )

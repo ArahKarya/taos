@@ -341,9 +341,17 @@ def check_r8_order_size(ctx: CheckContext) -> CheckResult:
     config, snap = ctx.limits.config, ctx.snap
     allowed = snap.equity * config.max_order_pct / _HUNDRED
     if snap.mode == "live_micro":
+        cap = ctx.limits.micro_order_cap()
+        if cap is None:
+            return _fail(
+                "R8",
+                "policy",
+                "live_micro on a non-USD base currency needs risk.max_micro_order_quote"
+                " (no FX rate to convert the USD cap)",
+            )
         rules = snap.market_rules.get(ctx.intent.symbol)
         floor = rules.min_notional * _MICRO_NOTIONAL_FLOOR if rules else _ZERO
-        allowed = min(max(allowed, floor), config.max_micro_order_usd)
+        allowed = min(max(allowed, floor), cap)
     capabilities = snap.capabilities.get(ctx.intent.venue)
     if capabilities is None or not capabilities.native_stop:
         # Diterapkan terakhir: lantai live_micro tidak boleh menaikkan batas venue tanpa

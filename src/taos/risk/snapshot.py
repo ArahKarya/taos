@@ -118,6 +118,9 @@ OVERRIDABLE_LIMITS = frozenset(
 )
 
 
+USD_BASES = frozenset({"USDT", "USDC"})
+
+
 @dataclass(frozen=True)
 class RiskLimits:
     """Batas efektif: config profil, yang hanya boleh diperketat oleh strategi."""
@@ -125,6 +128,9 @@ class RiskLimits:
     config: RiskConfig
     llm_research_budget_usd: Decimal
     llm_cost_ratio_monthly_pct: Decimal
+    # Mata uang dasar berpatok USD (USDT/USDC): batas USD bisa dibandingkan langsung dengan
+    # ekuitas/notional. Selain itu (IDR) tidak ada kurs, jadi batas USD tidak dipakai (B50).
+    base_is_usd: bool = True
 
     @classmethod
     def from_config(cls, config: TaosConfig) -> "RiskLimits":
@@ -132,6 +138,7 @@ class RiskLimits:
             config=config.risk,
             llm_research_budget_usd=config.llm.research_budget_usd,
             llm_cost_ratio_monthly_pct=config.llm.cost_ratio_monthly,
+            base_is_usd=config.base_currency in USD_BASES,
         )
 
     def tightened(self, overrides: Mapping[str, Decimal]) -> "RiskLimits":
@@ -152,6 +159,14 @@ class RiskLimits:
         return replace(self, config=self.config.model_copy(update=updates))
 
     def llm_budget(self, mode: Mode, equity: Decimal) -> Decimal:
-        if mode == "live":
+        """Anggaran LLM harian (USD). Live + mata uang dasar USD: rasio ekuitas (B10); selain itu
+        anggaran riset — ekuitas IDR tidak boleh dibaca sebagai USD (lebih ketat, fail-closed)."""
+        if mode == "live" and self.base_is_usd:
             return equity * self.llm_cost_ratio_monthly_pct / 100 / 30
         return self.llm_research_budget_usd
+
+    def micro_order_cap(self) -> Decimal | None:
+        """Plafon order live_micro dalam mata uang dasar; None = tidak bisa ditentukan."""
+        if self.config.max_micro_order_quote is not None:
+            return self.config.max_micro_order_quote
+        return self.config.max_micro_order_usd if self.base_is_usd else None
