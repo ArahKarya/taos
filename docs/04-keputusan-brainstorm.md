@@ -52,6 +52,9 @@ dari log ini.
 | B44 | 2026-11-11 | Stop di DEX (F7) | **Stop guardian** (FR-OMS-06), spot long saja | DEX tidak punya stop native; stop hanya bekerja selama Pi hidup — dicatat jelas ke operator |
 | B45 | 2026-11-11 | Uji live DEX (F7) | **Devnet hanya untuk jalur signer → kirim → konfirmasi** (transfer SOL devnet ke diri sendiri); swap live di mainnet ditunda | Tanpa dana; tidak ada saran deposit |
 | B46 | 2026-11-11 | Dashboard web (F8) | **Hanya-baca, server HTTP stdlib** (tanpa dependensi baru, tanpa aksi trading/kill), bind default 127.0.0.1 (opsional IP Tailscale lewat config; alamat lain hanya `--bind` eksplisit), token wajib per profil di `<profil>/dashboard.token` (600; dashboard tidak membaca `.env`, review #138), Host allowlist, DB journal dibuka `mode=ro` | Akses lewat SSH tunnel atau Tailscale; aksi tetap lewat CLI/Telegram (satu jalur ke pasar) |
+| B48 | 2026-11-11 | Backtest harness penuh (F8) | **Walk-forward + sweep parameter**, dinilai hanya pada periode out-of-sample, pembanding buy & hold dan versi `script` (FR-EVAL-01) | Operator: "lanjut sampai selesai semua"; mencegah overfit; hasil in-sample tidak pernah ditampilkan sebagai kinerja |
+| B49 | 2026-11-11 | Papan pipeline multi-agent (F8, P15) | **Papan tugas di `state.db`**: status, lease klaim, DAG dependensi, pemutus sirkuit; tugas dikerjakan sub-agent analis | Papan hanya menghasilkan analisis/usulan; order tetap lewat RiskEngine → OMS; tidak ada tool trading di pekerja papan |
+| B50 | 2026-11-11 | CEX lain (sisa F3) | **Bybit + OKX (USDT), Indodax + Tokocrypto (IDR): data publik untuk paper/shadow dulu** | Adapter live ditunda sampai operator punya akun & kunci API (tanpa itu tidak bisa diuji); tanpa biaya |
 
 ## Topik terbuka (didiskusikan terpisah)
 
