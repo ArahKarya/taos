@@ -44,8 +44,36 @@ def dec(value: Decimal | None) -> str | None:
     return text
 
 
-_ABSOLUTE_PATH = re.compile(r"(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
+# Path absolut berdiri sendiri; bagian path URL (`https://host/a/b`) tidak disentuh agar URL
+# tetap terbaca (kredensial di URL tetap disensor `redact`).
+_ABSOLUTE_PATH = re.compile(r"(?<![\w:/.~-])(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
+# U2 (B59): nilai kunci bernama rahasia (`BINANCE_API_SECRET=...`, `"api_key": "..."`,
+# `password: ...`) disensor walau pendek; pola umum `redact` hanya menangkap string panjang.
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b([A-Za-z0-9_.\-]*(?:secret|password|passwd|api_?key|private_?key|mnemonic"
+    r"|seed_?phrase|token|authorization))([\"']?\s*[=:]\s*[\"']?)([^\s\"',;&}]+)"
+)
+# Ekor teks yang terpotong: karakter yang bisa menjadi bagian token/kunci.
+_TOKEN_TAIL = re.compile(r"[A-Za-z0-9_\-+/=.~:]*\Z")
 MAX_TEXT = 4000
+REDACTED_TEXT = "***"
+
+
+def clip_raw(text: str, limit: int) -> str:
+    """Potong teks mentah SEBELUM redaksi tanpa menyisakan potongan rahasia: potongan kunci yang
+    terlalu pendek untuk dikenali pola tidak boleh lolos; ekor token di titik potong dibuang."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    tail = _TOKEN_TAIL.search(cut)
+    start = tail.start() if tail is not None else len(cut)
+    return cut[:start] if start > 0 else REDACTED_TEXT
+
+
+def redact_text(text: str) -> str:
+    """Redaksi lengkap teks bebas (pola log + kunci bernama rahasia + path absolut)."""
+    shortened = _ABSOLUTE_PATH.sub(r"\1", text)
+    return _SECRET_ASSIGNMENT.sub(rf"\1\2{REDACTED_TEXT}", redact(shortened))
 
 
 def safe_text(value: object) -> str | None:
@@ -53,8 +81,15 @@ def safe_text(value: object) -> str | None:
     dan path absolut diringkas ke nama berkasnya sebelum dikirim ke browser (B58)."""
     if value is None:
         return None
-    text = _ABSOLUTE_PATH.sub(r"\1", str(value)[:MAX_TEXT])
-    return redact(text)
+    return redact_text(clip_raw(str(value), MAX_TEXT))
+
+
+def safe_clip(value: str, *, raw_limit: int, limit: int) -> tuple[str, bool]:
+    """`safe_text` dengan batas keluaran sendiri; True = teks dipotong."""
+    clipped = clip_raw(value, raw_limit)
+    out = redact_text(clipped)
+    # Memotong SESUDAH redaksi aman: teks yang tersisa sudah tanpa rahasia.
+    return out[:limit], clipped != value or len(out) > limit
 
 
 def iso(value: datetime | str | None) -> str | None:

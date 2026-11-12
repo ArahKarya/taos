@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "s2",
+      "origin": "subagent",
+      "parent_id": "s1",
+      "model": "claude-sonnet",
+      "status": "ended",
+      "strategy": "momentum",
+      "started_at": "2026-11-11T04:00:00Z",
+      "ended_at": "2026-11-11T04:01:10Z",
+      "input_tokens": 5200,
+      "output_tokens": 640,
+      "cost_usd": "0.0251",
+      "messages": 6,
+      "tool_calls": {"succeeded": 2, "failed": 1}
+    }
+  ],
+  "meta": {"api_version": "1", "server_time": "2026-11-11T05:00:00Z", "limit": 50, "next_cursor": null}
+}

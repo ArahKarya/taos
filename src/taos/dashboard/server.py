@@ -317,6 +317,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not credentials.profiles:
             self._send(self._unauthorized(STREAM, stale=credentials.stale_cookie), head=False)
             return
+        try:
+            log_tail = api.stream_log_tail(self.app, parse_qs(query), credentials.profiles)
+        except ApiError as exc:
+            self._send(api_error(exc), head=False)
+            return
         server = cast("BoundedServer", self.server)
         if not server.detach_for_stream():
             busy = Response(503, busy_body(), JSON_TYPE, (("Retry-After", "30"),))
@@ -330,6 +335,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             write=self._write_flush,
             closing=server.closing,
             gone=lambda: client_gone(self.connection),
+            log_tail=log_tail,
         )
         with contextlib.suppress(OSError, ValueError):  # klien pergi / lambat: stream selesai
             session.run()

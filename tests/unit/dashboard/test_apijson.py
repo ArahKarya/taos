@@ -5,7 +5,16 @@ from decimal import Decimal
 
 import pytest
 
-from taos.dashboard.apijson import ApiError, dec, dumps, error_body, iso, ok_body
+from taos.dashboard.apijson import (
+    MAX_TEXT,
+    ApiError,
+    dec,
+    dumps,
+    error_body,
+    iso,
+    ok_body,
+    safe_text,
+)
 from taos.dashboard.paging import decode_cursor, encode_cursor, paginate, parse_limit
 
 NOW = datetime(2026, 11, 11, 5, 0, tzinfo=UTC)
@@ -91,3 +100,30 @@ def test_cursor_shape_is_enforced_as_bad_cursor() -> None:
 def test_limit_accepts_only_ascii_digits(raw: str) -> None:
     with pytest.raises(ApiError):
         parse_limit(raw)
+
+
+KEY = "vmPUZE6mv9SD5VNHk4HlWFsOrBGmDZ7Ei0o0QhQ5Sh2tcCHG3TxRmfU8yLj"
+
+
+@pytest.mark.parametrize("offset", [10, 20, 31, 40])
+def test_cut_through_a_secret_never_leaves_a_fragment(offset: int) -> None:
+    """Potongan MAX_TEXT yang jatuh di tengah kunci tidak boleh menyisakan ekor < 32 karakter
+    (terlalu pendek untuk dikenali pola) di keluaran (U2, B59)."""
+    text = "x " * ((MAX_TEXT - offset) // 2) + KEY + " tail"
+    out = safe_text(text)
+
+    assert out is not None
+    for size in range(6, len(KEY)):
+        assert KEY[:size] not in out
+
+
+def test_named_secret_assignments_are_redacted_but_counts_are_not() -> None:
+    out = safe_text('BINANCE_API_SECRET=abc123 "api_key": "zz9" password: pw input_tokens=500')
+
+    assert out == 'BINANCE_API_SECRET=*** "api_key": "***" password: *** input_tokens=500'
+
+
+def test_urls_keep_their_path_but_lose_credentials() -> None:
+    out = safe_text("feed https://u:pw@example.com/a/b.xml failed at /var/lib/taos/p/x.db")
+
+    assert out == "feed https://***@example.com/a/b.xml failed at x.db"

@@ -16,17 +16,23 @@ from taos import __version__
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, profile_paths
 from taos.dashboard import (
+    api_agent,
+    api_audit,
     api_candles,
     api_journal,
+    api_logs,
     api_overview,
+    api_research,
     api_series,
     api_state,
+    api_strategy,
     api_trades,
 )
 from taos.dashboard.api_journal import Json, Result
-from taos.dashboard.apictx import ProfileContext, Query, open_profile
+from taos.dashboard.apictx import ProfileContext, ProfileFiles, Query, open_files, open_profile
 from taos.dashboard.apijson import API_VERSION, ApiError, dumps, error_body, iso, ok_body
 from taos.dashboard.collect import describe_error
+from taos.dashboard.logfile import LogTail
 
 if TYPE_CHECKING:
     from taos.dashboard.app import DashboardApp
@@ -37,6 +43,7 @@ OVERVIEW_TTL_S = 2.0
 NOT_FOUND = ApiError(404, "not_found", "not found")
 
 type Route = Callable[[ProfileContext, "DashboardApp"], Result]
+type NestedRoute = Callable[[ProfileContext, str], Result]
 
 
 def _overview(ctx: ProfileContext, app: "DashboardApp") -> Result:
@@ -59,6 +66,23 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "risk": lambda ctx, _app: api_series.risk(ctx),
     "candles": lambda ctx, app: api_candles.candles(ctx, app.daemon),
     "kill-switch": lambda ctx, _app: api_journal.kill_events(ctx),
+    # U2 (B59)
+    "audit": lambda ctx, _app: api_audit.audit(ctx),
+    "strategy-errors": lambda ctx, _app: api_strategy.errors(ctx),
+    "events": lambda ctx, _app: api_research.events(ctx),
+    "research": lambda ctx, _app: api_research.research(ctx),
+}
+# Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
+# dimigrasi, justru saat operator paling butuh log.
+FILE_ROUTES: Mapping[str, Callable[[ProfileFiles], Result]] = {"logs": api_logs.logs}
+# `profiles/{p}/<bagian...>/<arg>`: bagian tetap + satu argumen (nama/id) di akhir.
+NESTED_ROUTES: Mapping[tuple[str, ...], NestedRoute] = {
+    ("strategies",): api_strategy.detail,
+    ("pipeline", "runs"): api_research.pipeline_run,
+}
+STATIC_NESTED: Mapping[tuple[str, ...], Callable[[ProfileContext], Result]] = {
+    ("agent", "sessions"): api_agent.sessions,
+    ("agent", "memory"): api_agent.memory,
 }
 
 
@@ -136,12 +160,27 @@ def visible(app: "DashboardApp", profiles: Sequence[str]) -> list[str]:
     return [p for p in app.profiles if p in profiles]
 
 
+def _resolve(route: tuple[str, ...]) -> Callable[[ProfileContext, "DashboardApp"], Result]:
+    if len(route) == 1 and route[0] in PROFILE_ROUTES:
+        return PROFILE_ROUTES[route[0]]
+    static = STATIC_NESTED.get(route)
+    if static is not None:
+        return lambda ctx, _app: static(ctx)
+    nested = NESTED_ROUTES.get(route[:-1]) if len(route) > 1 else None
+    if nested is not None:
+        arg = route[len(route) - 1]
+        return lambda ctx, _app: nested(ctx, arg)
+    raise NOT_FOUND
+
+
 def profile_result(
-    app: "DashboardApp", name: str, route: str, query: Query, now: datetime
+    app: "DashboardApp", name: str, route: str | tuple[str, ...], query: Query, now: datetime
 ) -> Result:
-    handler = PROFILE_ROUTES.get(route)
-    if handler is None:
-        raise NOT_FOUND
+    parts = (route,) if isinstance(route, str) else route
+    files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
+    if files is not None:
+        return files(open_files(name, now=now, query=query))
+    handler = _resolve(parts)
     with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
         return handler(ctx, app)
 
@@ -156,12 +195,26 @@ def _dispatch(
         items = [_profile_item(p) for p in allowed]
         extra = {"limit": len(items), "next_cursor": None}
         return ApiReply(200, dumps(ok_body(items, now=now, extra=extra)))
-    if len(parts) == 3 and parts[0] == "profiles":
+    if 3 <= len(parts) <= 5 and parts[0] == "profiles":
         if parts[1] not in allowed:
             raise NOT_FOUND  # sama persis dengan profil yang tidak ada
-        data, meta = profile_result(app, parts[1], parts[2], query, now)
+        data, meta = profile_result(app, parts[1], tuple(parts[2:]), query, now)
         return ApiReply(200, dumps(ok_body(data, now=now, extra=meta)))
     raise NOT_FOUND
+
+
+def stream_log_tail(
+    app: "DashboardApp", query: Mapping[str, Sequence[str]], profiles: Sequence[str]
+) -> tuple[str, LogTail] | None:
+    """`/stream?logs=<p>` (U2): divalidasi SEBELUM stream dibuka; profil tak terlihat = 404."""
+    found = query.get("logs")
+    if not found:
+        return None
+    name = found[0]
+    if name not in visible(app, profiles):
+        raise NOT_FOUND
+    files = open_files(name, now=app.clock(), query=Query(query))
+    return name, LogTail.start(files.paths.logs, api_logs.log_filter(files.query))
 
 
 def handle_get(
