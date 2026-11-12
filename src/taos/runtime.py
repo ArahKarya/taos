@@ -90,6 +90,11 @@ class LiveMarket:
         self._clock = clock
         self._atr: dict[str, tuple[datetime, Decimal | None]] = {}
 
+    @property
+    def source_venue(self) -> str:
+        """Nama venue sumber data (kunci cache candle), bisa beda dari venue eksekusi."""
+        return self._source.venue
+
     def quote(self, symbol: str) -> PriceQuote | None:
         return self._feed.latest(symbol)
 

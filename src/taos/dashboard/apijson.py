@@ -1,0 +1,101 @@
+"""Envelope JSON API v1 dashboard (U1, B58): `{ok, data, meta}` / `{ok: false, error}`.
+
+Uang, qty, harga, dan persentase selalu string desimal polos (`dec`). Encoder menolak `float` di
+mana pun (aturan #3): angka keuangan yang lolos sebagai float adalah bug, bukan format.
+"""
+
+import json
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import cast
+
+API_VERSION = "1"
+JSON_TYPE = "application/json; charset=utf-8"
+
+
+class ApiError(Exception):
+    """Jawaban error terkontrol: status HTTP, kode mesin, pesan aman (tanpa rahasia/path)."""
+
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.headers = headers
+
+
+def dec(value: Decimal | None) -> str | None:
+    """Desimal polos tanpa eksponen; -0 menjadi 0. None tetap None (= tidak diketahui)."""
+    if value is None:
+        return None
+    if value == 0:
+        return "0"
+    text = format(value.normalize(), "f")
+    return text
+
+
+def iso(value: datetime | str | None) -> str | None:
+    """Waktu ISO-8601 UTC berakhiran `Z`; teks yang tidak bisa diparse menjadi None."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def age_s(value: datetime | str | None, now: datetime) -> int | None:
+    if value is None:
+        return None
+    moment = datetime.fromisoformat(value) if isinstance(value, str) else value
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return max(int((now - moment).total_seconds()), 0)
+
+
+def meta(now: datetime, extra: Mapping[str, object] | None = None) -> dict[str, object]:
+    return {"api_version": API_VERSION, "server_time": iso(now), **(extra or {})}
+
+
+def ok_body(
+    data: object, *, now: datetime, extra: Mapping[str, object] | None = None
+) -> dict[str, object]:
+    return {"ok": True, "data": data, "meta": meta(now, extra)}
+
+
+def error_body(error: ApiError) -> dict[str, object]:
+    return {"ok": False, "error": {"code": error.code, "message": error.message}}
+
+
+def _check(value: object) -> None:
+    # json.dumps menerima float diam-diam; telusuri dulu agar float tidak pernah terkirim.
+    if isinstance(value, float):
+        raise TypeError("float values are not allowed in API JSON; use dec()")
+    if isinstance(value, Mapping):
+        for item in cast("Mapping[object, object]", value).values():
+            _check(item)
+    elif isinstance(value, list | tuple):
+        for item in cast("Sequence[object]", value):
+            _check(item)
+
+
+def _refuse(value: object) -> object:
+    raise TypeError(f"cannot encode {type(value).__name__} in API JSON")
+
+
+def dumps(body: object) -> bytes:
+    _check(body)
+    return json.dumps(body, default=_refuse, ensure_ascii=False, separators=(",", ":")).encode(
+        "utf-8"
+    )

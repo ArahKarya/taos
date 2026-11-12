@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "name": "demo",
+      "mode": "paper",
+      "base_currency": "USDT",
+      "venues": [
+        "paper"
+      ],
+      "available": true,
+      "error": null
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

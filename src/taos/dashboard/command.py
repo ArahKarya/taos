@@ -10,11 +10,13 @@ import sys
 from dataclasses import dataclass
 
 from taos.config.loader import ConfigError, load_config
+from taos.config.net import trusted_plain_host
 from taos.config.profile import ProfileError, profile_paths, taos_home
 from taos.config.schema import DashboardConfig
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import DashboardError
 from taos.dashboard.server import make_server
+from taos.dashboard.tls import TlsError, TlsFiles, TlsProvider
 
 __all__ = ["DashboardError", "DashboardOptions", "DashboardPlan", "prepare", "serve"]
 
@@ -34,11 +36,32 @@ class DashboardPlan:
     app: DashboardApp
     host: str
     port: int
+    warnings: tuple[str, ...] = ()
 
     @property
     def url(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
-        return f"http://{host}:{self.port}/"
+        scheme = "https" if self.app.tls is not None else "http"
+        return f"{scheme}://{host}:{self.port}/"
+
+    def banner(self) -> tuple[str, ...]:
+        """Baris start untuk operator: mode akses dinyatakan terus terang (B58)."""
+        lines = [f"Read-only dashboard for {', '.join(self.app.profiles)} at {self.url}"]
+        if self.app.tailnet:
+            peers = ", ".join(self.app.allowed_peers)
+            scope = (
+                f"only these peers (+ loopback): {peers}" if peers else "any device on the tailnet"
+            )
+            lines.append(
+                "This dashboard has NO login: it is protected only by Tailscale membership"
+                f" ({scope}). Never widen IPAddressAllow in the systemd unit in this mode."
+            )
+        else:
+            lines.append(
+                "Open it once with ?token=<dashboard.token> or log in on /app;"
+                " scripts send 'Authorization: Bearer'."
+            )
+        return (*lines, *(f"WARNING: {w}" for w in self.warnings))
 
     @property
     def loopback(self) -> bool:
@@ -51,10 +74,24 @@ def prepare(options: DashboardOptions) -> DashboardPlan:
     settings = _settings(profiles[0])
     host = _host(settings, options)
     port = options.port if options.port is not None else settings.port
+    tls, warnings = _tls(settings)
     app = DashboardApp.create(
-        profiles, refresh_s=options.refresh_s, allowed_hosts=settings.allowed_hosts
-    )
-    return DashboardPlan(app=app, host=host, port=port)
+        profiles, refresh_s=options.refresh_s, allowed_hosts=settings.allowed_hosts, tls=tls,
+        auth_mode=settings.auth, allowed_peers=settings.allowed_peers,
+    )  # fmt: skip
+    return DashboardPlan(app=app, host=host, port=port, warnings=warnings)
+
+
+def _tls(settings: DashboardConfig) -> tuple[TlsProvider | None, tuple[str, ...]]:
+    if settings.tls_cert is None or settings.tls_key is None:
+        return None, ()
+    provider = TlsProvider(TlsFiles(settings.tls_cert, settings.tls_key),
+                           allowed_hosts=settings.allowed_hosts)  # fmt: skip
+    try:
+        found = provider.start()
+    except TlsError as exc:
+        raise DashboardError(str(exc)) from None
+    return provider, found.warnings
 
 
 def _select(options: DashboardOptions) -> tuple[str, ...]:
@@ -84,6 +121,12 @@ def _host(settings: DashboardConfig, options: DashboardOptions) -> str:
         address = ipaddress.ip_address(options.bind)
     except ValueError:
         raise DashboardError(f"--bind must be an IP address, got {options.bind!r}") from None
+    if settings.auth == "tailnet" and not trusted_plain_host(options.bind):
+        # Tanpa token, bind lain (LAN/wildcard) = siapa pun di jaringan itu adalah operator.
+        raise DashboardError(
+            f"--bind {options.bind} is not allowed in tailnet mode: bind loopback or a Tailscale"
+            " address (100.64.0.0/10)"
+        )
     if address.is_unspecified and not options.allow_wildcard:
         raise DashboardError(
             f"--bind {options.bind} listens on every interface; add --allow-wildcard if you"

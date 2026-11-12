@@ -36,7 +36,7 @@ def collect_profile(name: str, options: CollectOptions, now: datetime | None = N
     try:
         return _collect(profile_paths(name), options, moment)
     except _EXPECTED as exc:
-        return ProfileView(name=name, error=_describe(exc))
+        return ProfileView(name=name, error=describe_error(exc))
     except Exception:
         # Bug yang tak terduga tetap tidak boleh menjatuhkan profil lain; detail ke log saja.
         _log.exception("dashboard could not read profile %s", name)
@@ -47,7 +47,7 @@ def collect_profile(name: str, options: CollectOptions, now: datetime | None = N
 _ABSOLUTE_PATH = re.compile(r"(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
 
 
-def _describe(exc: BaseException) -> str:
+def describe_error(exc: BaseException) -> str:
     message = _ABSOLUTE_PATH.sub(r"\1", str(exc))
     return redact(f"{type(exc).__name__}: {message}")
 

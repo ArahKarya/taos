@@ -1,0 +1,31 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "k2",
+      "scope": "venue",
+      "venue": "hl",
+      "mode": "kill",
+      "action": "on",
+      "trigger": "R15",
+      "actor": "breaker",
+      "at": "2026-11-11T04:57:00Z"
+    },
+    {
+      "id": "k1",
+      "scope": "global",
+      "venue": null,
+      "mode": "kill",
+      "action": "off",
+      "trigger": "operator",
+      "actor": "operator",
+      "at": "2026-11-10T09:00:00Z"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

@@ -88,10 +88,24 @@ def imported_modules(source: str) -> set[str]:
     return modules
 
 
-def violations(package_dir: Path, forbidden: str) -> list[str]:
+# U1 (B58): satu-satunya pintu dashboard ke daemon adalah `dashboard/daemon.py`, dan hanya ke klien
+# RPC + path socket. `rpc.handlers` (kill/panic) dan modul rpc lain tetap terlarang di mana pun.
+EXCEPTIONS = {
+    ("taos.dashboard", "taos.rpc"): {
+        ("daemon.py", "taos.rpc.client"),
+        ("daemon.py", "taos.rpc.server"),
+    },
+}
+
+
+def violations(package_dir: Path, forbidden: str, package: str = "") -> list[str]:
+    allowed = EXCEPTIONS.get((package, forbidden), set[tuple[str, str]]())
     found: list[str] = []
     for path in sorted(package_dir.rglob("*.py")):
         for module in imported_modules(path.read_text(encoding="utf-8")):
+            if any(path.name == f and (module == m or module.startswith(f"{m}."))
+                   for f, m in allowed):  # fmt: skip
+                continue
             if module == forbidden or module.startswith(f"{forbidden}."):
                 found.append(f"{path.name}: {module}")
     return found
@@ -110,4 +124,21 @@ def test_layering(package: str, forbidden: str, repo_root: Path) -> None:
     if not package_dir.exists():
         pytest.skip(f"{package} belum dibuat")
 
-    assert violations(package_dir, forbidden) == []
+    assert violations(package_dir, forbidden, package) == []
+
+
+def test_dashboard_daemon_reader_only_allows_read_methods() -> None:
+    from taos.dashboard.daemon import READ_METHODS, DaemonReader  # noqa: PLC0415
+    from taos.rpc.handlers import METHODS  # noqa: PLC0415
+
+    assert frozenset({"market", "candles"}) == READ_METHODS
+    assert set(METHODS) >= READ_METHODS
+    calls: list[str] = []
+    reader = DaemonReader(caller=lambda *a, **k: calls.append(str(a[1])) or {})
+    from taos.config.profile import ProfilePaths  # noqa: PLC0415
+
+    paths = ProfilePaths(name="x", root=Path("/nonexistent"))
+    for method in ("kill", "panic", "resume", "reconcile", "status"):
+        with pytest.raises(ValueError, match="not a dashboard read method"):
+            reader.read(paths, method)
+    assert calls == []

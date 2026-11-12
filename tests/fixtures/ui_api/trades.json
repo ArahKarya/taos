@@ -1,0 +1,30 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "t1",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "strategy": "momentum",
+      "side": "long",
+      "qty": "0.01",
+      "entry_price": "100",
+      "exit_price": "110",
+      "opened_at": "2026-11-11T03:00:00Z",
+      "closed_at": "2026-11-11T04:00:00Z",
+      "realized_pnl": "0.098",
+      "fees": [
+        {
+          "asset": "USDT",
+          "amount": "0.002"
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}
