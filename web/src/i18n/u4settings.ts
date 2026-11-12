@@ -226,7 +226,7 @@ export const u4 = {
     button: "Restart daemon…",
     title: "RESTART DAEMON",
     effect: "Daemon berhenti dengan rapi (jalur yang sama dengan SIGTERM) dan systemd menjalankannya lagi sekitar 16 detik kemudian dengan config.yaml dan .env saat ini. Selama itu tidak ada keputusan trading; stop native di venue tetap terpasang.",
-    guard: "Anti-macet: daemon memeriksa config sebelum restart (ditolak bila tidak valid). Bila config dari web tetap gagal start, penjaga start memulihkan cadangan sebelumnya otomatis: paling banyak satu start gagal (~15 detik), lalu config lama berjalan lagi. Pemulihan .env tidak pernah menghidupkan lagi kunci yang sudah dihapus atau diganti (kunci yang dicabut tetap tercabut).",
+    guard: "Anti-macet: daemon memeriksa config sebelum restart (ditolak bila tidak valid). Bila berkas dari web tidak bisa start (config tidak valid, mode tidak bisa dijalankan, atau kunci wajib tidak ada), penjaga start memulihkan cadangan web terakhir yang bisa start, dengan semua pengetatan berkas yang gagal tetap dipakai (tidak pernah lebih longgar): paling banyak satu start gagal (~15 detik). Gangguan sementara (jaringan, crash) tidak memicu pemulihan. .env tidak pernah dikembalikan: kunci yang dihapus atau diganti tetap begitu (kunci yang dicabut tidak bisa hidup lagi).",
     confirm: "Restart sekarang",
     needed: "Ada perubahan yang menunggu restart.",
     notNeeded: "Config berjalan sama dengan berkas; restart tidak diperlukan.",

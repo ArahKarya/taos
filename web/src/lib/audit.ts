@@ -57,7 +57,8 @@ export function auditTone(e: AuditEvent): "danger" | "warn" | "info" | "ok" | "s
   if (e.kind === "reconciliation") return "warn";
   if (e.summary_code === "web_action_failed") return "danger";
   if (e.summary_code === "web_action_refused") return "warn";
-  if (e.summary_code === "config_rolled_back" || e.summary_code === "settings_staged_failed" || e.summary_code === "promotion_failed") return "danger";
+  if (e.summary_code === "config_rolled_back" || e.summary_code === "config_rollback_skipped" || e.summary_code === "settings_staged_failed" || e.summary_code === "promotion_failed") return "danger";
+  if (e.summary_code === "settings_staged_stale") return "warn";
   if (e.summary_code === "promotion_applied" || e.summary_code === "promotion_refused" || e.summary_code === "settings_staged") return "warn";
   if (e.summary_code.endsWith("_off")) return "ok";
   if (e.kind === "operator_order" && e.fields.outcome === "rejected") return "warn";
