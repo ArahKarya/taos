@@ -5,6 +5,7 @@
 
 import ipaddress
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlsplit
 
@@ -593,6 +594,18 @@ class DashboardConfig(BaseModel):
         max_length=10,
         description="nama Host tambahan yang diterima, mis. nama MagicDNS Tailscale",
     )
+    # B58: TLS opsional karena browser ponsel memaksa https; akses tetap hanya lewat Tailscale.
+    tls_cert: Path | None = Field(default=None, description="sertifikat PEM (path absolut)")
+    tls_key: Path | None = Field(default=None, description="kunci PEM (path absolut, izin 600)")
+
+    @model_validator(mode="after")
+    def _tls_pair(self) -> Self:
+        if (self.tls_cert is None) != (self.tls_key is None):
+            raise ValueError("dashboard.tls_cert and dashboard.tls_key must be set both or neither")
+        for path in (self.tls_cert, self.tls_key):
+            if path is not None and not path.is_absolute():
+                raise ValueError(f"dashboard TLS path {path} must be absolute")
+        return self
 
     @model_validator(mode="after")
     def _loopback_or_tailscale(self) -> Self:

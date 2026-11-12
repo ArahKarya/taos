@@ -127,6 +127,11 @@ class Authenticator:
                 return ()
             return profiles
 
+    def drop_session(self, session: str) -> None:
+        """Logout (U1): id sesi lama tidak berlaku lagi di server, bukan hanya cookie dihapus."""
+        with self._lock:
+            self._sessions.pop(session, None)
+
     def record_failure(self, client: str) -> None:
         key = client_key(client)
         with self._lock:

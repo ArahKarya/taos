@@ -1,8 +1,9 @@
-"""Server HTTP stdlib dashboard (B46): hanya GET/HEAD, setiap metode lain 405.
+"""Server HTTP stdlib dashboard (B46 + U1/B58).
 
-Tidak ada route yang menulis: handler hanya membaca journal lewat koneksi `mode=ro`
-(`taos.dashboard.readonly`). Token di URL tidak pernah masuk log akses. Koneksi lambat dibatasi
-timeout per socket dan jumlah koneksi serentak (review #138 M1).
+Halaman lama `/` dan `/api/summary.json` tidak berubah. U1 menambah API JSON `/api/v1/*` (GET
+hanya-baca; satu-satunya non-GET adalah `POST /api/v1/login|logout` yang hanya mengurus sesi),
+stream SSE `/api/v1/stream`, dan SPA statis `/app`. Tidak ada route yang menulis journal: semua
+bacaan lewat koneksi `mode=ro`. Token di URL tidak pernah masuk log akses.
 """
 
 import contextlib
@@ -13,50 +14,49 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
+from taos.dashboard import api, login, static
+from taos.dashboard.apijson import JSON_TYPE, ApiError
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import SESSION_COOKIE
-from taos.dashboard.bounded import bounded_server
+from taos.dashboard.bounded import BoundedServer, StreamLimits, bounded_server
 from taos.dashboard.guards import MAX_HEADER_BYTES, MAX_REQUEST_LINE, cross_site, host_allowed
+from taos.dashboard.httpresp import (
+    HSTS,
+    PAGE_SECURITY,
+    Response,
+    api_error,
+    clear_cookie,
+    session_cookie,
+    text,
+)
 from taos.dashboard.render import render_page, session_expired_page, summary_json
+from taos.dashboard.stream import StreamSession, busy_body
 from taos.obs.logging import redact
 
 __all__ = ["DashboardApp", "DashboardHandler", "make_server"]
 
 PAGE = "/"
 SUMMARY = "/api/summary.json"
+STREAM = "/api/v1/stream"
+POST_ROUTES = {"/api/v1/login", "/api/v1/logout"}
 ALLOWED = "GET, HEAD"
-_SECURITY_HEADERS = (
-    ("Content-Security-Policy",
-     "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';"
-     " frame-ancestors 'none'"),
-    ("X-Content-Type-Options", "nosniff"),
-    ("X-Frame-Options", "DENY"),
-    ("Referrer-Policy", "no-referrer"),
-    ("Cache-Control", "no-store"),
-)  # fmt: skip
 _TOKEN_IN_TEXT = re.compile(r"token=[^&\s\"]*")
-_CLEAR_COOKIE = f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"
-
-
-@dataclass(frozen=True)
-class _Response:
-    status: HTTPStatus
-    body: bytes = b""
-    content_type: str = "text/plain; charset=utf-8"
-    headers: tuple[tuple[str, str], ...] = ()
+_CHALLENGE = ("WWW-Authenticate", 'Bearer realm="taos"')
 
 
 @dataclass(frozen=True)
 class _Credentials:
     profiles: tuple[str, ...]
     stale_cookie: bool = False
+    session: str | None = None  # id sesi cookie yang dipakai (untuk cek ulang di stream)
 
 
-def _text(status: HTTPStatus, text: str, *headers: tuple[str, str]) -> _Response:
-    return _Response(status, text.encode("utf-8"), headers=headers)
+def _is_api(path: str) -> bool:
+    return path.startswith(api.PREFIX)
 
 
 class DashboardHandler(BaseHTTPRequestHandler):
@@ -67,20 +67,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
     raw_requestline: bytes
 
     def do_GET(self) -> None:
-        self._send(self._handle(), head=False)
+        self._dispatch_get(head=False)
 
     def do_HEAD(self) -> None:
-        self._send(self._handle(), head=True)
+        self._dispatch_get(head=True)
+
+    def do_POST(self) -> None:
+        self.close_connection = True  # body yang tidak dibaca tidak boleh jadi permintaan berikut
+        path = urlsplit(self.path).path
+        if path not in POST_ROUTES:
+            self._not_allowed()
+            return
+        self._send(self._handle_post(path), head=False)
 
     def __getattr__(self, name: str) -> Callable[[], None]:
-        # BaseHTTPRequestHandler mencari `do_<METODE>`: semua metode selain GET/HEAD -> 405.
+        # BaseHTTPRequestHandler mencari `do_<METODE>`: metode lain -> 405.
         if name.startswith("do_"):
             return self._not_allowed
         raise AttributeError(name)
 
     def _not_allowed(self) -> None:
+        self.close_connection = True
+        if _is_api(urlsplit(self.path).path):
+            error = ApiError(405, "method_not_allowed", "method not allowed")
+            allow = "POST" if urlsplit(self.path).path in POST_ROUTES else ALLOWED
+            self._send(api_error(error, ("Allow", allow)), head=False)
+            return
         allow = ("Allow", ALLOWED)
-        self._send(_text(HTTPStatus.METHOD_NOT_ALLOWED, "read-only dashboard\n", allow), head=False)
+        self._send(text(HTTPStatus.METHOD_NOT_ALLOWED, "read-only dashboard\n", allow), head=False)
 
     def parse_request(self) -> bool:
         if len(self.raw_requestline) > MAX_REQUEST_LINE:
@@ -104,20 +118,55 @@ class DashboardHandler(BaseHTTPRequestHandler):
         with contextlib.suppress(OSError, http.client.HTTPException):
             http.client.parse_headers(self.rfile)
 
-    def _handle(self) -> _Response:
+    # --- penjaga bersama --------------------------------------------------------------------
+
+    def _pre_auth(self, path: str) -> Response | None:
+        """Host allowlist, Fetch Metadata, dan lockout, sebelum kredensial apa pun dibaca."""
         if not host_allowed(self.headers.get("Host"), self.bound_host, self.app.allowed_hosts):
-            return _text(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed\n")
+            return text(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed\n")
         if cross_site(self.headers.get("Sec-Fetch-Site")):
-            return _text(HTTPStatus.FORBIDDEN, "cross-site requests are refused\n")
-        client = self.client_address[0]
-        if self.app.auth.blocked(client):
+            if _is_api(path):
+                return api_error(ApiError(403, "forbidden", "cross-site requests are refused"))
+            return text(HTTPStatus.FORBIDDEN, "cross-site requests are refused\n")
+        if self.app.auth.blocked(self.client_address[0]):
             retry = ("Retry-After", "300")
-            return _text(HTTPStatus.TOO_MANY_REQUESTS, "too many failed attempts\n", retry)
+            if _is_api(path):
+                return api_error(ApiError(429, "rate_limited", "too many failed attempts"), retry)
+            return text(HTTPStatus.TOO_MANY_REQUESTS, "too many failed attempts\n", retry)
+        return None
+
+    @property
+    def _secure(self) -> bool:
+        return self.app.tls is not None
+
+    # --- GET/HEAD ---------------------------------------------------------------------------
+
+    def _dispatch_get(self, *, head: bool) -> None:
         url = urlsplit(self.path)
-        query_token = parse_qs(url.query).get("token", [None])[0]
-        credentials = self._authenticate(client, query_token)
+        if static.is_app_path(url.path):
+            # SPA tidak memuat data: tanpa autentikasi, tetap di balik Host allowlist.
+            blocked = self._pre_auth(url.path)
+            self._send(blocked or static.serve(self.app.webapp, url.path), head=head)
+            return
+        if url.path == STREAM and not head:
+            self._stream(url.query)
+            return
+        self._send(self._handle(), head=head)
+
+    def _handle(self) -> Response:
+        url = urlsplit(self.path)
+        refused = self._pre_auth(url.path)
+        if refused is not None:
+            return refused
+        query = parse_qs(url.query)
+        query_token = query.get("token", [None])[0]
+        credentials = self._authenticate(self.client_address[0], query_token)
         if not credentials.profiles:
-            return self._unauthorized(stale=credentials.stale_cookie)
+            return self._unauthorized(url.path, stale=credentials.stale_cookie)
+        if _is_api(url.path):
+            # `?token=` di API mengautentikasi permintaan ini saja, tanpa redirect.
+            reply = api.handle_get(self.app, url.path, query, credentials.profiles)
+            return Response(reply.status, reply.body, JSON_TYPE)
         if query_token is not None:
             return self._login_redirect(url.path, credentials.profiles)
         return self._route(url.path, credentials.profiles)
@@ -137,15 +186,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return _Credentials(())
         # Cookie basi/asing bukan tebakan token (id sesi 256 bit): tidak dihitung gagal (L6).
         profiles = self.app.auth.check_session(session)
-        return _Credentials(profiles, stale_cookie=not profiles)
+        return _Credentials(profiles, stale_cookie=not profiles, session=session)
 
-    def _unauthorized(self, *, stale: bool) -> _Response:
-        challenge = ("WWW-Authenticate", 'Bearer realm="taos"')
+    def _unauthorized(self, path: str, *, stale: bool) -> Response:
+        clear = ("Set-Cookie", clear_cookie(secure=self._secure))
+        if _is_api(path):
+            extra = (clear,) if stale else ()
+            return api_error(ApiError(401, "unauthorized", "unauthorized"), _CHALLENGE, *extra)
         if not stale:
-            return _text(HTTPStatus.UNAUTHORIZED, "unauthorized\n", challenge)
+            return text(HTTPStatus.UNAUTHORIZED, "unauthorized\n", _CHALLENGE)
         body = session_expired_page().encode("utf-8")
-        headers = (challenge, ("Set-Cookie", _CLEAR_COOKIE))
-        return _Response(HTTPStatus.UNAUTHORIZED, body, "text/html; charset=utf-8", headers)
+        return Response(HTTPStatus.UNAUTHORIZED, body, "text/html; charset=utf-8",
+                        (_CHALLENGE, clear))  # fmt: skip
 
     def _cookie(self) -> str | None:
         raw = self.headers.get("Cookie")
@@ -157,32 +209,102 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return None
         return morsel.value if morsel is not None and morsel.value else None
 
-    def _login_redirect(self, path: str, profiles: tuple[str, ...]) -> _Response:
+    def _login_redirect(self, path: str, profiles: tuple[str, ...]) -> Response:
         # Token di URL ditukar dengan cookie sesi lalu dialihkan agar token hilang dari URL.
         # Sesi yang masih berlaku digabung: satu browser bisa memantau beberapa profil.
         existing = self._cookie()
         earlier = self.app.auth.check_session(existing) if existing else ()
         merged = tuple(dict.fromkeys((*earlier, *profiles)))
         session = self.app.auth.new_session(merged)
-        cookie = f"{SESSION_COOKIE}={session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200"
+        cookie = session_cookie(session, secure=self._secure)
         target = path if path in {PAGE, SUMMARY} else PAGE
-        return _Response(
+        return Response(
             HTTPStatus.SEE_OTHER, headers=(("Location", target), ("Set-Cookie", cookie))
         )
 
-    def _route(self, path: str, profiles: tuple[str, ...]) -> _Response:
+    def _route(self, path: str, profiles: tuple[str, ...]) -> Response:
         now = self.app.clock()
         if path == PAGE:
             html = render_page(self.app.views(profiles, now), now=now, refresh_s=self.app.refresh_s)
-            return _Response(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
+            return Response(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         if path == SUMMARY:
             body = summary_json(self.app.views(profiles, now), now=now)
-            return _Response(HTTPStatus.OK, body, "application/json; charset=utf-8")
-        return _text(HTTPStatus.NOT_FOUND, "not found\n")
+            return Response(HTTPStatus.OK, body, "application/json; charset=utf-8")
+        return text(HTTPStatus.NOT_FOUND, "not found\n")
 
-    def _send(self, response: _Response, *, head: bool) -> None:
+    # --- POST login/logout ------------------------------------------------------------------
+
+    def _handle_post(self, path: str) -> Response:
+        refused = self._pre_auth(path)
+        if refused is not None:
+            return refused
+        request = login.PostRequest(
+            headers=self.headers,
+            client=self.client_address[0],
+            scheme="https" if self._secure else "http",
+            cookie_session=self._cookie(),
+            read_body=self.rfile.read,
+        )
+        if path.endswith("/login"):
+            return login.login(self.app, request)
+        return login.logout(self.app, request)
+
+    # --- stream SSE -------------------------------------------------------------------------
+
+    def _stream(self, query: str) -> None:
+        refused = self._pre_auth(STREAM)
+        if refused is not None:
+            self._send(refused, head=False)
+            return
+        token = parse_qs(query).get("token", [None])[0]
+        credentials = self._authenticate(self.client_address[0], token)
+        if not credentials.profiles:
+            self._send(self._unauthorized(STREAM, stale=credentials.stale_cookie), head=False)
+            return
+        server = cast("BoundedServer", self.server)
+        if not server.detach_for_stream():
+            busy = Response(503, busy_body(), JSON_TYPE, (("Retry-After", "30"),))
+            self._send(busy, head=False)
+            return
+        self.close_connection = True
+        self._stream_headers()
+        session = StreamSession(
+            app=self.app,
+            profiles=self._stream_profiles(credentials),
+            write=self._write_flush,
+            closing=server.closing,
+        )
+        with contextlib.suppress(OSError, ValueError):  # klien pergi / lambat: stream selesai
+            session.run()
+
+    def _stream_profiles(self, credentials: _Credentials) -> Callable[[], tuple[str, ...]]:
+        session = credentials.session
+        fixed = tuple(api.visible(self.app, credentials.profiles))
+        if session is None:
+            return lambda: fixed  # Bearer/?token=: token tidak kedaluwarsa
+        return lambda: tuple(api.visible(self.app, self.app.auth.check_session(session)))
+
+    def _stream_headers(self) -> None:
+        self.send_response(HTTPStatus.OK)
+        for name, value in self._security(PAGE_SECURITY):
+            self.send_header(name, value)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        self.wfile.flush()
+
+    def _write_flush(self, data: bytes) -> None:
+        self.wfile.write(data)
+        self.wfile.flush()
+
+    # --- kirim ------------------------------------------------------------------------------
+
+    def _security(self, base: tuple[tuple[str, str], ...]) -> tuple[tuple[str, str], ...]:
+        return (*base, HSTS) if self._secure else base
+
+    def _send(self, response: Response, *, head: bool) -> None:
         self.send_response(response.status)
-        for name, value in (*_SECURITY_HEADERS, *response.headers):
+        for name, value in (*self._security(response.security), *response.headers):
             self.send_header(name, value)
         self.send_header("Content-Type", response.content_type)
         self.send_header("Content-Length", str(len(response.body)))
@@ -192,14 +314,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         # Baris permintaan memuat query: token dibuang sebelum apa pun ditulis.
-        text = _TOKEN_IN_TEXT.sub("token=***", format % args)
-        sys.stderr.write(f"{self.address_string()} {redact(text)}\n")
+        text_ = _TOKEN_IN_TEXT.sub("token=***", format % args)
+        sys.stderr.write(f"{self.address_string()} {redact(text_)}\n")
 
 
-def make_server(app: DashboardApp, host: str, port: int) -> ThreadingHTTPServer:
+def make_server(app: DashboardApp, host: str, port: int) -> BoundedServer:
     attrs = {"app": app, "bound_host": host, "timeout": app.request_timeout_s}
     handler = type("BoundDashboardHandler", (DashboardHandler,), attrs)
+    streams = StreamLimits(
+        max_streams=app.stream.max_streams,
+        max_streams_per_ip=app.stream.max_streams_per_ip,
+        deadline_s=app.stream.hard_deadline_s,
+    )
     return bounded_server(
         host, port, handler, max_connections=app.max_connections, max_per_ip=app.max_per_ip,
-        deadline_s=app.request_deadline_s,
+        deadline_s=app.request_deadline_s, streams=streams, tls=app.tls,
     )  # fmt: skip

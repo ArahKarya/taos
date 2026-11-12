@@ -4,9 +4,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
+from taos.dashboard.api import OverviewCache
 from taos.dashboard.auth import Authenticator, load_tokens
 from taos.dashboard.collect import CollectOptions, collect_profile
+from taos.dashboard.daemon import DaemonReader
 from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
+from taos.dashboard.static import WebApp
+from taos.dashboard.stream import StreamSettings
+from taos.dashboard.tls import TlsProvider
 from taos.dashboard.views import ProfileView
 
 REQUEST_TIMEOUT_S = 10.0
@@ -33,6 +38,12 @@ class DashboardApp:
     request_deadline_s: float = REQUEST_DEADLINE_S
     max_per_ip: int = MAX_PER_IP
     clock: Callable[[], datetime] = field(default=_utcnow)
+    # U1 (B58): API v1, stream SSE, SPA, TLS opsional.
+    daemon: DaemonReader = field(default_factory=DaemonReader)
+    overviews: OverviewCache = field(default_factory=OverviewCache)
+    stream: StreamSettings = field(default_factory=StreamSettings)
+    webapp: WebApp = field(default_factory=WebApp.load)
+    tls: TlsProvider | None = None
 
     @classmethod
     def create(  # noqa: PLR0913 - opsi runtime, semua keyword-only
@@ -48,6 +59,10 @@ class DashboardApp:
         request_deadline_s: float = REQUEST_DEADLINE_S,
         max_per_ip: int = MAX_PER_IP,
         clock: Callable[[], datetime] = _utcnow,
+        daemon: DaemonReader | None = None,
+        stream: StreamSettings | None = None,
+        webapp: WebApp | None = None,
+        tls: TlsProvider | None = None,
     ) -> "DashboardApp":
         """Memuat token dari `dashboard.token` tiap profil; profil tanpa token = start ditolak."""
         tokens = load_tokens(profiles)
@@ -62,6 +77,10 @@ class DashboardApp:
             request_deadline_s=request_deadline_s,
             max_per_ip=max_per_ip,
             clock=clock,
+            daemon=daemon or DaemonReader(),
+            stream=stream or StreamSettings(),
+            webapp=webapp or WebApp.load(),
+            tls=tls,
         )
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:

@@ -1,0 +1,171 @@
+"""Router API v1 (`/api/v1/...`, U1): GET hanya-baca, profil terisolasi per sesi.
+
+Profil yang tidak dikenal dan profil yang tidak boleh dilihat sesi ini dijawab IDENTIK (404
+`not_found`): keberadaan profil lain tidak bocor. Semua jawaban lewat envelope `apijson`.
+"""
+
+import logging
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING
+
+from taos import __version__
+from taos.config.loader import ConfigError, load_config
+from taos.config.profile import ProfileError, profile_paths
+from taos.dashboard import (
+    api_candles,
+    api_journal,
+    api_overview,
+    api_series,
+    api_state,
+    api_trades,
+)
+from taos.dashboard.api_journal import Json, Result
+from taos.dashboard.apictx import ProfileContext, Query, open_profile
+from taos.dashboard.apijson import API_VERSION, ApiError, dumps, error_body, iso, ok_body
+from taos.dashboard.collect import describe_error
+
+if TYPE_CHECKING:
+    from taos.dashboard.app import DashboardApp
+
+_log = logging.getLogger("taos.dashboard")
+PREFIX = "/api/v1/"
+OVERVIEW_TTL_S = 2.0
+NOT_FOUND = ApiError(404, "not_found", "not found")
+
+type Route = Callable[[ProfileContext, "DashboardApp"], Result]
+
+
+def _overview(ctx: ProfileContext, app: "DashboardApp") -> Result:
+    return app.overviews.get(ctx.name, lambda: api_overview.overview(ctx, app.daemon)), {}
+
+
+PROFILE_ROUTES: Mapping[str, Route] = {
+    "overview": _overview,
+    "equity": lambda ctx, _app: api_series.equity(ctx),
+    "positions": lambda ctx, _app: api_journal.positions(ctx),
+    "orders": lambda ctx, _app: api_journal.orders(ctx),
+    "trades": lambda ctx, _app: api_trades.trades(ctx),
+    "fills": lambda ctx, _app: api_journal.fills(ctx),
+    "decisions": lambda ctx, _app: api_journal.decisions(ctx),
+    "strategies": lambda ctx, _app: api_state.strategies(ctx),
+    "signals": lambda ctx, _app: api_journal.signals(ctx),
+    "jobs": lambda ctx, _app: api_state.jobs(ctx),
+    "pipeline": lambda ctx, _app: api_state.pipeline(ctx),
+    "llm-costs": lambda ctx, _app: api_series.llm_costs(ctx),
+    "risk": lambda ctx, _app: api_series.risk(ctx),
+    "candles": lambda ctx, app: api_candles.candles(ctx, app.daemon),
+}
+
+
+@dataclass
+class OverviewCache:
+    """Overview per profil di-cache singkat: stream + polling beberapa tab tidak menggandakan
+    bacaan journal dan RPC daemon."""
+
+    ttl_s: float = OVERVIEW_TTL_S
+    clock: Callable[[], float] = time.monotonic
+    _items: dict[str, tuple[float, Json]] = field(default_factory=dict[str, tuple[float, Json]])
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def get(self, profile: str, build: Callable[[], Json]) -> Json:
+        with self._lock:
+            found = self._items.get(profile)
+            if found is not None and self.clock() - found[0] < self.ttl_s:
+                return found[1]
+        value = build()
+        with self._lock:
+            self._items[profile] = (self.clock(), value)
+        return value
+
+
+@dataclass(frozen=True)
+class ApiReply:
+    status: int
+    body: bytes  # sudah di-encode: kegagalan encode (mis. float) tetap jadi 500 JSON
+
+
+def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime) -> Json:
+    return {
+        "profiles": list(profiles),
+        "server_version": __version__,
+        "api_version": API_VERSION,
+        "server_time": iso(now),
+        "tls": app.tls is not None,
+        "stream": {
+            "interval_s": app.stream.interval_s,
+            "heartbeat_s": app.stream.heartbeat_s,
+            "max_duration_s": app.stream.max_duration_s,
+        },
+        "poll_interval_s": app.refresh_s,
+    }
+
+
+def _profile_item(name: str) -> Json:
+    try:
+        config = load_config(profile_paths(name).config)
+    except (ConfigError, ProfileError, OSError) as exc:
+        return {
+            "name": name,
+            "mode": None,
+            "base_currency": None,
+            "venues": [],
+            "available": False,
+            "error": describe_error(exc),
+        }
+    return {
+        "name": name,
+        "mode": config.mode,
+        "base_currency": config.base_currency,
+        "venues": sorted(config.venues),
+        "available": True,
+        "error": None,
+    }
+
+
+def visible(app: "DashboardApp", profiles: Sequence[str]) -> list[str]:
+    """Profil sesi ini, dalam urutan server, hanya yang dilayani server ini."""
+    return [p for p in app.profiles if p in profiles]
+
+
+def profile_result(
+    app: "DashboardApp", name: str, route: str, query: Query, now: datetime
+) -> Result:
+    handler = PROFILE_ROUTES.get(route)
+    if handler is None:
+        raise NOT_FOUND
+    with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
+        return handler(ctx, app)
+
+
+def _dispatch(app: "DashboardApp", parts: list[str], query: Query, allowed: list[str]) -> ApiReply:
+    now = app.clock()
+    if parts == ["session"]:
+        return ApiReply(200, dumps(ok_body(session_data(app, allowed, now), now=now)))
+    if parts == ["profiles"]:
+        items = [_profile_item(p) for p in allowed]
+        extra = {"limit": len(items), "next_cursor": None}
+        return ApiReply(200, dumps(ok_body(items, now=now, extra=extra)))
+    if len(parts) == 3 and parts[0] == "profiles":
+        if parts[1] not in allowed:
+            raise NOT_FOUND  # sama persis dengan profil yang tidak ada
+        data, meta = profile_result(app, parts[1], parts[2], query, now)
+        return ApiReply(200, dumps(ok_body(data, now=now, extra=meta)))
+    raise NOT_FOUND
+
+
+def handle_get(
+    app: "DashboardApp", path: str, query: Mapping[str, Sequence[str]], profiles: Sequence[str]
+) -> ApiReply:
+    parts = [p for p in path[len(PREFIX) :].split("/") if p]
+    try:
+        return _dispatch(app, parts, Query(query), visible(app, profiles))
+    except ApiError as exc:
+        return ApiReply(exc.status, dumps(error_body(exc)))
+    except Exception:
+        _log.exception("dashboard api failed for %s", "/".join(parts[:3]))
+        error = ApiError(500, "internal", "internal error; see the log")
+        return ApiReply(500, dumps(error_body(error)))
