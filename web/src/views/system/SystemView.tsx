@@ -11,6 +11,7 @@ import { Empty, ErrorState, NotAvailable, QueryView, Skeleton } from "../../ui/S
 import { Table, type Column } from "../../ui/Table";
 import { Tag, type TagKind } from "../../ui/Tag";
 import { LlmPane } from "./LlmPane";
+import { PromotionSummary } from "../promotion/PromotionSummary";
 
 function Services() {
   const { all, pollS } = useCurrentProfile();
@@ -246,6 +247,7 @@ export default function SystemView() {
       </div>
       {current ? (
         <>
+          <PromotionSummary profile={current} />
           <Jobs profile={current} />
           <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-2">
             <PipelineBoard profile={current} />

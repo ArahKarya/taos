@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "data": {
+    "id": 7,
+    "sha256": "4b1ebbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "kind": "staged",
+    "status": "active",
+    "bytes": 430,
+    "login": "alice@example.com",
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "base_sha256": "9f2caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "created_at": "2026-11-12T04:30:00Z",
+    "live": false,
+    "reviewed": false,
+    "content": "---\nname: ema-trend\ndescription: test strategy\nversion: 1.0.0\nstatus: draft\ncreated_by: operator\n...\n---\n# Playbook\n",
+    "redacted": false
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

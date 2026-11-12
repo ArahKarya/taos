@@ -12,6 +12,13 @@ from pathlib import Path
 
 import pytest
 
+# Review U4/U5 L6: penulis milik operator selain `taos.settings` (lihat aturan di bawah).
+OPERATOR_WRITERS = (
+    "taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops",
+    "taos.promote", "taos.promotion", "taos.webactions.strategy_edit",
+    "taos.webactions.strategy_versions", "taos.skills.strategy_file",
+    "taos.skills.activation",  # `record_review`: pin sha256 review (`skill_reviews`)
+)  # fmt: skip
 # (paket yang diperiksa, prefiks impor terlarang)
 RULES = (
     ("taos.risk", "taos.llm"),
@@ -63,6 +70,9 @@ RULES = (
     ("taos.dashboard", "taos.operator"),
     # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
     ("taos.dashboard", "taos.config.secrets"),
+    # U3 (B60): dashboard hanya memakai skema aksi (validasi murni); eksekusi ada di daemon.
+    ("taos.dashboard", "taos.webactions"),
+    ("taos.webactions", "taos.dashboard"),
     # Papan pipeline (F8, B49): hanya analisis/usulan; tidak ada jalur ke venue, risk, atau
     # tool trade/akun/memori/delegasi.
     ("taos.pipeline", "taos.venues"),
@@ -74,6 +84,50 @@ RULES = (
     ("taos.pipeline", "taos.tools.builtin.memory_tools"),
     ("taos.pipeline", "taos.tools.builtin.delegate_tools"),
     ("taos.pipeline", "taos.tools.builtin.journal_tools"),
+    # U4a (B61): hanya operator lewat `ui.action` daemon yang mengubah config/kunci. Agent, tool,
+    # chat (Telegram/web), papan, memori, dan LLM tidak punya jalur ke penulis setelan.
+    *(
+        (package, writer)
+        for package in (
+            "taos.tools",
+            "taos.core",
+            "taos.agents",
+            "taos.gateway",
+            "taos.skills",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.llm",
+            "taos.prompt",
+            "taos.context",
+            "taos.research",
+        )
+        for writer in ("taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops")
+    ),
+    # Review U4/U5 L6: promosi mode (U5), editor/riwayat strategi + pin review (U4b) juga penulis
+    # milik operator. Agent, tool, LLM, chat, papan, memori, riset, webhook tidak menjangkaunya.
+    *(
+        (package, writer)
+        for package in (
+            "taos.tools",
+            "taos.agents",
+            "taos.llm",
+            "taos.core",
+            "taos.gateway",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.context",
+            "taos.research",
+            "taos.prompt",
+            "taos.webhook",
+        )
+        for writer in OPERATOR_WRITERS
+    ),
+    # Dashboard hanya membaca model setelan; penulis (berkas, .env, guard, tabel) milik daemon.
+    ("taos.dashboard", "taos.settings.files"),
+    ("taos.dashboard", "taos.settings.envfile"),
+    ("taos.dashboard", "taos.settings.guard"),
+    ("taos.dashboard", "taos.settings.store"),
+    ("taos.dashboard", "taos.settings.patch"),
 )
 
 
@@ -94,6 +148,11 @@ EXCEPTIONS = {
     ("taos.dashboard", "taos.rpc"): {
         ("daemon.py", "taos.rpc.client"),
         ("daemon.py", "taos.rpc.server"),
+    },
+    ("taos.dashboard", "taos.webactions"): {
+        ("actions.py", "taos.webactions.schema"),
+        ("api_u3.py", "taos.webactions.schema"),
+        ("app.py", "taos.webactions.schema"),
     },
 }
 

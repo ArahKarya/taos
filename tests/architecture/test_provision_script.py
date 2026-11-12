@@ -1,0 +1,126 @@
+"""U3 review M6: skrip provisi (berjalan sebagai root) tidak mengikuti symlink dan menolak jalan
+selagi `taos-run@<profil>` aktif. Dijalankan sungguhan dengan shim untuk perintah root
+(id/getent/groupadd/useradd/usermod/systemctl/chgrp/chown/stat): chmod dan find asli."""
+
+import getpass
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import pytest
+
+BASH = shutil.which("bash")
+pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
+
+SHIMS = {
+    "id": 'case "$1" in -u) echo 0;; -nG) echo users;; *) exit 0;; esac',
+    "getent": "exit 0",
+    "groupadd": 'echo "groupadd $*" >> "$SHIM_LOG"',
+    "useradd": 'echo "useradd $*" >> "$SHIM_LOG"',
+    "usermod": 'echo "usermod $*" >> "$SHIM_LOG"',
+    "systemctl": 'echo "systemctl $*" >> "$SHIM_LOG";'
+    ' [ "$*" = "is-active --quiet taos-run@$SHIM_ACTIVE" ]',
+    "chgrp": 'echo "chgrp $*" >> "$SHIM_LOG"',
+    "chown": 'echo "chown $*" >> "$SHIM_LOG"',
+    "stat": 'echo "$SHIM_USER"',
+}
+
+
+def _shims(folder: Path) -> Path:
+    folder.mkdir(exist_ok=True)
+    for name, body in SHIMS.items():
+        path = folder / name
+        path.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        path.chmod(0o755)
+    return folder
+
+
+def _home(tmp_path: Path) -> Path:
+    home = tmp_path / "home"
+    profile = home / "profiles" / "demo"
+    (profile / "logs").mkdir(parents=True)
+    (profile / "config.yaml").write_text("x")
+    (profile / "logs" / "taos.log").write_text("x")
+    (profile / ".env").write_text("SECRET=1")
+    for path in (profile / "config.yaml", profile / "logs" / "taos.log", profile / ".env"):
+        path.chmod(0o600)
+    return home
+
+
+def _run(tmp_path: Path, home: Path, *args: str, active: str = "") -> tuple[int, str, str]:
+    script = Path(__file__).resolve().parents[2] / "deploy" / "provision-dashboard-user.sh"
+    log = tmp_path / "calls.log"
+    log.write_text("")
+    env = {
+        "PATH": f"{_shims(tmp_path / 'bin')}:/usr/bin:/bin", "TAOS_HOME": str(home),
+        "TAOS_USER": getpass.getuser(), "SHIM_USER": getpass.getuser(), "SHIM_LOG": str(log),
+        "SHIM_ACTIVE": active,
+    }  # fmt: skip
+    done = subprocess.run(  # noqa: S603 - skrip repo, argumen tetap
+        [str(BASH), str(script), *args], env=env, capture_output=True, text=True, check=False
+    )
+    return done.returncode, done.stdout + done.stderr, log.read_text()
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+def test_happy_path_shares_read_only_and_keeps_secrets_private(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    profile = home / "profiles" / "demo"
+    assert code == 0, out
+    assert _mode(profile / "config.yaml") == 0o640
+    assert _mode(profile / "logs" / "taos.log") == 0o640
+    assert _mode(profile / ".env") == 0o600
+    assert "chgrp -h taos-ui" in calls
+    assert all(line.startswith("chgrp -h") for line in calls.splitlines() if "chgrp" in line)
+
+
+def test_symlink_anywhere_stops_before_any_change(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    profile = home / "profiles" / "demo"
+    target = tmp_path / "etc-shadow"
+    target.write_text("root-only")
+    target.chmod(0o600)
+    os.symlink(target, profile / "logs" / "taos.log.1")
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    assert code == 1
+    assert "symlink found" in out
+    assert "chgrp" not in calls  # tidak ada yang diubah
+    assert "useradd" not in calls
+    assert _mode(target) == 0o600
+    assert _mode(profile / "config.yaml") == 0o600
+
+
+def test_symlinked_profile_dir_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    real = home / "profiles" / "demo"
+    real.rename(tmp_path / "elsewhere")
+    os.symlink(tmp_path / "elsewhere", real)
+
+    code, out, calls = _run(tmp_path, home)
+
+    assert code == 1
+    assert "symlink" in out
+    assert "chgrp" not in calls
+
+
+def test_refuses_while_daemon_active_unless_forced(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, calls = _run(tmp_path, home, "demo", active="demo")
+    forced, _out, forced_calls = _run(tmp_path, home, "--force", "demo", active="demo")
+
+    assert code == 1
+    assert "taos-run@demo is active" in out
+    assert "chgrp" not in calls
+    assert forced == 0
+    assert "chgrp -h" in forced_calls

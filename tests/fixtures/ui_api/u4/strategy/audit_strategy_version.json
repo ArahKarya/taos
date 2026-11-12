@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "strategy_version:7",
+      "at": "2026-11-12T04:30:00Z",
+      "kind": "strategy_version",
+      "summary_code": "strategy_staged",
+      "actor": "web:alice@example.com",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {
+        "type": "strategy_version",
+        "id": "7"
+      },
+      "fields": {
+        "strategy": "ema-trend",
+        "version_id": 7,
+        "kind": "staged",
+        "status": "active",
+        "sha256_prefix": "4b1ebbbbbbbb",
+        "base_sha256_prefix": "9f2caaaaaaaa",
+        "action_id": "a-3f9c2b1d4e5f6a7b"
+      }
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "kinds": [
+      "strategy_version",
+      "web_action"
+    ],
+    "state_available": true
+  }
+}

@@ -42,7 +42,8 @@ export interface LogEvent {
   rotated: boolean;
 }
 
-export type AuditValue = string | number | boolean | null;
+/** U4/U5 rows carry lists too (`paths`, `failed`). */
+export type AuditValue = string | number | boolean | null | string[];
 
 export interface AuditRef {
   type: string;
@@ -110,7 +111,8 @@ export interface StrategyDetail {
   review: { reviewed_at: Iso; matches_file: boolean } | null;
   curation: Curation[];
   last_signal: { at: Iso; symbol: string; direction: string; decision: string | null } | null;
-  backtests: { persisted: boolean; note_code: string };
+  /** U3: persisted web/daemon backtest jobs (`note_code: "state_unavailable"` when state.db is unreadable). */
+  backtests: { persisted: boolean; note_code: string | null; recent?: import("./typesU3").BacktestJob[] };
 }
 
 export interface StrategyLoadError {

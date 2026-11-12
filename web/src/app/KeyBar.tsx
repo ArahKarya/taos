@@ -9,6 +9,7 @@ interface KeyBarProps {
   onTheme: () => void;
   onProfile: () => void;
   onFilter: () => void;
+  onKill: () => void;
 }
 
 function Hint({ k, label, onClick }: { k: string; label: string; onClick?: () => void }) {
@@ -38,6 +39,7 @@ export function KeyBar(props: KeyBarProps) {
         <Hint k="p" label={s.keys.profile} onClick={props.onProfile} />
         <Hint k="t" label={s.keys.theme} onClick={props.onTheme} />
         <Hint k="?" label={s.keys.help} onClick={props.onHelp} />
+        <Hint k="K" label={s.keys.kill} onClick={props.onKill} />
         <span className="ml-auto">
           <Hint k="^K" label={s.keys.palette} onClick={props.onPalette} />
         </span>

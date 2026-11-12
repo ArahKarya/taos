@@ -22,6 +22,7 @@ function toMock(req: IncomingMessage, body: string | null): MockRequest {
     cookie: req.headers.cookie ?? null,
     body,
     contentType: req.headers["content-type"] ?? null,
+    headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(", ") : (v ?? "")])),
   };
 }
 

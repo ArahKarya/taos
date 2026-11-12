@@ -27,6 +27,8 @@ export async function setAuth(page: Page, auth: "tailnet" | "token"): Promise<vo
 
 /** Tailnet mode (default): opening the app goes straight to the overview. */
 export async function open(page: Page, scheme?: string): Promise<void> {
+  // The mock keeps U3 action state in memory (kill, audit rows): start every test from scratch.
+  await page.request.post(`${ORIGIN}/api/v1/__mock/reset`, { data: {} });
   await page.goto("/app/");
   if (scheme) {
     await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);
@@ -51,6 +53,10 @@ export async function login(page: Page, scheme?: string): Promise<void> {
 }
 
 export async function noHorizontalOverflow(page: Page): Promise<void> {
-  const { scroll, width } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+  // Mobile emulation widens the layout viewport to fit wide content, so compare with the
+  // device's own width, not window.innerWidth.
+  const device = page.viewportSize()?.width ?? Number.POSITIVE_INFINITY;
+  const { scroll, inner } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
+  const width = Math.min(device, inner);
   expect(scroll, "page must not scroll sideways").toBeLessThanOrEqual(width);
 }

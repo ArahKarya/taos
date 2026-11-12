@@ -52,8 +52,8 @@ def _regular(path: Path, what: str) -> os.stat_result:
     return info
 
 
-def _check_key_permissions(path: Path, info: os.stat_result) -> None:
-    if info.st_uid != os.geteuid():
+def _check_key_permissions(path: Path, info: os.stat_result, owner: int | None = None) -> None:
+    if info.st_uid != (os.geteuid() if owner is None else owner):
         raise TlsError(f"TLS key {path} must be owned by the user running the dashboard")
     mode = stat.S_IMODE(info.st_mode)
     if mode & 0o077:
@@ -109,17 +109,30 @@ class TlsCheck:
     warnings: tuple[str, ...]
 
 
-def check(files: TlsFiles, *, now: datetime, allowed_hosts: Sequence[str] = ()) -> TlsCheck:
-    """Semua pemeriksaan start; gagal = `TlsError` berpesan jelas (tanpa isi kunci)."""
+@dataclass(frozen=True)
+class TlsInfo:
+    not_after: datetime
+    names: tuple[str, ...]
+    warnings: tuple[str, ...]
+
+
+def inspect(
+    files: TlsFiles,
+    *,
+    now: datetime,
+    allowed_hosts: Sequence[str] = (),
+    key_owner: int | None = None,
+) -> TlsInfo:
+    """Pemeriksaan tanpa membaca kunci: berkas, pemilik/izin kunci (`key_owner`, bawaan user
+    ini), masa berlaku, dan nama. Dipakai `taos doctor` saat kunci milik user dashboard lain."""
     _regular(files.cert, "TLS certificate")
-    _check_key_permissions(files.key, _regular(files.key, "TLS key"))
+    _check_key_permissions(files.key, _regular(files.key, "TLS key"), key_owner)
     cert = _load_cert(files.cert)
     not_after = cert.not_valid_after_utc
     if not_after <= now:
         raise TlsError(f"TLS certificate {files.cert} expired on {not_after.date().isoformat()}")
     if cert.not_valid_before_utc > now:
         raise TlsError(f"TLS certificate {files.cert} is not valid yet")
-    context = _context(files)
     names = cert_names(cert)
     warnings: list[str] = []
     if not_after - now <= EXPIRY_WARNING:
@@ -130,7 +143,13 @@ def check(files: TlsFiles, *, now: datetime, allowed_hosts: Sequence[str] = ()) 
             f"TLS certificate names ({', '.join(names) or 'none'}) do not cover any of"
             f" dashboard.allowed_hosts ({', '.join(hosts)}); browsers will warn"
         )
-    return TlsCheck(context, not_after, names, tuple(warnings))
+    return TlsInfo(not_after, names, tuple(warnings))
+
+
+def check(files: TlsFiles, *, now: datetime, allowed_hosts: Sequence[str] = ()) -> TlsCheck:
+    """Semua pemeriksaan start; gagal = `TlsError` berpesan jelas (tanpa isi kunci)."""
+    info = inspect(files, now=now, allowed_hosts=allowed_hosts)
+    return TlsCheck(_context(files), info.not_after, info.names, info.warnings)
 
 
 def _mtimes(files: TlsFiles) -> tuple[int, int]:

@@ -1,0 +1,96 @@
+/* U4a settings, API keys, restart. Same cell grid as tui.css. */
+
+/* Last automatic rollback: as loud as the kill banner (inverse red box). */
+.recovery-banner {
+  border: 2px solid var(--danger-bg);
+  padding: 0.25lh 1ch;
+  color: var(--bright);
+  background: var(--bg-1);
+}
+.stale-banner {
+  border: 1px solid var(--warn);
+  padding: 0.25lh 1ch;
+  background: var(--bg-1);
+}
+
+/* One field: label | control on wide screens, stacked on phones; meta line spans both. */
+.settings-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0 2ch;
+  padding: 0.25lh 0;
+  border-bottom: 1px dashed var(--line);
+}
+.settings-field:last-child {
+  border-bottom: 0;
+}
+@media (min-width: 56rem) {
+  .settings-field {
+    grid-template-columns: minmax(24ch, 34ch) minmax(0, 1fr);
+  }
+  .settings-meta {
+    grid-column: 1 / -1;
+  }
+}
+.settings-field[data-edited="true"] {
+  background: var(--bg-2);
+  box-shadow: inset 2px 0 0 var(--pri);
+}
+.settings-control {
+  min-width: 0;
+}
+input.settings-input {
+  width: 16ch;
+  max-width: 100%;
+}
+input.settings-input-wide {
+  width: min(48ch, 100%);
+}
+input.tui-check {
+  accent-color: var(--pri);
+  width: 1.2em;
+  height: 1.2em;
+  margin: 0;
+}
+
+/* Pending edits: a bar that stays in view above the phone tab bar / desktop key bar. */
+.review-bar {
+  position: sticky;
+  bottom: 3lh;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25lh 2ch;
+  padding: 0.25lh 1ch;
+  border: 1px solid var(--pri);
+  background: var(--bg-1);
+}
+@media (min-width: 56rem) {
+  .review-bar {
+    bottom: 1.5lh;
+  }
+}
+
+/* API key rows: name + state, then meta and buttons. */
+.secret-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 2ch;
+  align-items: start;
+}
+.secret-meta {
+  grid-column: 1 / -1;
+}
+.secret-actions {
+  grid-column: 1 / -1;
+}
+@media (min-width: 56rem) {
+  .secret-row {
+    grid-template-columns: 30ch 22ch minmax(0, 1fr) auto;
+  }
+  .secret-meta,
+  .secret-actions {
+    grid-column: auto;
+  }
+}

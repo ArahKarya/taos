@@ -1,0 +1,185 @@
+{
+  "ok": true,
+  "data": {
+    "mode": "live_micro",
+    "file": {
+      "config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "file_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "modified_at": "2026-11-12T04:00:00Z",
+      "valid": true,
+      "issues": [],
+      "comments_preserved": false
+    },
+    "running": {
+      "daemon": "up",
+      "config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "started_at": "2026-11-12T03:00:00Z",
+      "restart_required": false
+    },
+    "loosen_delay_s": 1800,
+    "delay_applies": true,
+    "staged_available": true,
+    "sections": [
+      {
+        "key": "capital",
+        "title": "Capital",
+        "fields": [
+          {
+            "path": "equity_allocation",
+            "label": "Equity allocation",
+            "kind": "decimal",
+            "unit": "quote",
+            "min": "0",
+            "max": null,
+            "choices": null,
+            "description": "modal yang dialokasikan ke profil ini",
+            "direction": "higher_loosens",
+            "limit_kind": "risk",
+            "apply": "restart",
+            "value": "1000",
+            "default": "1000",
+            "in_file": true
+          }
+        ]
+      },
+      {
+        "key": "risk",
+        "title": "Risk limits",
+        "fields": [
+          {
+            "path": "risk.max_order_pct",
+            "label": "Max order size",
+            "kind": "decimal",
+            "unit": "pct",
+            "min": "0",
+            "max": "100",
+            "choices": null,
+            "description": "ukuran order maks, % ekuitas (R8)",
+            "direction": "higher_loosens",
+            "limit_kind": "risk",
+            "apply": "restart",
+            "value": "2",
+            "default": "2",
+            "in_file": true
+          },
+          {
+            "path": "risk.require_stop_loss",
+            "label": "Stop loss required",
+            "kind": "bool",
+            "unit": null,
+            "min": null,
+            "max": null,
+            "choices": null,
+            "description": "setiap order pembuka wajib punya stop loss",
+            "direction": "false_loosens",
+            "limit_kind": "risk",
+            "apply": "restart",
+            "value": true,
+            "default": true,
+            "in_file": false
+          },
+          {
+            "path": "risk.max_orders_per_day",
+            "label": "Max orders per day",
+            "kind": "int",
+            "unit": "per_day",
+            "min": "1",
+            "max": null,
+            "choices": null,
+            "description": "laju order maks per hari (R14)",
+            "direction": "higher_loosens",
+            "limit_kind": "risk",
+            "apply": "restart",
+            "value": 100,
+            "default": 100,
+            "in_file": false
+          }
+        ]
+      },
+      {
+        "key": "allowlist",
+        "title": "Allowlist",
+        "fields": [
+          {
+            "path": "risk.allowlist.binance",
+            "label": "Allowlist binance",
+            "kind": "symbols",
+            "unit": null,
+            "min": null,
+            "max": null,
+            "choices": null,
+            "description": "simbol yang boleh ditradingkan per venue",
+            "direction": "add_loosens",
+            "limit_kind": "risk",
+            "apply": "restart",
+            "value": [
+              "BTC/USDT",
+              "ETH/USDT"
+            ],
+            "default": null,
+            "in_file": true
+          }
+        ]
+      },
+      {
+        "key": "notifications",
+        "title": "Notifications",
+        "fields": [
+          {
+            "path": "gateway.telegram.notify_level",
+            "label": "Notify level",
+            "kind": "enum",
+            "unit": null,
+            "min": null,
+            "max": null,
+            "choices": [
+              "all",
+              "trades",
+              "errors",
+              "none"
+            ],
+            "description": "all, trades, errors, atau none",
+            "direction": "order_loosens",
+            "limit_kind": "monitoring",
+            "apply": "restart",
+            "value": "trades",
+            "default": "trades",
+            "in_file": false
+          }
+        ]
+      }
+    ],
+    "staged": [
+      {
+        "id": "st-0123456789abcdef",
+        "path": "risk.max_order_pct",
+        "op": "set",
+        "value": "2.5",
+        "old": "2",
+        "login": "alice@example.com",
+        "action_id": "a-1111222233334444",
+        "created_at": "2026-11-12T04:50:00Z",
+        "due_at": "2026-11-12T05:20:00Z",
+        "remaining_s": 1200
+      }
+    ],
+    "recovery": null,
+    "cli_only": [
+      "mode",
+      "venues",
+      "signer",
+      "dashboard",
+      "webhook",
+      "scheduler",
+      "marketdata",
+      "research",
+      "memory",
+      "llm.provider",
+      "llm.model"
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

@@ -6,13 +6,16 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfterS: number | null;
+  /** Structured extras some errors carry (U3: e.g. `until` of a resume rule). */
+  readonly details: Record<string, unknown> | null;
 
-  constructor(status: number, code: string, message: string, retryAfterS: number | null = null) {
+  constructor(status: number, code: string, message: string, retryAfterS: number | null = null, details: Record<string, unknown> | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.retryAfterS = retryAfterS;
+    this.details = details;
   }
 
   get isUnauthorized(): boolean {
@@ -46,11 +49,20 @@ export function onForbidden(listener: (error: ApiError) => void): () => void {
 
 const AUTH_ROUTES = ["/login", "/logout"];
 
+/** U3 §2.1 `act_reason` codes: refusals of acting, never "this device is not allowed". */
+const ACT_REASONS = new Set(["token_mode", "local_peer", "not_privilege_separated", "identity_unavailable", "tagged_node", "no_operators_configured", "not_operator", "node_not_allowed"]);
+
 function retryAfter(res: Response): number | null {
   const raw = res.headers.get("Retry-After");
   if (!raw) return null;
   const n = Number.parseInt(raw, 10);
   return Number.isFinite(n) ? n : null;
+}
+
+/** Extra keys of an error body (U3: `action_id`, `result_code`), or null when there are none. */
+function errorExtras(error: Record<string, unknown>): Record<string, unknown> | null {
+  const extras = Object.fromEntries(Object.entries(error).filter(([k]) => k !== "code" && k !== "message"));
+  return Object.keys(extras).length > 0 ? extras : null;
 }
 
 function isEnvelope(body: unknown): body is ApiOk<unknown> | ApiErrorBody {
@@ -82,13 +94,19 @@ const BUSY_MAX_WAIT_S = 5;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<Result<T>> {
+export interface RequestOptions {
+  /** Quietly retry 503 `busy`. Off for write actions: a retry there is the operator's call. */
+  retryBusy?: boolean;
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<Result<T>> {
+  const retryBusy = opts.retryBusy ?? true;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await requestOnce<T>(path, init);
     } catch (error) {
       const busy = error instanceof ApiError && error.status === 503 && error.code === "busy";
-      if (!busy || attempt >= BUSY_RETRIES) throw error;
+      if (!busy || !retryBusy || attempt >= BUSY_RETRIES) throw error;
       // Retry-After (1 s from the server) doubled per attempt, capped: no error flashes meanwhile.
       const waitS = Math.min((error.retryAfterS ?? 1) * 2 ** attempt, BUSY_MAX_WAIT_S);
       await sleep(waitS * 1000);
@@ -104,7 +122,8 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
       ...init,
       headers: { Accept: "application/json", ...(init.headers ?? {}) },
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw new ApiError(0, "aborted", "aborted");
     throw new ApiError(0, "network", "network");
   }
   const body = await readJson(res);
@@ -113,9 +132,15 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
   }
   const code = isEnvelope(body) && !body.ok ? body.error.code : res.status === 421 ? "host" : "internal";
   const message = isEnvelope(body) && !body.ok ? (body.error.message ?? code) : res.statusText;
-  const error = new ApiError(res.status, code, message, retryAfter(res));
+  const details = isEnvelope(body) && !body.ok ? errorExtras(body.error) : null;
+  const error = new ApiError(res.status, code, message, retryAfter(res), details);
   if (error.isUnauthorized) emitUnauthorized();
-  if (error.status === 403 && !AUTH_ROUTES.includes(path)) for (const l of forbiddenListeners) l(error);
+  // A refused action (403 from the action rules) is an outcome to show, not "device not allowed".
+  // `strategies/validate` follows the action rules too (token mode answers 403 token_mode).
+  const isAction = path.includes("/actions/") || path.endsWith("/strategies/validate");
+  // A 403 carrying an act reason (e.g. chat history without identity) is "cannot act", not a
+  // device that is off the tailnet.
+  if (error.status === 403 && !AUTH_ROUTES.includes(path) && !isAction && !ACT_REASONS.has(error.code)) for (const l of forbiddenListeners) l(error);
   throw error;
 }
 

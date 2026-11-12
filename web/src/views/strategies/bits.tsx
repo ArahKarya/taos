@@ -8,6 +8,9 @@ export function StatusTag({ status }: { status: string }) {
   return <Tag kind={STATUS_TAG[status] ?? "info"} label={(u2.strategies.status[status] ?? status.toUpperCase()).slice(0, 5)} />;
 }
 
-export function strategyHref(profile: string, name: string): string {
-  return `/strategi/${encodeURIComponent(profile)}/${encodeURIComponent(name)}`;
+export function strategyHref(profile: string, name: string, tab?: "edit" | "versi"): string {
+  return `/strategi/${encodeURIComponent(profile)}/${encodeURIComponent(name)}${tab ? `/${tab}` : ""}`;
 }
+
+/** `_baru` cannot clash with a strategy: names are `[a-z0-9][a-z0-9-]*`. */
+export const NEW_STRATEGY = "_baru";

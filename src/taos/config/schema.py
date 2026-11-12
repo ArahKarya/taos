@@ -4,6 +4,7 @@
 """
 
 import ipaddress
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Literal, Self, cast
@@ -580,6 +581,10 @@ class ShutdownConfig(BaseModel):
     )
 
 
+_OPERATOR_LOGIN = re.compile(r"[A-Za-z0-9._%+@-]{1,128}")
+_NODE_ID = re.compile(r"n[A-Za-z0-9]{3,40}")
+
+
 class DashboardConfig(BaseModel):
     """Dashboard web hanya-baca (F8, B46). Alamat lain (mis. LAN) hanya lewat `--bind` eksplisit."""
 
@@ -612,6 +617,51 @@ class DashboardConfig(BaseModel):
         description="mode tailnet: terima proses lokal (loopback/alamat sendiri); hanya untuk test"
         " lokal atau proxy lokal yang disengaja",
     )
+    # U3 (B60): aksi tulis web hanya untuk login Tailscale di sini (identitas dari `whois`).
+    operators: tuple[str, ...] = Field(
+        default=(),
+        max_length=20,
+        description="login Tailscale yang boleh beraksi tulis (mode tailnet); kosong = tidak ada",
+    )
+    operator_nodes: tuple[str, ...] = Field(
+        default=(),
+        max_length=20,
+        description="opsional: StableID node Tailscale yang boleh beraksi (mempersempit operators)",
+    )
+    tailscale_socket: Path = Field(
+        default=Path("/var/run/tailscale/tailscaled.sock"),
+        description="socket LocalAPI tailscaled untuk `whois` (path absolut)",
+    )
+    # U3 review M2: chat web punya toolset sendiri (irisan dengan toolset Telegram), tanpa
+    # trade kecuali diizinkan eksplisit; delegate/skill tidak pernah untuk web.
+    chat_toolsets: tuple[GatewayToolset, ...] = Field(
+        default=("market", "account", "journal", "memory"),
+        description="toolset chat operator dari web (irisan dengan gateway.telegram.toolsets)",
+    )
+    chat_allow_trade: bool = Field(
+        default=False, description="izinkan toolset 'trade' di chat web (usulan tetap lewat Risk)"
+    )
+
+    @model_validator(mode="after")
+    def _operators_valid(self) -> Self:
+        for login in self.operators:
+            if not _OPERATOR_LOGIN.fullmatch(login) or login == "tagged-devices":
+                raise ValueError(f"dashboard.operators: {login!r} is not a Tailscale login")
+        for node in self.operator_nodes:
+            if not _NODE_ID.fullmatch(node):
+                raise ValueError(f"dashboard.operator_nodes: {node!r} is not a node StableID")
+        if not self.tailscale_socket.is_absolute():
+            raise ValueError("dashboard.tailscale_socket must be an absolute path")
+        banned = sorted(set(self.chat_toolsets) & {"delegate", "skill"})
+        if banned:
+            raise ValueError(
+                f"dashboard.chat_toolsets: {', '.join(banned)} are not allowed for web chat"
+            )
+        if "trade" in self.chat_toolsets and not self.chat_allow_trade:
+            raise ValueError(
+                "dashboard.chat_toolsets: 'trade' needs dashboard.chat_allow_trade: true"
+            )
+        return self
 
     @model_validator(mode="after")
     def _peers_are_tailscale(self) -> Self:

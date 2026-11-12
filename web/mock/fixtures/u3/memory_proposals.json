@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": 4,
+      "entry": "Operator prefers BTC only on weekdays.",
+      "check": "a1b2c3",
+      "created_at": "2026-11-12T03:00:00Z"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

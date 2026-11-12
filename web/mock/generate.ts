@@ -307,7 +307,7 @@ function jobs(def: ProfileDef, now: number): Job[] {
   return [
     mk("daily-summary", "0 17 * * *", 24 * 60, "ok"),
     mk("monitor:positions", "*/1 * * * *", 1, "running"),
-    mk("pipeline:scan-brief", "30 8 * * *", 24 * 60, def.name === "demo" ? "error" : "ok", def.name === "demo" ? "provider timeout after 3 attempts" : ""),
+    mk("pipeline-scan-brief", "30 8 * * *", 24 * 60, def.name === "demo" ? "error" : "ok", def.name === "demo" ? "provider timeout after 3 attempts" : ""),
     ...def.strategies.map((s) => mk(`scan:${s}`, "*/15 * * * *", 15, "ok")),
   ].sort((a, b) => a.name.localeCompare(b.name));
 }

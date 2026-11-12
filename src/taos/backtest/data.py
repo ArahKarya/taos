@@ -4,14 +4,40 @@ Hanya candle yang sudah tutup yang masuk cache, jadi data yang tersimpan tidak p
 backtest yang diulang membaca data yang sama persis.
 """
 
+import functools
+import os
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from taos.domain.types import Candle
 from taos.marketdata.cache import MarketCache
+from taos.marketdata.dex_budget import RateLane
 from taos.marketdata.source import timeframe_delta
 
 PAGE_LIMIT = 1000  # batas klines Binance per permintaan
+# U3 review M4: job backtest dari web memaksa tempo halaman API publik lewat env (anak proses),
+# agar IP Pi tidak kena batas laju/ban bursa. CLI tanpa env: tanpa tempo (perilaku lama).
+PACE_ENV = "TAOS_BACKTEST_PAGES_PER_S"
+MAX_PAGES_ENV = "TAOS_BACKTEST_MAX_PAGES"
+
+
+class HistoryLimitError(ValueError):
+    """Riwayat yang diminta melebihi batas halaman job web."""
+
+
+@functools.cache
+def page_lane() -> RateLane | None:
+    """Jalur laju halaman dari env (1..10 halaman per detik), atau None tanpa tempo."""
+    raw = os.environ.get(PACE_ENV)
+    if raw is None or not raw.isascii() or not raw.isdigit() or not 1 <= int(raw) <= 10:
+        return None
+    return RateLane(int(raw), 1.0, time.monotonic, time.sleep, provider="history")
+
+
+def max_pages() -> int | None:
+    raw = os.environ.get(MAX_PAGES_ENV)
+    return int(raw) if raw is not None and raw.isascii() and raw.isdigit() else None
 
 
 class HistorySource(Protocol):
@@ -53,7 +79,13 @@ def _fill(
 ) -> None:
     span = timeframe_delta(timeframe)
     cursor, end = window
+    lane, cap, pages = page_lane(), max_pages(), 0
     while cursor < end:
+        if cap is not None and pages >= cap:
+            raise HistoryLimitError(f"history needs more than {cap} API pages; shorten the period")
+        if lane is not None:
+            lane.acquire(blocking=True)
+        pages += 1
         page = source.candles(symbol, timeframe, since=cursor, limit=PAGE_LIMIT)
         wanted = [c for c in page if c.open_time < end]
         cache.upsert(wanted)

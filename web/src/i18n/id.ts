@@ -40,6 +40,8 @@ export const id = {
     },
     wib: "WIB",
     switchProfile: "Ganti profil",
+    killButton: "Kill switch off. Aktifkan (Shift+K), selalu lewat konfirmasi",
+    killActive: "Kill switch aktif: buka Risiko",
   },
   keys: {
     views: "tampilan",
@@ -51,6 +53,7 @@ export const id = {
     help: "bantuan",
     palette: "perintah",
     rail: "rail",
+    kill: "kill",
   },
   banner: {
     stale: "Stream diam lebih dari {s} detik. Angka di layar bisa sudah basi; menyambung ulang.",
@@ -300,13 +303,17 @@ export const id = {
   },
   soon: {
     title: "Segera hadir",
-    body: "Layar ini belum ada di tahap U1 (hanya-baca, monitoring).",
+    body: "Layar ini belum dibuat. Pengaturan dijadwalkan untuk tahap U4; config profil, batas risiko, dan daftar operator tetap diubah lewat berkas/CLI di server.",
     plan: "Yang akan dibawa:",
     items: {
       strategies: ["daftar strategi + status (draft/active/watch/archived)", "sinyal terakhir per strategi", "riwayat versi dan hasil backtest"],
       agents: ["agent yang aktif dan sesi terakhirnya", "biaya dan token per agent", "jejak tool-call per keputusan"],
       research: ["run pipeline lengkap dengan DAG tugas", "pemutus sirkuit dan lease", "usulan riset (bukan order)"],
-      settings: ["tampilan config profil (hanya-baca)", "tema dan preferensi UI", "token sesi dan profil yang terlihat"],
+      settings: [
+        "tampilan config profil dan batas risiko (hanya-baca; mengubahnya tetap lewat CLI)",
+        "preferensi UI di satu tempat (tema, scanline, navigasi); sekarang lewat palet perintah (Ctrl/⌘ K) dan tombol t",
+        "identitas operator dan perangkat yang boleh bertindak (diatur di config dashboard, ditampilkan di sini)",
+      ],
       audit: ["jejak audit perubahan config dan kill switch", "ekspor journal", "verifikasi hash config"],
     } as Record<string, string[]>,
   },
@@ -323,6 +330,8 @@ export const id = {
     logout: "Keluar (hapus sesi)",
     help: "Tampilkan bantuan tombol",
     rail: "Ciutkan/lebarkan navigasi",
+    act: "Aksi",
+    kill: "Kill switch (konfirmasi)",
   },
   help: {
     title: "Bantuan tombol",
@@ -344,6 +353,7 @@ export const id = {
       rail: "ciutkan navigasi",
       help: "bantuan ini",
       esc: "tutup dialog / keluar dari filter",
+      kill: "kill switch profil ini (selalu lewat konfirmasi)",
     },
     touch: "Di layar sentuh semua tombol ini tersedia lewat bar bawah dan baris yang bisa diketuk.",
   },

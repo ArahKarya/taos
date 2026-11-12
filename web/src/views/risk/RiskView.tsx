@@ -1,7 +1,7 @@
 import { qk, useBadCursorReset, useKillHistory, useOverview, useRisk } from "../../api/queries";
 import type { KillEvent, RiskLimit } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
-import { checkName, padCheck, s } from "../../i18n";
+import { checkName, fmt, padCheck, s } from "../../i18n";
 import { fmtNum, fmtPct, isDecimal, normalize } from "../../lib/decimal";
 import { Meter } from "../../ui/Meter";
 import { ModeBadge } from "../../ui/ModeBadge";
@@ -10,7 +10,8 @@ import { Empty, ErrorState, QueryView, Skeleton } from "../../ui/States";
 import { fmtDateTime } from "../../lib/time";
 import { LoadMore } from "../../ui/LoadMore";
 import { Table, type Column } from "../../ui/Table";
-import { Tag } from "../../ui/Tag";
+import { u3 } from "../../i18n/u3";
+import { KillControls } from "./KillControls";
 
 const UNIT: Record<string, string> = { pct: "%", quote: " quote", usd: " USD", x: "x", s: " s", count: "", bool: "", value: "" };
 
@@ -87,7 +88,6 @@ function Risk({ profile }: { profile: string }) {
   const ov = useOverview(profile, pollS);
   const risk = useRisk(profile);
   const kill = ov.data?.data.kill_switch;
-  const venues = kill ? Object.entries(kill.venues) : [];
   return (
     <div className="flex flex-col gap-[0.25lh]">
       <h1 className="m-0 flex items-center gap-1 text-[1em] font-normal text-muted">
@@ -99,30 +99,7 @@ function Risk({ profile }: { profile: string }) {
           <QueryView query={ov} lines={2}>
             {({ data }) => (
               <div>
-                <dl className="kv m-0 [&_dd]:text-left">
-                  <dt>{s.risk.global}</dt>
-                  <dd>{data.kill_switch.global ? <span className="tag tag-danger">[{data.kill_switch.global.toUpperCase()}]</span> : <Tag kind="off" label="OFF" />}</dd>
-                  {data.venues.map((v) => (
-                    <div key={v.name} className="contents">
-                      <dt>
-                        {s.risk.venue} {v.name}
-                      </dt>
-                      <dd>{data.kill_switch.venues[v.name] ? <span className="tag tag-danger">[{data.kill_switch.venues[v.name]?.toUpperCase()}]</span> : <Tag kind="off" label="OFF" />}</dd>
-                    </div>
-                  ))}
-                  {venues
-                    .filter(([name]) => !data.venues.some((v) => v.name === name))
-                    .map(([name, level]) => (
-                      <div key={name} className="contents">
-                        <dt>
-                          {s.risk.venue} {name}
-                        </dt>
-                        <dd>
-                          <span className="tag tag-danger">[{level.toUpperCase()}]</span>
-                        </dd>
-                      </div>
-                    ))}
-                </dl>
+                <KillControls ov={data} />
                 {!data.kill_switch.active ? <p className="m-0 mt-[0.25lh] text-muted">{s.risk.killOff}</p> : null}
               </div>
             )}
@@ -148,6 +125,10 @@ function Risk({ profile }: { profile: string }) {
         </Pane>
       </div>
       <KillHistory profile={profile} />
+      <Pane title={u3.fees.pane} id="fees">
+        <p className="m-0 text-muted">{u3.fees.cliOnly}</p>
+        <pre className="m-0 overflow-x-auto text-bright">{fmt(u3.fees.cmd, { profile })}</pre>
+      </Pane>
       <Pane title={s.risk.limits} id="limits" aside={risk.data?.data.config_hash ? <span>{s.risk.configHash} {risk.data.data.config_hash}</span> : null}>
         <QueryView query={risk} lines={6} isEmpty={(r) => r.data.limits.length === 0} empty={s.risk.limitsEmpty}>
           {({ data }) => <Table caption={s.risk.limits} columns={columns} rows={data.limits} rowKey={(l) => `${l.check}-${l.key}`} />}

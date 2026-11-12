@@ -226,7 +226,9 @@ test.describe("U2 screens (tailnet)", () => {
       await first.click();
       await expect(page.getByRole("heading", { name: "Playbook" })).toBeVisible();
       await expect(page.locator("#playbook script, #playbook a")).toHaveCount(0);
-      await expect(page.getByText(/Hasil backtest tidak disimpan/)).toBeVisible();
+      // U3: backtests are persisted jobs now; the old "not stored" note is gone.
+      await expect(page.getByText(/Hasil backtest tidak disimpan/)).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Backtest" })).toBeVisible();
       await noOverflow(page);
       await shoot(page, `10-strategy-detail-daemon-${DAEMON}`);
     }
@@ -239,7 +241,7 @@ test.describe("U2 screens (tailnet)", () => {
 
     await page.goto("/app/agent/demo");
     await expect(page.getByRole("heading", { name: "Sesi agent" })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Memori" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Memori", exact: true })).toBeVisible();
     await noOverflow(page);
     await shoot(page, `12-agent-daemon-${DAEMON}`);
     expect(w.problems).toEqual([]);

@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "error": {
+    "code": "missing_action_header",
+    "message": "X-TAOS-Action: 1 header is required"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "risk.daily_loss_pct: daily loss must be >= per-trade loss",
+    "action_id": "a-77aa88bb99cc00dd",
+    "result_code": "config_invalid"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "error": {
+    "code": "not_operator",
+    "message": "this Tailscale login may not perform actions"
+  }
+}

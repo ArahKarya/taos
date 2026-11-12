@@ -1,0 +1,41 @@
+{
+  "ok": true,
+  "data": {
+    "profiles": [
+      "demo"
+    ],
+    "auth": "tailnet",
+    "login_required": false,
+    "peer": "100.101.102.103",
+    "server_version": "0.1.0",
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "tls": true,
+    "tls_status": {
+      "not_after": "2027-02-01T00:00:00Z",
+      "days_left": 81,
+      "last_reload_error": null,
+      "last_reload_at": "2026-11-12T00:00:00Z"
+    },
+    "stream": {
+      "interval_s": 5,
+      "heartbeat_s": 15,
+      "max_duration_s": 900
+    },
+    "poll_interval_s": 15,
+    "identity": {
+      "login": "alice@example.com",
+      "display_name": "Alice",
+      "node": "alice-phone",
+      "node_id": "nX1yZ2CNTRL",
+      "tags": [],
+      "source": "tailscale_whois"
+    },
+    "can_act": true,
+    "act_reason": null
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

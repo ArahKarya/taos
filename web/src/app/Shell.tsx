@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router";
 import { api } from "../api/endpoints";
+import { useActions } from "../actions/ActionsProvider";
 import { useSession } from "../api/queries";
 import { s } from "../i18n";
 import { Skeleton } from "../ui/States";
@@ -27,6 +28,8 @@ const AuditView = lazy(() => import("../views/audit/AuditView"));
 const StrategiesView = lazy(() => import("../views/strategies/StrategiesView"));
 const ResearchView = lazy(() => import("../views/research/ResearchView"));
 const AgentView = lazy(() => import("../views/agents/AgentView"));
+const SettingsView = lazy(() => import("../views/settings/SettingsView"));
+const PromotionView = lazy(() => import("../views/promotion/PromotionView"));
 
 interface ShellProps {
   onAddProfile: () => void;
@@ -70,6 +73,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
   const queryClient = useQueryClient();
   const [palette, setPalette] = useState<{ open: boolean; query: string }>({ open: false, query: "" });
   const [help, setHelp] = useState(false);
+  const actions = useActions();
 
   const openPalette = useCallback((query = "") => setPalette({ open: true, query }), []);
   const goView = useCallback(
@@ -113,6 +117,8 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
       })),
       { id: "scanlines", group: s.palette.theme, label: `${s.palette.scanlines}: ${prefs.scanlines ? "on" : "off"}`, run: () => update({ scanlines: !prefs.scanlines }) },
       { id: "rail", group: s.palette.go, label: s.palette.rail, hint: "[", run: () => update({ railCollapsed: !prefs.railCollapsed }) },
+      ...(current ? [{ id: "promotion", group: s.palette.go, label: `${s.nav.system} › Promosi mode`, run: () => navigate(`/sistem/${encodeURIComponent(current)}/promosi`) }] : []),
+      ...(current ? [{ id: "kill", group: s.palette.act, label: `${s.palette.kill} · ${current}`, hint: "K", run: () => actions.kill(current) }] : []),
       { id: "help", group: s.palette.go, label: s.palette.help, hint: "?", run: () => setHelp(true) },
       // Tailnet mode has no login, so nothing to add or log out of.
       ...(tokenAuth
@@ -122,7 +128,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
           ]
         : []),
     ],
-    [current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update, tokenAuth],
+    [actions, current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update, tokenAuth],
   );
 
   useGlobalKeys({
@@ -134,6 +140,9 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
     theme: toggleTheme,
     filter: focusFilter,
     rail: () => update({ railCollapsed: !prefs.railCollapsed }),
+    kill: () => {
+      if (current) actions.kill(current);
+    },
   });
 
   const ctx = useMemo(() => ({ current, all: profiles, pollS, select }), [current, profiles, pollS, select]);
@@ -158,9 +167,11 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
                   <Route path="/trading/:profile?" element={<TradingView />} />
                   <Route path="/risiko/:profile?" element={<RiskView />} />
                   <Route path="/sistem/:profile?" element={<SystemView />} />
+                  <Route path="/sistem/:profile/promosi" element={<PromotionView />} />
+                  <Route path="/pengaturan/:profile?" element={<SettingsView />} />
                   <Route path="/log/:profile?" element={<LogView />} />
                   <Route path="/audit/:profile?" element={<AuditView />} />
-                  <Route path="/strategi/:profile?/:name?" element={<StrategiesView />} />
+                  <Route path="/strategi/:profile?/:name?/:tab?" element={<StrategiesView />} />
                   <Route path="/riset/:profile?" element={<ResearchView />} />
                   <Route path="/agent/:profile?" element={<AgentView />} />
                   {VIEWS.filter((v) => v.soon).map((v) => (
@@ -178,6 +189,9 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
           onTheme={toggleTheme}
           onProfile={() => openPalette(`${s.palette.profile} `)}
           onFilter={focusFilter}
+          onKill={() => {
+            if (current) actions.kill(current);
+          }}
         />
         <MobileTabs onMore={() => openPalette()} />
       </div>

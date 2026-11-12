@@ -1,0 +1,67 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "applied_and_staged",
+    "replayed": false,
+    "result": {
+      "written": true,
+      "old_file_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "new_file_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "old_config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "new_config_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "backup": "config.yaml.20261112T050000Z",
+      "comments_preserved": false,
+      "restart_required": true,
+      "changes": [
+        {
+          "path": "risk.allowlist.binance",
+          "label": "Allowlist binance",
+          "old": [
+            "BTC/USDT",
+            "ETH/USDT"
+          ],
+          "new": [
+            "BTC/USDT"
+          ],
+          "direction": "tightens",
+          "applied": "now",
+          "staged_id": null,
+          "due_at": null,
+          "added": null,
+          "removed": [
+            "ETH/USDT"
+          ]
+        },
+        {
+          "path": "risk.allowlist.binance",
+          "label": "Allowlist binance",
+          "old": [
+            "BTC/USDT",
+            "ETH/USDT"
+          ],
+          "new": [
+            "BTC/USDT",
+            "SOL/USDT"
+          ],
+          "direction": "loosens",
+          "applied": "staged",
+          "staged_id": "st-0123456789abcdef",
+          "due_at": "2026-11-12T05:30:00Z",
+          "added": [
+            "SOL/USDT"
+          ],
+          "removed": null
+        }
+      ],
+      "staged": [
+        "st-0123456789abcdef"
+      ]
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

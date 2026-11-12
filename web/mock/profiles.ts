@@ -77,6 +77,21 @@ export const PROFILES: ProfileDef[] = [
     daemonRunning: false,
     strategies: ["dca-guard"],
   },
+  {
+    // U5: a shadow profile whose next step (live_micro) applies here, for the promotion flow.
+    name: "hl-shadow",
+    mode: "shadow",
+    base: "USDC",
+    seed: 23,
+    venues: [{ name: "hl", type: "ccxt", market: "perp", exchange: "hyperliquid", testnet: false }],
+    symbols: [{ symbol: "ETH/USDC:USDC", venue: "hl", price: "3184.1", tick: "0.1", dp: 1 }],
+    equityStart: "500",
+    dailyLossLimit: "2",
+    ddLimit: "8",
+    kill: { active: false, global: null, venues: {} },
+    daemonRunning: true,
+    strategies: ["ema-trend"],
+  },
 ];
 
 export const MOCK_TOKEN = "demo-token-not-a-secret";

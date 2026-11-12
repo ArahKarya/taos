@@ -1,0 +1,44 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "settings_change:sc-0123456789abcdef",
+      "at": "2026-11-12T04:59:00Z",
+      "kind": "settings_change",
+      "summary_code": "settings_applied",
+      "actor": "web:alice@example.com",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {
+        "type": "settings_change",
+        "id": "sc-0123456789abcdef"
+      },
+      "fields": {
+        "action_id": "a-3f9c2b1d4e5f6a7b",
+        "login": "alice@example.com",
+        "paths": [
+          "risk.max_order_pct"
+        ],
+        "secret": null,
+        "old_file_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "new_file_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "old_config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "new_config_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "backup": "config.yaml.20261112T050000Z",
+        "detail": null
+      }
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "kinds": [
+      "settings_change",
+      "web_action"
+    ],
+    "state_available": true
+  }
+}

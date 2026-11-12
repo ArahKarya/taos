@@ -116,8 +116,9 @@ state 0001–0013). Nothing else is invented:
 | `pipeline_run` | `pipeline_runs` (state) not started by the schedule | `pipeline_run_started` | `operator` (`cli`, `cli-inline`) or `webhook` | `name, trigger_kind, status` |
 | `webhook_session` | `sessions` (state) with `origin = webhook` | `webhook_wake` | `webhook` | `session_id, status` |
 
-**Not available (do not show):** promotions (`taos promote` rewrites `config.yaml`, nothing is
-journaled), strategy status edits made by hand in `SKILL.md`, config edits other than the risk
+**Not available (do not show):** promotions before U5 (since U5 they are journaled in
+`promotion_events` and shown as kind `promotion`, see `U5-ui-api.md` §5; earlier ones were never
+recorded and are not backfilled), strategy status edits made by hand in `SKILL.md`, config edits other than the risk
 hash, the end of a reconciliation episode, Telegram commands that did not create one of the
 records above, signer decisions (separate process/database, not readable by the dashboard),
 earlier activations of the same strategy.
@@ -139,7 +140,7 @@ that loads; otherwise `404 not_found` (a strategy that fails to load is in `stra
 | `review` | `{reviewed_at, matches_file (bool: the file is byte-identical to what `taos skill activate` reviewed)}` or null (never reviewed, or `state.db` unavailable) |
 | `curation` | the last 10 curator evaluations, newest first: `{evaluated_at, verdict (good|bad|insufficient), status_before, status_after, detail}` |
 | `last_signal` | as in U1 `strategies` |
-| `backtests` | always `{"persisted": false, "note_code": "not_persisted"}`: backtest/walk-forward results are printed by the CLI (or written to a CSV path the operator chose) and are **not stored** in the profile; the UI must not show backtest numbers |
+| `backtests` | since U3: `{"persisted": true, "note_code": null or "state_unavailable", "recent": [<last 5 web backtest jobs of this strategy, item shape of U3 GET backtests>]}`. Runs started from the CLI are still only printed (or written to the CSV the operator chose) and never appear here |
 
 Recent signals, trades and decisions of a strategy: `GET signals?strategy=<name>` (U1),
 `GET trades?strategy=<name>` (U1) and `GET decisions?strategy=<name>` (**new filter in U2**, exact
@@ -265,3 +266,6 @@ once. **No RPC method was added**: everything in U2 comes from files and read-on
     snippet); a symlinked `SKILL.md`/folder or a file over 256 KiB is reported here
     (`symlinked SKILL.md or folder is refused by the dashboard`, `SKILL.md is too large ...`)
     and not loaded by any dashboard endpoint (U1 `strategies` included).
+- U3 (B60): `strategies/{name}.backtests` is `{persisted: true, note_code, recent}` (web
+  backtest jobs are stored in state `backtest_jobs`); audit gains kind `web_action` and
+  `pipeline_run.trigger_kind`/actor `web`. See `docs/specs/U3-ui-api.md`.

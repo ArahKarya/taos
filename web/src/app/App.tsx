@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, onForbidden, onUnauthorized } from "../api/client";
 import { qk, useSession } from "../api/queries";
+import { ActionsProvider } from "../actions/ActionsProvider";
 import { LiveProvider } from "../live/LiveProvider";
 import { ErrorState, Skeleton } from "../ui/States";
 import { Forbidden } from "./Forbidden";
@@ -67,6 +68,7 @@ export function App() {
 
   return (
     <LiveProvider>
+      <ActionsProvider>
       <Shell
         onAddProfile={() => setAdding(true)}
         onLoggedOut={() => {
@@ -74,6 +76,7 @@ export function App() {
           queryClient.setQueryData(qk.session, undefined);
         }}
       />
+      </ActionsProvider>
     </LiveProvider>
   );
 }

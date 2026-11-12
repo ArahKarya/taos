@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "name": "ema-trend-4h",
+      "description": "Ikuti tren BTC/USDT di timeframe 4 jam",
+      "sha256": "9f2caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 1520
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "limit": 1,
+    "next_cursor": null
+  }
+}

@@ -13,6 +13,7 @@ const ROWS: { group: keyof typeof s.help.groups; keys: string; text: string }[] 
   { group: "app", keys: "Ctrl/⌘ K", text: s.help.rows.palette },
   { group: "app", keys: "t", text: s.help.rows.theme },
   { group: "app", keys: "?", text: s.help.rows.help },
+  { group: "app", keys: "Shift K", text: s.help.rows.kill },
   { group: "app", keys: "Esc", text: s.help.rows.esc },
 ];
 

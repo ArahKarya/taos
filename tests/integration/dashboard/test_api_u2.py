@@ -270,7 +270,7 @@ def test_audit_pages_cover_the_feed_exactly_once(url: str) -> None:
 
 def test_audit_kind_filter(url: str) -> None:
     data = _get(url, "audit", kind="guardian").json()["data"]
-    bad = _get(url, "audit", kind="promotion")
+    bad = _get(url, "audit", kind="config_edit")  # U5: `promotion` kini jenis audit sah
 
     assert {i["kind"] for i in data} == {"guardian"}
     assert bad.status_code == 400
@@ -298,7 +298,7 @@ def test_strategy_detail(url: str) -> None:
     assert data["review"]["matches_file"] is True
     assert data["risk_overrides"] == {"max_position_pct": "10"}
     assert data["playbook"]["markdown"].startswith("# Momentum")
-    assert data["backtests"] == {"persisted": False, "note_code": "not_persisted"}
+    assert data["backtests"] == {"persisted": True, "note_code": None, "recent": []}
     assert [c["status_after"] for c in data["curation"]] == ["watch", "watch"]
 
 

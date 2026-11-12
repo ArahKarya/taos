@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler
 from typing import cast
 from urllib.parse import parse_qs, urlsplit
 
-from taos.dashboard import api, login, static
+from taos.dashboard import actions, api, login, static, strategy_validate
 from taos.dashboard.apijson import JSON_TYPE, ApiError
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import SESSION_COOKIE
@@ -83,10 +83,27 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         self.close_connection = True  # body yang tidak dibaca tidak boleh jadi permintaan berikut
         path = urlsplit(self.path).path
+        if actions.is_action_path(path) or strategy_validate.is_validate_path(path):
+            self._send(self._handle_action(path), head=False)
+            return
         if path not in POST_ROUTES:
             self._not_allowed()
             return
         self._send(self._handle_post(path), head=False)
+
+    def _handle_action(self, path: str) -> Response:
+        """U3 (B60): aksi tulis; semua pemeriksaan di `actions`, eksekusi di daemon."""
+        refused = self._pre_auth(path)
+        if refused is not None:
+            return refused
+        request = actions.ActionRequest(
+            headers=self.headers, peer=self.client_address[0], port=int(self.client_address[1]),
+            scheme="https" if self._secure else "http", read_body=self.rfile.read,
+            local=self._local_address(),
+        )  # fmt: skip
+        if strategy_validate.is_validate_path(path):  # U4b: validasi tanpa simpan
+            return strategy_validate.handle_validate(self.app, path, request)
+        return actions.handle_action(self.app, path, request)
 
     def __getattr__(self, name: str) -> Callable[[], None]:
         # BaseHTTPRequestHandler mencari `do_<METODE>`: metode lain -> 405.
@@ -98,7 +115,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.close_connection = True
         if _is_api(urlsplit(self.path).path):
             error = ApiError(405, "method_not_allowed", "method not allowed")
-            allow = "POST" if urlsplit(self.path).path in POST_ROUTES else ALLOWED
+            target = urlsplit(self.path).path
+            post = actions.is_action_path(target) or strategy_validate.is_validate_path(target)
+            allow = "POST" if target in POST_ROUTES or post else ALLOWED
             self._send(api_error(error, ("Allow", allow)), head=False)
             return
         allow = ("Allow", ALLOWED)
@@ -126,6 +145,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send(self._peer_refused(), head=self.command == "HEAD")
             return False
         return True
+
+    def _local_address(self) -> str | None:
+        try:
+            return str(cast("tuple[str, int]", self.connection.getsockname())[0])
+        except OSError:
+            return None  # peer tetap dinilai lokal bila loopback; lainnya whois seperti biasa
 
     def _verdict(self) -> str:
         local = cast("tuple[str, int]", self.connection.getsockname())[0]
@@ -191,6 +216,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _dispatch_get(self, *, head: bool) -> None:
         url = urlsplit(self.path)
+        if actions.is_action_path(url.path):
+            self._not_allowed()  # aksi hanya POST
+            return
         if static.is_app_path(url.path):
             # SPA tidak memuat data: tanpa autentikasi, tetap di balik Host allowlist.
             blocked = self._pre_auth(url.path)
@@ -216,8 +244,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._unauthorized(url.path, stale=credentials.stale_cookie)
         if _is_api(url.path):
             # `?token=` di API mengautentikasi permintaan ini saja, tanpa redirect.
-            peer = self.client_address[0]
-            reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer)
+            peer, port = self.client_address[0], int(self.client_address[1])
+            reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer,
+                                   port=port, local=self._local_address())  # fmt: skip
             return Response(reply.status, reply.body, JSON_TYPE, reply.headers)
         if query_token is not None and not self.app.tailnet:
             # Mode tailnet: `?token=` diabaikan sepenuhnya (tidak ada cookie sesi dibuat).

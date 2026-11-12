@@ -1215,6 +1215,323 @@ tetap hanya di `journalctl -u taos-run@<profil>`. Migrasi trades `0013` dan stat
 indeks untuk feed audit, event, dan sesi agent: setelah upgrade jalankan `taos run` sekali (sampai
 itu API journal menjawab `503 unavailable`; layar Logs tetap jalan karena tidak membaca DB). Tidak
 ada metode RPC baru. Hasil backtest tidak disimpan proyek, jadi UI tidak menampilkannya.
+(Sejak U3: job backtest yang dimulai dari web disimpan dan tampil; lihat bagian berikut.)
+
+### Aksi tulis dari web (U3, B60): pemisahan hak, identitas Tailscale, aksi
+
+Kontrak: `docs/specs/U3-ui-api.md`. Aksi web (kill, panic, resume, pause/un-pause strategi, run
+pipeline, job backtest, keputusan usulan memori, chat operator) **dieksekusi daemon** lewat socket
+kedua `<profil>/rpc-ui.sock` dengan jalur yang sama dengan CLI/Telegram. Dua syarat B58 wajib
+terpasang, kalau tidak dashboard tetap hanya-baca dan menyebut alasannya (`act_reason`).
+
+**1. Pemisahan hak (sekali, sebagai root).** Dashboard berjalan sebagai user `taos-dash` (grup
+`taos-ui`), bukan `taos`. Ia hanya bisa membaca config/skills/logs/journal (0640, folder 2750
+setgid), membaca `-wal`/`-shm` SQLite tanpa menulis, dan menyambung ke `rpc-ui.sock` (0660). Ia
+tidak bisa membaca `.env`/kunci/signer, menyambung ke `rpc.sock`, atau menulis apa pun di
+`/var/lib/taos`.
+
+```bash
+cd /opt/taos
+sudo systemctl stop taos-run@binance-live taos-dashboard@binance-live   # WAJIB dulu (lihat bawah)
+sudo deploy/provision-dashboard-user.sh binance-live      # idempoten; tanpa argumen = semua profil
+sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl start taos-run@binance-live                 # daemon membuat rpc-ui.sock + izin 0640
+sudo systemctl start taos-dashboard@binance-live           # kini sebagai taos-dash
+sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
+```
+
+`sudo` membuang `TAOS_HOME` (env_reset): tanpa `TAOS_HOME=/var/lib/taos` di baris perintah,
+`dashboard-check-access` dan `doctor` mencari profil di home user tersebut.
+
+**Beberapa profil, satu dashboard.** Config `dashboard:` (bind, port, TLS, operators) harus sama di
+semua profil yang dilayani satu proses, jadi dua instance `taos-dashboard@a` dan
+`taos-dashboard@b` dengan config identik **bentrok** (yang kedua gagal "Address already in use",
+terbukti di gladi Linux). Jalankan SATU instance yang melayani semua profil, dengan
+`InaccessiblePaths` untuk rahasia profil tambahan:
+
+```bash
+sudo systemctl edit taos-dashboard@binance-testnet     # isi drop-in:
+#   [Service]
+#   ExecStart=
+#   ExecStart=/opt/taos/.venv/bin/taos dashboard --profile %i --profile hl-perps-paper
+#   InaccessiblePaths=-/var/lib/taos/profiles/hl-perps-paper/.env -/var/lib/taos/profiles/hl-perps-paper/rpc.sock -/var/lib/taos/profiles/hl-perps-paper/market.duckdb
+sudo systemctl disable --now taos-dashboard@hl-perps-paper   # bila sempat dinyalakan
+sudo systemctl restart taos-dashboard@binance-testnet
+```
+
+Gladi bersih Linux sebelum deploy: `deploy/rehearsal/run.sh` di Mac (lihat
+`deploy/rehearsal/README.md`).
+
+`dashboard-check-access` harus `ok` di semua baris (`.env` EACCES, `rpc.sock` EACCES, folder
+profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.sock` menerima
+koneksi). Skrip berjalan sebagai root, jadi ia **menolak jalan selagi `taos-run@<profil>` aktif**
+(daemon bisa membuat berkas di tengah jalan; `--force` hanya bila Anda yakin) dan **tidak pernah
+mengikuti symlink**: symlink apa pun di bawah folder profil membuatnya berhenti sebelum ada yang
+diubah (hapus/ganti symlink itu dulu); chgrp/chown memakai `-h`. Skrip provisi tidak pernah
+membaca/mengubah isi `.env` atau kunci (hanya
+`chmod go-rwx`), tidak memberi grup hak tulis apa pun, dan membiarkan `market.duckdb`/`rpc.sock`
+privat. Mode token: `dashboard.token` menjadi milik `taos-dash` (600). Kunci TLS
+(`dashboard.tls_key`) harus milik `taos-dash` (600) dan foldernya harus bisa dimasuki `taos-dash`
+(folder `/var/lib/taos/tls` dari langkah TLS di atas berizin 700 milik `taos`: dashboard gagal
+start dengan "cannot read TLS certificate ... Permission denied"):
+
+```bash
+sudo chown taos-dash: /var/lib/taos/tls/fullchain.pem /var/lib/taos/tls/privkey.pem
+sudo chmod 755 /var/lib/taos/tls            # kunci tetap 600; sertifikat publik 644
+```
+
+`taos doctor` (sebagai `taos`) lalu menilai kunci untuk `taos-dash` tanpa membacanya; masalah
+TLS dashboard hanya `warn` dan tidak menghentikan `taos-run@`. Bila memakai certbot, jalankan
+hook `deploy/acme/deploy.sh` dengan `TAOS_TLS_OWNER=taos-dash` (mis. `Environment=` di unit
+certbot atau baris `export` di skrip pembungkus hook).
+
+Kenapa SQLite tetap jalan tanpa hak tulis: `-wal`/`-shm` mewarisi izin DB (0640) dan SQLite
+membaca indeks WAL yang hanya-baca di memori; saat daemon berhenti (tanpa `-wal`) dashboard
+membuka DB `immutable`. Hak tulis grup pada `-shm` atau folder profil ditolak dengan sengaja:
+`-shm` yang bisa ditulis dashboard bisa merusak indeks yang dipercaya checkpointer daemon, dan
+folder yang bisa ditulis memungkinkan menanam `-wal` yang diputar ulang daemon.
+
+**2. Identitas dari Tailscale.** Dalam `dashboard.auth: tailnet` dashboard menanyakan `whois`
+ke LocalAPI tailscaled (`/var/run/tailscale/tailscaled.sock`, bisa diganti lewat
+`dashboard.tailscale_socket`) untuk tiap peer. Hanya login di daftar ini yang boleh beraksi (sama di semua profil yang
+dilayani; daemon membaca daftar yang sama dari config-nya sendiri):
+
+```yaml
+dashboard:
+  auth: tailnet
+  operators: [nama@contoh.com]           # login Tailscale (lihat: tailscale whois <ip-ponsel>)
+  operator_nodes: [nXXXXXXXXCNTRL]       # opsional: hanya node ini (StableID, `tailscale status --json`)
+  chat_toolsets: [market, account, journal, memory]   # bawaan; diiris dengan toolset Telegram
+  chat_allow_trade: false                # true + 'trade' di chat_toolsets = chat web boleh usul order
+```
+
+Chat web memakai toolset di atas, bukan toolset Telegram apa adanya: `delegate` dan `skill`
+tidak pernah boleh untuk web, `trade` hanya dengan `chat_allow_trade: true` (usulan order tetap
+lewat Risk Engine -> OMS). Retensi: baris `ui_actions`, `web_chat_turns`, dan `backtest_jobs`
+yang sudah selesai dan lebih tua dari 180 hari dihapus saat `taos run` start.
+
+Perangkat bertag (`tag:...`) tidak pernah boleh beraksi. Whois gagal = baca saja. Mode `token`:
+semua aksi tulis mati di U3. Peer lokal (loopback atau alamat Tailscale Pi sendiri, mis. browser
+/agent di Pi) tidak pernah boleh beraksi, juga dengan `trust_loopback` (`act_reason: local_peer`).
+Socket tailscaled hanya dipercaya bila socket asli milik root (bukan symlink); identitas untuk
+aksi paling tua 10 s.
+
+`rpc-ui.sock` juga memeriksa uid peer dari kernel (`SO_PEERCRED`): hanya root, user daemon
+(`taos`), dan user dashboard (`taos-dash`, atau `TAOS_DASHBOARD_USER` di lingkungan `taos-run@`).
+Koneksi lain ditutup tanpa diproses; log `rpc-ui refused a connection from uid N` (sekali per uid
+per menit) = ada proses lain di grup `taos-ui` yang mencoba menyambung. Setelah mengubah `operators`: restart `taos-run@` DAN
+`taos-dashboard@` (keduanya membaca config saat start).
+
+**Aksi dan aturannya** (ringkas; rinci di spesifikasi §4): kill/panic butuh ketik nama profil;
+resume butuh ketik nama profil + alasan, dan mengikuti aturan CLI persis (kill R15/R16 boleh
+di-resume operator; sesudahnya R15/R16 tidak memasang kill otomatis lagi sampai 00:00 WIB, order
+pembuka tetap ditolak Risk Engine); pause = status `watch` (un-pause hanya membalik pause web yang
+masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest = proses anak
+`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / heap 1,5 GiB,
+bisa dibatalkan, hasil di state `backtest_jobs`, rentang <= 365 hari dan <= 3 tahun ke belakang,
+halaman API publik diberi tempo 2/detik; chat web = chat operator Telegram (desk,
+budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
+Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), baseline,
+sweep backtest. Setelan/kunci: U4a; aktivasi/edit/arsip strategi: U4b; promosi: U5 (bagian
+berikut; promosi mode dengan checklist + cool-off).
+
+Migrasi state `0014` (tabel `ui_actions`, `backtest_jobs`, `web_chat_turns`) dijalankan `taos run`
+saat start; sebelum itu bacaan U3 menjawab `503 unavailable`.
+
+**Kalau web berulah.** `taos kill --profile <p>` (dan `panic --yes`, `resume --yes`) dari shell
+Pi SELALU bekerja: CLI menulis journal dulu dan memakai `rpc.sock`, yang tidak terjangkau dan
+tidak bisa dihabiskan slotnya oleh web (socket UI punya 4 slot sendiri). Untuk memutus web
+seketika: `sudo systemctl stop taos-dashboard@<p>` (daemon tidak terpengaruh). Untuk mematikan aksi
+tapi tetap membaca: kosongkan `dashboard.operators` lalu restart `taos-run@<p>` dan
+`taos-dashboard@<p>`. Jejak siapa melakukan apa: layar Audit (filter `web_action`) atau
+`sqlite3 -readonly state.db "SELECT created_at, action, login, node, peer, status, result_code
+FROM ui_actions ORDER BY created_at DESC LIMIT 50"`.
+
+### Setelan dan kunci API dari web (U4a, B61)
+
+Kontrak: `docs/specs/U4-settings-api.md`. Operator (login di `dashboard.operators`, lewat jalur
+aksi U3 yang sama) bisa mengubah sebagian `config.yaml` (batas risiko, allowlist, modal, budget
+LLM, notifikasi, papan, shutdown) dan men-set/menghapus kunci di `.env`. **Yang menulis selalu
+daemon** (`taos run`, user `taos`); dashboard (`taos-dash`) tetap tidak bisa membaca `.env` atau
+menulis apa pun. Agent, tool LLM, chat Telegram/web tetap TIDAK bisa mengubah config atau kunci.
+
+**Pasang sekali (unit baru).** Unit `taos-run@` kini punya guard start dan restart dari web:
+
+```bash
+cd /opt/taos && git pull && uv sync
+sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart taos-run@binance-live      # migrasi state 0015..0018 + socket UI (ui.config)
+sudo systemctl restart taos-dashboard@binance-live
+systemctl cat taos-run@binance-live | grep -E "config-recover|RestartForceExitStatus|LimitCORE"
+```
+
+**Alur di layar Settings.** (1) Ubah nilai → (2) ketik nama profil → (3) daemon menolak bila
+`config.yaml` berubah sejak layar dimuat (`stale_base`: muat ulang) atau kombinasi tidak valid
+(validator yang sama dengan `taos doctor`) → (4) berkas lama disimpan di
+`<profil>/.settings-backup/config.yaml.<waktu>` (20 terakhir), berkas baru ditulis atomik dengan
+izin yang sama (0640 grup `taos-ui`) → (5) **perubahan baru berlaku setelah restart** (tombol
+"Restart daemon" = aksi `daemon-restart`; daemon keluar rapi dengan kode 75 dan systemd
+menyalakannya lagi ~16 s kemudian).
+
+**Komentar di `config.yaml` hilang** saat ditulis dari web (berkas ditulis ulang dari isi YAML,
+angka tetap persis). Komentar lama tetap ada di backup yang disebut di baris pertama berkas.
+Yang ingin mempertahankan komentar: edit lewat shell seperti biasa.
+
+**Pelonggaran di live/live_micro ditunda 30 menit.** Setiap perubahan yang melonggarkan risiko
+atau budget (batas lebih besar, `require_stop_loss: false`, simbol baru di allowlist, modal lebih
+besar, budget LLM lebih besar) tidak ditulis ke berkas; ia "staged" dan baru ditulis daemon 30
+menit kemudian (lalu butuh restart). Mengubah path yang sama lagi = jam mulai dari nol. Membatalkan
+(tombol Cancel / aksi `settings-cancel`) dan semua pengetatan (batas lebih kecil, hapus simbol)
+langsung. Di paper/shadow tidak ada tunda — **kecuali** daemon yang sedang berjalan masih
+live/live_micro (mis. sesudah demosi, sebelum restart) atau ada stage promosi ke live_micro: maka
+tetap ditunda (review M2). Menurunkan `notify_level` (lebih sedikit notifikasi) juga dihitung
+pelonggaran (review L1). Saat jatuh tempo, bila nilai path itu di berkas sudah berbeda dari nilai
+saat ditunda (mis. Anda mengetatkannya lewat shell), pelonggaran **tidak ditulis**: status
+`stale`, Audit `settings_staged_stale` (review M1). Lihat yang tertunda: layar Settings atau
+`sqlite3 -readonly state.db "SELECT path, value, due_at, status FROM settings_staged ORDER BY created_at DESC LIMIT 20"`.
+
+**Kunci API.** `secret-set` hanya menerima nama di daftar rahasia yang dikenal dan nilai berbentuk
+benar (mis. Binance 64 huruf/angka; tanpa spasi/kutip/`#`/`$`/newline/`=`, kecuali `=` di query
+URL RPC/heartbeat). Nilai tidak pernah ditampilkan lagi, tidak di log, tidak di audit (hanya nama +
+siapa + kapan). `.env` ditulis ulang per baris (baris lain dan komentar tetap), 0600 milik `taos`,
+backup di `.settings-backup/.env.<waktu>` (0600, **2 terakhir**; `secret-unset` juga menghapus
+baris kunci itu dari semua backup). Kunci baru berlaku setelah restart.
+
+**Kunci venue di profil live/live_micro hanya lewat shell** (review L3): `secret-set` untuk
+`BINANCE_*`, `HYPERLIQUID_*`, `SOLANA_RPC_URL` ditolak `venue_key_live_cli_only`. Menghapus kunci
+dari web tetap bisa (pencabutan darurat). Ganti kunci:
+
+```bash
+sudo systemctl stop taos-run@binance-live
+sudo -u taos nano /var/lib/taos/profiles/binance-live/.env      # tetap 0600
+sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live --live
+sudo systemctl start taos-run@binance-live
+```
+
+`HEARTBEAT_URL`/`SOLANA_RPC_URL` dari web harus host publik (tanpa `localhost`, `.local`,
+`.internal`, IP privat/loopback/link-local/100.64.0.0/10).
+
+**Config buruk tidak membuat layanan mati total.** Setiap tulis dari web meninggalkan penanda
+`.settings-backup/pending.json`. Di setiap start, `taos config-recover` (ExecStartPre pertama,
+sebelum doctor) dan `taos run` sendiri memeriksa (review M3):
+
+- **Hanya bila berkas SEKARANG memang tidak bisa start** — `config.yaml` gagal dimuat/validasi,
+  mode tidak bisa dijalankan `taos run`, atau pemeriksaan doctor yang bergantung pada berkas gagal
+  (izin `.env`, kunci wajib hilang, kunci Hyperliquid, bursa tanpa adapter live) —
+  `config.yaml` dipulihkan ke **backup web terbaru yang bisa start**, dengan setiap pengetatan
+  berkas sekarang tetap berlaku (batas yang lebih kecil, simbol yang dihapus, mode yang lebih
+  rendah tidak pernah dibatalkan). Audit `config_rolled_back` berisi tiap nilai yang berubah.
+- **Kegagalan sementara tidak memulihkan apa pun**: jaringan putus, doctor `--live`, OOM, folder
+  log, DB, TLS dashboard, crash setelah config dimuat. Layanan dicoba ulang systemd dengan berkas
+  yang sama sampai penyebabnya hilang — pengetatan Anda tetap utuh.
+- **`.env` tidak pernah dikembalikan**: rotasi atau penghapusan kunci selalu berlaku (kunci yang
+  dicabut tidak kembali). Bila daemon tidak bisa start karena kunci dihapus dari web, guard
+  mencatat `config_rollback_skipped` dan tidak mengubah apa pun: isi kunci lewat shell (di atas).
+
+Paling banyak satu start gagal (~15 s) untuk berkas yang memang rusak. Edit lewat shell sesudah
+tulis web tidak pernah dikembalikan (entri penanda dibuang bila hash berkas berbeda).
+
+```bash
+sudo -u taos /opt/taos/.venv/bin/taos config-recover --profile binance-live   # manual, aman diulang
+sudo ls -l /var/lib/taos/profiles/binance-live/.settings-backup/
+# kembalikan manual berkas tertentu (daemon berhenti dulu):
+sudo systemctl stop taos-run@binance-live
+sudo -u taos cp /var/lib/taos/profiles/binance-live/.settings-backup/config.yaml.<waktu> \
+  /var/lib/taos/profiles/binance-live/config.yaml
+sudo systemctl start taos-run@binance-live
+```
+
+Bukan field Settings: `mode` (promosi U5, checklist sendiri). Tetap CLI saja: venue/endpoint/ack, signer, `dashboard.*` (siapa operator),
+webhook, scheduler, model/provider LLM, membaca nilai kunci. Jejak: Audit filter
+`settings_change` atau `sqlite3 -readonly state.db "SELECT created_at, kind, login, paths, secret,
+backup FROM settings_changes ORDER BY created_at DESC LIMIT 50"`.
+
+### Editor strategi dari web (U4b, B62)
+
+Kontrak: `docs/specs/U4-strategy-api.md`. Memakai seluruh kerangka aksi U3 (operator Tailscale di
+`dashboard.operators`, pemisahan hak, `rpc-ui.sock`): dashboard hanya membaca `skills/` dan
+`state.db`; semua tulisan dikerjakan `taos run`. Tidak ada setelan baru.
+
+**Aturan simpan (ingat ini):**
+
+| status berkas | Simpan dari web |
+|---|---|
+| `draft` | `SKILL.md` ditulis (atomik, izin mengikuti folder: 0640 di profil terprovisi) |
+| `active` / `watch` | jadi **versi staged** di `state.db`; berkas yang berjalan TIDAK berubah |
+| `archived` | ditolak; pulihkan ke `draft` dulu |
+
+Isi staged baru berjalan setelah **Aktifkan** (tampil isi persis + sha256, ketik nama profil,
+dry-run dengan config daemon: jadwal, allowlist, venue, kanal event, override risiko hanya boleh
+memperketat) lalu **restart `taos-run@<p>`** — sama dengan `taos skill activate`. Simpan tidak
+boleh mengubah `status:` atau `created_by:` (pakai tombol aksinya), wajib berangkat dari sha256
+terakhir (bentrok = 409 `base_changed`: muat ulang, gabungkan), maks. 20 000 byte, symlink ditolak.
+Strategi buatan agent: simpan ke berkas membatalkan tinjauan (tidak berjalan sampai diaktifkan
+ulang); versi staged tidak menyentuh versi yang sudah ditinjau.
+
+**Arsip/pulihkan.** Arsip menghentikan strategi di tick berikutnya (stop posisi terbuka tetap).
+Pulihkan hanya ke `watch` atau `draft`, tidak pernah langsung `active`; ingat strategi `watch`
+bisa dinaikkan kurator ke `active` (B28) kecuali `pinned: true`.
+
+**Riwayat.** Per strategi: 30 versi `staged` terbaru dan 30 versi simpan/buat/pulihkan terbaru;
+`activated`, `baseline` (= isi sebelum tulisan web pertama, termasuk edit dari shell/agent), dan
+`archived` tidak pernah dipangkas (review L5). Pulihkan versi lama = buka versinya lalu Simpan. Backtest versi tertentu:
+job U3 dengan `version_id` (isi ditulis ke folder sementara privat, berkas profil tidak disentuh).
+Audit: jenis `strategy_version` + `web_action`.
+
+Migrasi state `0016` (`strategy_versions`) dijalankan `taos run` saat start; sebelum itu bacaan
+versi menjawab `503 unavailable`. Jalur darurat tetap: edit `SKILL.md` dari shell sebagai user
+`taos` lalu `taos skill activate <nama>` + restart; `strategy-pause`/`taos kill` selalu tersedia.
+Cek riwayat langsung: `sqlite3 -readonly state.db "SELECT id, name, kind, status, login,
+created_at FROM strategy_versions ORDER BY id DESC LIMIT 30"`.
+
+### Promosi mode dari web (U5, B63)
+
+Kontrak: `docs/specs/U5-ui-api.md`. Syarat U3 berlaku penuh (pemisahan hak, login di
+`dashboard.operators`, daemon berjalan dengan aksi web). Checklist di layar = `taos profile
+promote` + gerbang tambahan (kill switch mati, rekonsiliasi `ok` ≤ 180 s untuk tiap venue live,
+tidak ada fee transaksi tertunda, pemisahan hak lulus, mode config = mode yang berjalan, config
+valid dan `taos doctor` offline lulus untuk mode target). Tidak ada tombol override: kalau ada
+yang merah, perbaiki penyebabnya atau pakai CLI/shell secara sadar.
+
+**Shadow → live_micro (satu-satunya promosi di profil yang sama):**
+
+1. Buka checklist, isi profil paper pembanding (`?paper=` = `--paper` CLI). Semua harus hijau.
+2. "Promote": ketik nama profil DAN `live_micro`. Hasilnya **staged**, config belum berubah.
+3. Tunggu cool-off 15 menit (jam daemon; tidak bisa dipercepat dari web). Selama itu bisa
+   dibatalkan ("Cancel"). Jendela commit 60 menit sesudahnya; lewat = stage kedaluwarsa.
+4. "Commit": ketik lagi nama profil + `live_micro`. Daemon menilai ULANG seluruh checklist (kill
+   switch yang dipasang selama cool-off, rekonsiliasi yang memburuk, dll. menolak commit), lalu
+   menulis `config.yaml` lewat penulis setelan U4a (atomik, hanya baris `mode:`, komentar tetap).
+   Backup: `<profil>/.settings-backup/config.yaml.<waktu UTC>` (0600, 20 terakhir, folder yang
+   sama dengan setelan web) + penanda guard `pending.json`.
+5. **Restart daemon**: `taos doctor --profile <p> --live` dulu (cek jaringan/kunci tidak
+   dijalankan dari web), lalu tombol "Restart daemon" (aksi U4a `daemon-restart`, ketik nama
+   profil; hanya di bawah systemd) atau `sudo systemctl restart taos-run@<p>`. Sampai restart,
+   layar menampilkan `restart_required` dan promosi lain ditolak (`restart_pending`). Bila mode
+   baru tidak bisa start (mis. kunci venue belum ada), guard start (`taos config-recover`)
+   mengembalikan config sebelumnya otomatis (Audit `config_rolled_back`; riwayat promosi tetap
+   menyebut `applied`, checklist kembali menunjukkan mode lama).
+
+**Demosi** (live_micro → shadow): ketik nama profil, tanpa jeda, tidak terhalang kill switch atau
+rekonsiliasi. Ditolak bila masih ada posisi terbuka (`positions_open`): tutup dulu (panic; stop
+native tetap di venue), karena di shadow TAOS tidak lagi mengelola posisi sungguhan. Lalu restart
+daemon. Demosi **tidak** membatalkan atau mempercepat pelonggaran setelan yang tertunda (hasil
+menyebut `pending_settings`); batalkan sendiri di layar Settings bila perlu (review M2).
+
+**Gerbang 24 jam (review M2).** Promosi ke live_micro ditolak (`recent_loosening`, item
+`no_recent_loosening`) bila ada setelan yang dilonggarkan atau ditunda untuk dilonggarkan dalam 24
+jam terakhir, atau masih ada pelonggaran tertunda. Jadi "demosi → longgarkan di shadow → promosi
+lagi" tidak bisa memotong tunda 30 menit: tunggu 24 jam sejak pelonggaran terakhir. `GET
+promotion` dibatasi 30 per menit per perangkat (review L2). Paper → shadow tetap CLI: profil baru (`taos init <p>-shadow`, kunci di `.env`).
+
+**Jejak.** Riwayat: layar promosi atau Audit (filter `promotion`); CLI `--yes` juga tercatat
+(`source: cli`). Migrasi state `0017_promotions` dijalankan `taos run` saat start; sebelum itu
+riwayat menjawab `503 unavailable`. Kembali ke config sebelumnya secara manual:
+`sudo -u taos cp <profil>/.settings-backup/config.yaml.<waktu> <profil>/config.yaml` lalu
+restart (lihat bagian setelan U4a).
 
 ### Papan pipeline multi-agent (F8, B49)
 

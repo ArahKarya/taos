@@ -22,14 +22,23 @@ User=taos
 Group=taos
 Environment=TAOS_HOME=/var/lib/taos
 Environment=PYTHONUNBUFFERED=1
+# U4a (B61): guard setelan web DULU (sebelum doctor): perubahan web yang tidak bisa start
+# dikembalikan ke backup, jadi config buruk tidak pernah membuat layanan gagal terus-menerus.
+# Awalan "-": kegagalan guard sendiri tidak menghalangi start.
+ExecStartPre=-/opt/taos/.venv/bin/taos config-recover --profile %i
 ExecStartPre=/opt/taos/.venv/bin/taos doctor --profile %i
 ExecStart=/opt/taos/.venv/bin/taos run --profile %i
 Restart=on-failure
+# Aksi web `daemon-restart`: daemon berhenti rapi dengan exit 75 -> selalu dinyalakan lagi.
+RestartForceExitStatus=75
 RestartSec=15
 # SIGTERM = berhenti rapi (stop native di venue tetap melindungi posisi).
 KillSignal=SIGTERM
 TimeoutStopSec=60
 UMask=0077
+# Review U4/U5 L7: tanpa core dump (memori daemon memuat kunci venue). `taos run` di bawah
+# systemd juga menyetel PR_SET_DUMPABLE=0 (helper yang sama dengan signer).
+LimitCORE=0
 
 # Pengerasan: hanya TAOS_HOME yang boleh ditulis.
 NoNewPrivileges=yes

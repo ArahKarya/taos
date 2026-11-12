@@ -1,0 +1,12 @@
+# Bagian yang SAMA di kedua profil (dashboard + jadwal pipeline). Digabung ke config.yaml.
+dashboard:
+  auth: tailnet
+  bind: 100.100.1.1
+  port: 8443
+  tls_cert: /var/lib/taos/tls/fullchain.pem
+  tls_key: /var/lib/taos/tls/privkey.pem
+  operators: [test@example.com]
+  allowed_hosts: [pi.tail-rehearsal.ts.net]
+scheduler:
+  pipelines:
+    - {name: scan-brief, every: 24h}

@@ -1,33 +1,38 @@
-# TAOS: dashboard web hanya-baca `taos dashboard --profile <profil>` (F8, #135, B46).
+# TAOS: dashboard web `taos dashboard --profile <profil>` (F8 #135 B46, U1 B58, U3 B60).
 #
-# Pasang (lihat docs/runbook-pi.md, bagian Dashboard web):
+# Pasang (lihat docs/runbook-pi.md, bagian Dashboard web dan "Pemisahan hak dashboard (U3)"):
+#   sudo deploy/provision-dashboard-user.sh <profil>      # user taos-dash + grup taos-ui (idempoten)
 #   sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
+#   sudo systemctl restart taos-run@<profil>               # daemon membuat rpc-ui.sock (0660)
 #   sudo systemctl enable --now taos-dashboard@<profil>
+#   sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile <profil>
 #
-# Bind mengikuti `dashboard:` di config profil (default 127.0.0.1:8787). Mode `auth: token`
-# (bawaan): start ditolak bila <profil>/dashboard.token (izin 600, milik user layanan ini) belum
-# ada. Mode `auth: tailnet` (B58): tanpa token/login, identitas = alamat peer Tailscale; bind wajib
-# di antarmuka tailscale*. Dashboard tidak membaca .env profil (kunci API) dan tidak punya internet
-# (IPAddressDeny); data daemon lewat rpc.sock (metode baca saja). TLS opsional lewat
-# `dashboard.tls_cert/tls_key` (berkas biasa milik user layanan, kunci 600).
+# Pemisahan hak (U3, B60): dashboard berjalan sebagai `taos-dash` (anggota grup `taos-ui`), BUKAN
+# user daemon `taos`. Ia hanya bisa: membaca config/skills/logs/journal profil (0640, folder 2750
+# setgid), membaca -wal/-shm SQLite TANPA menulis (SQLite membaca indeks WAL hanya-baca), dan
+# menyambung ke `rpc-ui.sock` (allowlist daemon). Ia tidak bisa membaca `.env`/kunci/signer,
+# tidak bisa menyambung ke `rpc.sock`, dan tidak bisa menulis apa pun di TAOS_HOME
+# (ReadOnlyPaths + InaccessiblePaths di bawah sebagai lapis kedua). Aksi web (U3) dieksekusi
+# DAEMON lewat rpc-ui.sock; dashboard yang tidak terpisah menolak semua aksi tulis sendiri.
 #
-# Opsional, isolasi lebih ketat: jalankan sebagai user terpisah (mis. `taos-dash`) yang hanya
-# punya akses baca ke config.yaml, skills/, dan journal profil, plus berkas dashboard.token
-# miliknya sendiri. Catatan WAL: SQLite tetap butuh menulis berkas `trades.db-shm` (shared
-# memory pembaca) walaupun DB dibuka `mode=ro`; user itu perlu izin tulis pada `-shm`/`-wal`
-# atau folder profil. Lihat runbook untuk langkahnya.
+# Bind mengikuti `dashboard:` di config profil (default 127.0.0.1:8787). Mode `auth: tailnet`
+# (B58): tanpa token/login; identitas = Tailscale whois (LocalAPI tailscaled, socket unix) untuk
+# aksi tulis (`dashboard.operators`). Mode `auth: token`: <profil>/dashboard.token milik
+# taos-dash (600), aksi tulis mati. TLS opsional (`dashboard.tls_cert/tls_key`, milik taos-dash,
+# kunci 600).
 
 [Unit]
-Description=TAOS read-only dashboard (profile %i)
+Description=TAOS web dashboard (profile %i)
 Documentation=file:///opt/taos/docs/runbook-pi.md
-After=network-online.target
+After=network-online.target tailscaled.service
 StartLimitIntervalSec=0
 
 [Service]
 Type=simple
-User=taos
-Group=taos
+User=taos-dash
+Group=taos-dash
+SupplementaryGroups=taos-ui
 Environment=TAOS_HOME=/var/lib/taos
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/taos/.venv/bin/taos dashboard --profile %i
@@ -35,13 +40,14 @@ Restart=on-failure
 RestartSec=15
 UMask=0077
 
-# Pengerasan. DB dibuka SQLite `mode=ro`; TAOS_HOME tetap rw karena SQLite WAL butuh berkas
-# -shm/-wal di samping DB walaupun pembacanya hanya membaca.
+# Pengerasan. Dashboard tidak menulis apa pun di TAOS_HOME (DB dibuka `mode=ro`, -shm hanya-baca).
 NoNewPrivileges=yes
 CapabilityBoundingSet=
 ProtectSystem=strict
 ProtectHome=yes
-ReadWritePaths=/var/lib/taos
+ReadOnlyPaths=/var/lib/taos
+# Lapis kedua di atas bit izin: rahasia, socket penuh, dan cache pasar tidak ada di namespace ini.
+InaccessiblePaths=-/var/lib/taos/profiles/%i/.env -/var/lib/taos/profiles/%i/rpc.sock -/var/lib/taos/profiles/%i/market.duckdb
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
@@ -59,10 +65,11 @@ MemoryDenyWriteExecute=yes
 RemoveIPC=yes
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-# AF_UNIX tetap untuk NSS/journald; AF_INET(6) untuk socket HTTP.
+# AF_UNIX: rpc-ui.sock, LocalAPI tailscaled (/var/run/tailscale/tailscaled.sock), NSS/journald.
+# AF_INET(6) untuk socket HTTP.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-# Hanya loopback dan Tailscale (100.64.0.0/10) yang bisa terhubung. Bind LAN lewat --bind
-# membutuhkan override (`systemctl edit`) yang menambah subnet LAN di IPAddressAllow.
+# Tetap tanpa internet. Hanya loopback dan Tailscale (100.64.0.0/10) yang bisa terhubung. Bind LAN
+# lewat --bind membutuhkan override (`systemctl edit`) yang menambah subnet LAN di IPAddressAllow.
 IPAddressDeny=any
 IPAddressAllow=127.0.0.0/8 ::1 100.64.0.0/10
 

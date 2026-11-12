@@ -1,0 +1,22 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-6a7b8c9d0e1f2a3b",
+    "status": "done",
+    "result_code": "demoted",
+    "replayed": false,
+    "result": {
+      "from_mode": "live_micro",
+      "to_mode": "shadow",
+      "backup": "config.yaml.20261112T060000Z",
+      "restart_required": true,
+      "cancelled_stage": null,
+      "pending_settings": ["st-0123456789abcdef"],
+      "warning": "1 staged loosening(s) stay pending and keep their due time; demoting does not apply or cancel them"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T06:00:00Z"
+  }
+}

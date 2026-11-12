@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "strategy ema-trend is not paused from the web",
+    "action_id": "a-77aa88bb99cc00dd",
+    "result_code": "not_paused"
+  }
+}

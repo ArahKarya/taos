@@ -136,7 +136,7 @@ def _pipeline(row: Row) -> Json:
     _at, _rowid, rid, name, trigger, status = row
     kind = trigger_kind(str(trigger))
     fields = {"name": safe_text(name), "trigger_kind": kind, "status": status}
-    actor = "webhook" if kind == "webhook" else "operator"
+    actor = kind if kind in {"webhook", "web"} else "operator"
     return _item("pipeline_run", "pipeline_run_started", actor, ("pipeline_run", rid),
                  fields=fields)  # fmt: skip
 
@@ -145,6 +145,72 @@ def _webhook(row: Row) -> Json:
     _at, _rowid, sid, status = row
     return _item("webhook_session", "webhook_wake", "webhook", ("agent_session", sid),
                  fields={"session_id": str(sid), "status": status})  # fmt: skip
+
+
+_WEB_CODES = {"done": "web_action_done", "accepted": "web_action_done",
+              "refused": "web_action_refused", "failed": "web_action_failed"}  # fmt: skip
+
+
+def _web_action(row: Row) -> Json:
+    """U3 (B60): aksi tulis web (`ui_actions`), juga yang ditolak."""
+    _at, _rowid, aid, action, login, node, node_id, peer, status, code, detail = row
+    fields = {
+        "action": action, "result_code": text(code), "login": text(login), "node": text(node),
+        "node_id": text(node_id), "peer": text(peer), "detail": safe_text(detail),
+    }  # fmt: skip
+    summary = _WEB_CODES.get(str(status), "web_action_failed")
+    if code == "refusals_suppressed":  # review M3: baris agregat banjir penolakan
+        summary = "web_action_refusals_suppressed"
+    return _item("web_action", summary, f"web:{login or '-'}", ("ui_action", aid), fields=fields)
+
+
+def _settings_change(row: Row) -> Json:
+    """U4a (B61): penulisan config/.env, penundaan, restart, rollback. Tidak pernah nilai."""
+    _at, _rowid, sid, kind, action_id, login, paths, secret, *hashes, backup, detail = row
+    try:
+        loaded: object = json.loads(str(paths or "[]"))
+    except ValueError:
+        loaded = []
+    items = cast("list[object]", loaded) if isinstance(loaded, list) else []
+    fields = {
+        "action_id": text(action_id), "login": text(login),
+        "paths": [safe_text(str(p)[:100]) for p in items[:40]], "secret": text(secret),
+        "old_file_hash": text(hashes[0]), "new_file_hash": text(hashes[1]),
+        "old_config_hash": text(hashes[2]), "new_config_hash": text(hashes[3]),
+        "backup": safe_text(backup), "detail": safe_text(detail),
+    }  # fmt: skip
+    actor = f"web:{login}" if login else "system"
+    return _item("settings_change", str(kind), actor, ("settings_change", sid), fields=fields)
+
+
+_VERSION_CODES = {"created": "strategy_created", "saved": "strategy_saved",
+                  "staged": "strategy_staged", "activated": "strategy_version_activated",
+                  "archived": "strategy_archived", "restored": "strategy_restored"}  # fmt: skip
+
+
+def _strategy_version(row: Row) -> Json:
+    """U4b (B62): perubahan isi/status SKILL.md dari editor web (`strategy_versions`)."""
+    _at, vid, name, kind, status, sha, base, login, action = row
+    fields = {
+        "strategy": name, "version_id": int(str(vid)), "kind": kind, "status": text(status),
+        "sha256_prefix": str(sha)[:12], "base_sha256_prefix": text(base) and str(base)[:12],
+        "action_id": text(action),
+    }  # fmt: skip
+    code = _VERSION_CODES.get(str(kind), "strategy_saved")
+    return _item("strategy_version", code, f"web:{login or '-'}", ("strategy_version", vid),
+                 fields=fields)  # fmt: skip
+
+
+def _promotion(row: Row) -> Json:
+    """U5 (B63): promosi/demosi mode (web dan CLI), juga yang ditolak aturan."""
+    _at, _rowid, pid, event, from_mode, to_mode, code, source, stage, detail, actor = row
+    fields = {
+        "event": event, "from_mode": text(from_mode), "to_mode": text(to_mode),
+        "code": text(code), "source": source, "stage_id": text(stage),
+        "detail": safe_text(detail),
+    }  # fmt: skip
+    return _item("promotion", f"promotion_{event}", actor, ("promotion_event", pid),
+                 fields=fields)  # fmt: skip
 
 
 # --- SQL per sumber ------------------------------------------------------------------------
@@ -193,6 +259,26 @@ SOURCES: tuple[Source, ...] = (
            "SELECT h.started_at, h.rowid, h.id, h.status FROM sessions h"
            " WHERE h.origin = 'webhook' {bound} ORDER BY h.started_at DESC, h.rowid DESC LIMIT ?",
            "h.started_at", "h.rowid", _webhook),
+    Source("web_action", "state",
+           "SELECT a.created_at, a.rowid, a.id, a.action, a.login, a.node, a.node_id, a.peer,"
+           " a.status, a.result_code, a.detail FROM ui_actions a WHERE a.status != 'pending'"
+           " {bound} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?", "a.created_at",
+           "a.rowid", _web_action),
+    Source("settings_change", "state",
+           "SELECT c.created_at, c.rowid, c.id, c.kind, c.action_id, c.login, c.paths, c.secret,"
+           " c.old_file_hash, c.new_file_hash, c.old_config_hash, c.new_config_hash, c.backup,"
+           " c.detail FROM settings_changes c WHERE 1 = 1 {bound}"
+           " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?", "c.created_at", "c.rowid",
+           _settings_change),
+    Source("strategy_version", "state",
+           "SELECT s.created_at, s.id, s.name, s.kind, s.status, s.sha256, s.base_sha256,"
+           " s.login, s.action_id FROM strategy_versions s WHERE s.kind != 'baseline' {bound}"
+           " ORDER BY s.created_at DESC, s.id DESC LIMIT ?", "s.created_at", "s.id",
+           _strategy_version),
+    Source("promotion", "state",
+           "SELECT p.at, p.rowid, p.id, p.event, p.from_mode, p.to_mode, p.code, p.source,"
+           " p.stage_id, p.detail, p.actor FROM promotion_events p WHERE 1 = 1 {bound}"
+           " ORDER BY p.at DESC, p.rowid DESC LIMIT ?", "p.at", "p.rowid", _promotion),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))

@@ -1,6 +1,6 @@
-# TAOS web control room (U1 + U2)
+# TAOS web control room (U1 + U2 + U3)
 
-Read-only monitoring UI for TAOS, served by `taos dashboard` at `/app/`. It reads the
+Monitoring UI with confirmed operator actions (U3) for TAOS, served by `taos dashboard` at `/app/`. It reads the
 `/api/v1` contract in `docs/specs/U1-ui-api.md` and `docs/specs/U2-ui-api.md`. The built files are committed in
 `src/taos/dashboard/webapp/` because the Pi has no Node.
 
@@ -108,7 +108,76 @@ White on the live/kill red `#b3201a`: 6.7.
   synthesis proposal boxed as `[USULAN, BUKAN ORDER]`, event classifications with a confidence
   meter and a live expiry countdown, channel status (never "ready", only "no recorded problem").
 - **Agent** (`6`): session metadata with the delegation tree, memory, pending proposals.
-- **Pengaturan** stays a placeholder (U3).
+- **Pengaturan** stays a placeholder (U4).
+
+## U3 write actions
+
+The first actions that change state. Contract: `docs/specs/U3-ui-api.md`. Code: `src/actions/`
+(dialog, runner, specs, outcome bar), `src/api/*U3.ts`, `src/api/chat.ts`, `src/i18n/u3.ts`,
+`src/lib/{confirm,idempotency,backtest,sse}.ts`.
+
+Safety is a UX feature:
+
+- **Never one click.** Every action opens one terminal-style confirmation (`ActionDialog`, a
+  modal `<dialog>`: focus trap, Esc/[×]/Batal cancel). It states profile, mode (live = an inverse
+  red band "UANG SUNGGUHAN", live_micro = inverse yellow), scope/venue, open positions and orders,
+  and in one sentence what will happen. One policy table (`lib/confirm.ts`) decides what the
+  operator must type: kill, panic, resume, un-pause and fee waiver need the profile name typed;
+  resume, un-pause and fee waiver also need a reason (≥ 3 chars, goes into the audit). The
+  confirm button says why it is disabled.
+- **Risk-reducing is fast to reach**: kill from the status bar KILL segment (every screen, also
+  on a phone) and `Shift+K`; the name field has focus at once, Enter sends. Kill/panic per
+  scope sit in Risiko. **Risk-increasing** (resume, un-pause) is never on the status bar; resume
+  shows the server's rule (e.g. a loss-limit kill cannot be resumed until the next WIB day) and
+  stays disabled while the rule refuses.
+- **Acting identity** ("bertindak sebagai <login> · <device>") next to every action; when the
+  session has `can_act: false` every action stays visible but disabled with the translated reason.
+- **Idempotency**: one key per opened dialog (`useActionRunner`). Double clicks are dropped
+  synchronously; an unknown outcome (no answer, 5xx, timeout) keeps the key and offers "Kirim
+  ulang (kunci sama)", so the server answers from the first request instead of acting twice; a
+  definitive refusal rotates the key. Actions are never retried automatically.
+- **After every action**: `[ OK ]`/`[FAIL]` + text translated by `code` (unknown codes fall back
+  to a line with the code), a link to the audit row (`/audit/<p>?id=…` opens it expanded), the
+  outcome repeated under the status line until dismissed (also after Esc), and the affected
+  queries refreshed (overview/kill banner, kill history, strategy, backtests, memory, pipeline).
+- **Operator chat** (Agent): says up front that web chat has the same powers as Telegram, streams
+  the reply (POST + SSE framing, `api/chat.ts`), shows budget/busy/daemon state, history from all
+  channels, Enter sends, Shift+Enter newline.
+- **Backtest** (Strategi detail): form limited to the server limits (range, timeframes, jobs at
+  once), job progress, cancel ("Hentikan job"), persisted results.
+
+Mock: cookie `taos_act=off` = session cannot act; `taos_act_fault=timeout` = the first send of
+each key answers 504 after acting (tests the same-key resend). `POST /api/v1/__mock/reset`
+(mock only) resets the action state between e2e tests.
+
+## U4/U5: settings, keys, restart, strategy editor, promotion
+
+Contracts: `docs/specs/U4-settings-api.md`, `U4-strategy-api.md`, `U5-ui-api.md`. Code:
+`src/views/settings/`, `src/views/strategies/editor/`, `src/views/promotion/`, `src/lib/{settings,
+restart,remaining,editor,promotion}.ts`, `src/i18n/{u4settings,u4strategy,u5,codesU45}.ts`; mock
+`mock/{u45,u4settings,u4settingsModel,u4strategy,u4strategyText,u5}.ts`.
+
+- **Pengaturan** (`8`, `/pengaturan/<p>`): fields by kind with unit, range, default, direction;
+  edits stay in view memory and build the JSON patch; review = grouped diff (memperketat /
+  melonggarkan / netral), the 30-minute delay for loosening in live/live_micro, restart and
+  comments-lost warnings, typed profile name. `stale_base` keeps the edits and asks for a reload.
+  Staged rows count down from `remaining_s` (anchored to the answer time, never client clock vs
+  ISO). The last automatic rollback is a red box at the top.
+- **Kunci API**: names, set/required/features/format only. The value is a password field inside
+  the dialog, cleared as soon as it is sent and gone when the dialog closes (no storage, no
+  query cache). After an unknown outcome it must be typed again for the same-key resend.
+- **Restart daemon**: typed; then `GET settings` every 2 s until `running.started_at` changes;
+  shows the running config hash and whether `recovery` changed (= rollback).
+- **Editor strategi** (`/strategi/<p>/<name>/edit|versi`, `/strategi/<p>/_baru`): see
+  `src/views/strategies/editor/`; save sends `base_sha256`, active/watch become a staged version;
+  activation shows the exact text + sha256 + dry-run and needs the typed name.
+- **Promosi mode** (`/sistem/<p>/promosi`): checklist `[ OK ]/[FAIL]/[ ?? ]`, stage → cool-off →
+  commit window, profile AND mode typed; `restart_required` links to the restart action.
+
+Mock: profile `hl-shadow` (shadow) for the promotion flow; cookies `taos_mock_cooloff=<s>`
+(shorter cool-off), `taos_mock_unsupervised=1` (restart refused `not_supervised`). On a Mac the
+real dashboard answers `act_reason: local_peer` (every request is loopback): run the real suites
+with `TAOS_REAL_U3_REASON=local_peer`.
 
 ## CSP and hosting
 

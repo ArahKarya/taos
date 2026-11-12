@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "paused",
+    "replayed": false,
+    "result": {
+      "strategy": "ema-trend",
+      "status_before": "active",
+      "status_after": "watch",
+      "sha256": "a2ff91e72933f90aeb4a6a0c9e93fcad7c291833286fc378dcbb9f856f170ba5"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

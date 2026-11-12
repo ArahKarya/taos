@@ -1,0 +1,1 @@
+import{t as e}from"./time-BaGW4hf8.js";function t(t,n=Date.now()){if(!t)return null;let r=Date.parse(t);if(Number.isNaN(r))return null;let i=(r-n)/1e3;return{ahead:i>0,text:e(Math.abs(i)),seconds:i}}function n(e,t){if(!e||!t)return null;let n=Date.parse(e),r=Date.parse(t);return Number.isNaN(n)||Number.isNaN(r)?null:Math.max(0,Math.round((r-n)/1e3))}export{n,t};
