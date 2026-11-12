@@ -114,4 +114,17 @@ export function sideBySide(rows: readonly DiffRow[]): SidePair[] {
 }
 
 /** First 12 hex characters, as the audit shows sha256 prefixes. */
-export const shortSha = (sha: string | null | undefined): string => (sha ? sha.slice(0, 12) : "-");
+export type Binding = "ok" | "empty" | "stale" | "no_dry_run";
+
+/**
+ * Activation sends a sha256; the dialog shows a text and a dry-run. All three must be the same
+ * content: the shown text's own sha (from the server, fetched fresh) and the dry-run's sha must
+ * equal the sha sent, else the operator would confirm one text and activate another.
+ */
+export function activationBinding(a: { sendSha: string; textSha: string; validationSha: string | null }): Binding {
+  if (!a.sendSha) return "empty";
+  if (a.validationSha === null) return "no_dry_run";
+  return a.textSha === a.sendSha && a.validationSha === a.sendSha ? "ok" : "stale";
+}
+
+export const shortSha =(sha: string | null | undefined): string => (sha ? sha.slice(0, 12) : "-");

@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { useLocation } from "react-router";
 import { api } from "../api/endpoints";
 import { qk } from "../api/keys";
 import type { KillEvent, Overview } from "../api/types";
@@ -28,6 +29,14 @@ export function ActionsProvider({ children }: { children: ReactNode }) {
   const [outcome, setOutcome] = useState<Outcome | null>(null);
 
   const open = useCallback((spec: ActionSpec) => setCurrent((c) => ({ spec, n: (c?.n ?? 0) + 1 })), []);
+  // A confirmation belongs to the screen it was opened on: any navigation closes it (the outcome
+  // line under the status bar keeps a settled result).
+  const { key: locationKey } = useLocation();
+  const [openedAt, setOpenedAt] = useState(locationKey);
+  if (openedAt !== locationKey) {
+    setOpenedAt(locationKey);
+    if (current) setCurrent(null);
+  }
   const overviewOf = useCallback((p: string) => queryClient.getQueryData<{ data: Overview }>(qk.overview(p))?.data ?? null, [queryClient]);
 
   const kill = useCallback(

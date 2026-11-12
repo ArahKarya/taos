@@ -143,6 +143,22 @@ describe("strategy editor", () => {
   });
 });
 
+describe("activation binds the shown text to the sha sent (review M1)", () => {
+  it("a file changed after display: no dialog, a stale line, data reloaded; the next try binds the new sha", async () => {
+    const user = await openEditor("/strategi/demo/mean-revert/edit");
+    const before = area().value;
+    cliEdit("demo", "mean-revert", before.replace("# mean-revert", "# mean-revert (cli)"));
+    await user.click(screen.getByRole("button", { name: `${u4s.actions.activate}…` }));
+    expect(await screen.findByTestId("activate-why")).toHaveTextContent(u4s.actions.bindStale);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(area().value).toContain("(cli)"), SLOW);
+    await user.click(screen.getByRole("button", { name: `${u4s.actions.activate}…` }));
+    const dialog = await screen.findByRole("dialog", { name: /AKTIFKAN/ }, SLOW);
+    expect(within(dialog).getByText(/\(cli\)/)).toBeInTheDocument();
+    expect(posts.filter((p) => p.path.endsWith("/strategy-activate"))).toEqual([]);
+  });
+});
+
 describe("new strategy and versions", () => {
   it("creates a draft from a template and opens it in the editor", async () => {
     const user = userEvent.setup();

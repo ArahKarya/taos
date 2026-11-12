@@ -142,7 +142,9 @@ describe("Kunci API: write-only", () => {
     const d = within(dialog);
     const input = d.getByTestId("secret-input") as HTMLInputElement;
     expect(input).toHaveAttribute("type", "password");
-    expect(input).toHaveAttribute("autocomplete", "off");
+    expect(input).toHaveAttribute("autocomplete", "new-password");
+    expect(input).toHaveAttribute("data-1p-ignore");
+    expect(input).toHaveAttribute("data-lpignore", "true");
     expect(input).toHaveFocus();
     const confirm = d.getByRole("button", { name: "Isi" });
     await user.type(input, secret);
@@ -190,6 +192,38 @@ describe("Kunci API: write-only", () => {
     const row = await screen.findByTestId("secret-BINANCE_API_KEY");
     expect(within(row).getByRole("button", { name: /Isi…/ })).toBeDisabled();
     expect((await screen.findAllByText(/tidak terdaftar sebagai operator/)).length).toBeGreaterThan(0);
+  });
+});
+
+describe("review fixes L2/L3", () => {
+  it("secret-set with an unknown outcome: resend stays disabled with a hint until the value is typed again", async () => {
+    jar.extra = "taos_act_fault=timeout";
+    const user = await openSettings("demo");
+    await user.click(within(await screen.findByTestId("secret-BINANCE_API_KEY")).getByRole("button", { name: /Isi…/ }));
+    const d = within(await screen.findByRole("dialog", { name: /ISI KUNCI/ }));
+    await user.type(d.getByTestId("secret-input"), "Z".repeat(64));
+    await user.type(d.getByLabelText(/ketik nama profil/), "demo{Enter}");
+    const resend = await d.findByRole("button", { name: u3.dialog.retry });
+    expect(resend).toBeDisabled();
+    expect(d.getAllByText(u3.dialog.secretRetype).length).toBeGreaterThan(0);
+    await user.type(d.getByTestId("secret-input"), "Z".repeat(64));
+    expect(resend).toBeEnabled();
+    await user.click(resend);
+    expect(await d.findByTestId("outcome")).toHaveTextContent(outcomeText("secret-set", "secret_set"));
+    expect(new Set(posts.map((p) => p.body.idempotency_key)).size).toBe(1);
+  });
+
+  it("a route change closes an open action dialog; Ctrl+K does not open the palette over it", async () => {
+    const user = await openSettings("demo");
+    await user.click(within(await screen.findByTestId("secret-GITHUB_TOKEN")).getByRole("button", { name: /Hapus…/ }));
+    const dialog = await screen.findByRole("dialog", { name: /HAPUS KUNCI/ });
+    await user.keyboard("{Control>}k{/Control}");
+    expect(document.querySelectorAll("dialog[open]")).toHaveLength(1);
+    await user.type(within(dialog).getByLabelText(/ketik nama profil/), "demo{Enter}");
+    await within(dialog).findByTestId("outcome");
+    await user.click(within(dialog).getByRole("link", { name: /lihat audit/ }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /HAPUS KUNCI/ })).toBeNull());
+    expect(await screen.findByRole("heading", { name: /Jejak audit/ })).toBeInTheDocument();
   });
 });
 

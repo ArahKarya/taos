@@ -32,7 +32,8 @@ export function useGlobalKeys(actions: KeyActions): void {
     let gPending = 0;
     const onKey = (e: KeyboardEvent) => {
       const a = ref.current;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      // Never open the palette over an open modal (an action confirmation, help, the palette).
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
         e.preventDefault();
         a.palette();
         return;

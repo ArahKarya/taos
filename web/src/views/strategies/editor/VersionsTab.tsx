@@ -68,7 +68,7 @@ function Row({ v, prev, c, canAct, onDiff, onActivate, busy }: RowProps) {
           {t.backtest}
         </Link>
         {!v.live && c.status !== "archived" ? (
-          <button type="button" className="btn btn-sm btn-warn" disabled={!canAct || busy} onClick={() => onActivate(v)}>
+          <button type="button" className="btn btn-sm btn-warn" disabled={!canAct || busy || !v.sha256} onClick={() => onActivate(v)}>
             {t.activate}…
           </button>
         ) : null}
@@ -105,10 +105,15 @@ export function VersionsTab({ c }: { c: Omit<Ctx, "status"> }) {
                 canAct={actor.canAct}
                 busy={activate.busy}
                 onDiff={(from, to) => setDiff({ from, to })}
-                onActivate={(x) => void activate.open({ versionId: x.id, sha: x.sha256 }, null)}
+                onActivate={(x) => void activate.open({ versionId: x.id, sha: x.sha256 })}
               />
             ))}
           </ul>
+        ) : null}
+        {activate.problem ? (
+          <p className="m-0 text-warn" role="alert" data-testid="activate-why">
+            {activate.problem}
+          </p>
         ) : null}
         {!actor.canAct ? <p className="m-0 text-muted">{cannotActText(actor.reasonCode)}</p> : null}
         <Identity actor={actor} className="mt-[0.25lh]" />

@@ -43,7 +43,7 @@ function AuditLink({ profile, actionId }: { profile: string; actionId: unknown }
   );
 }
 
-function PhaseLine({ phase, spec, onRetry }: { phase: Phase; spec: ActionSpec; onRetry: () => void }) {
+function PhaseLine({ phase, spec, onRetry, retryBlock }: { phase: Phase; spec: ActionSpec; onRetry: () => void; retryBlock: string | null }) {
   if (phase.s === "idle") return null;
   if (phase.s === "pending") {
     return (
@@ -78,9 +78,16 @@ function PhaseLine({ phase, spec, onRetry }: { phase: Phase; spec: ActionSpec; o
       {phase.unknown ? (
         <>
           <p className="m-0 text-warn">{d.retryNote}</p>
-          <button type="button" className="btn mt-[0.25lh]" onClick={onRetry}>
+          {/* Never a silent no-op: the resend is disabled with its reason (e.g. the secret must
+              be typed again) until it can actually be sent. */}
+          <button type="button" className="btn mt-[0.25lh]" onClick={onRetry} disabled={retryBlock !== null} aria-describedby={retryBlock ? "retry-block" : undefined}>
             {d.retry}
           </button>
+          {retryBlock ? (
+            <p id="retry-block" className="m-0 text-warn">
+              {retryBlock}
+            </p>
+          ) : null}
         </>
       ) : null}
     </div>
@@ -233,7 +240,10 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
                 value={secret}
                 maxLength={512}
                 onChange={(e) => setSecret(e.target.value)}
-                autoComplete="off"
+                // Keep password managers away: never offer to save or fill an API key here.
+                autoComplete="new-password"
+                data-1p-ignore=""
+                data-lpignore="true"
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
@@ -338,7 +348,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
           </div>
         ) : null}
         <div className="mb-[0.5lh]" aria-live="polite">
-          <PhaseLine phase={phase} spec={spec} onRetry={send} />
+          <PhaseLine phase={phase} spec={spec} onRetry={send} retryBlock={block && block !== "pending" ? (block === "secret" ? d.secretRetype : blockText) : null} />
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-[0.25lh]">
           {blockText && !done ? (

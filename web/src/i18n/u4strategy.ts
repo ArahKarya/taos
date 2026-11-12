@@ -76,6 +76,9 @@ export const u4s = {
     saveFirst: "simpan dulu: aktivasi memakai teks yang tersimpan",
     invalidHold: "validasi masih galat: perbaiki dulu",
     unknownHold: "menunggu validasi",
+    bindStale: "Teks berubah sejak ditampilkan (sha256 tidak sama dengan yang akan dikirim). Data dimuat ulang; tinjau dan aktifkan lagi.",
+    bindNoDryRun: "Dry-run tidak tersedia untuk teks ini; aktivasi tidak dibuka. Coba lagi.",
+    bindEmpty: "sha256 belum diketahui; muat ulang dulu.",
   },
   stale: {
     title: "Berkas berubah sejak dimuat (base_changed).",

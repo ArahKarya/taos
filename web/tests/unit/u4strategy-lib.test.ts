@@ -5,9 +5,22 @@ import { unifiedDiff, validateText } from "../../mock/u4strategyText";
 import type { StrategyDiff, ValidateError } from "../../src/api/typesU4";
 import { errorText, outcomeText } from "../../src/i18n/u3";
 import { modeNotice, u4s, validationCodeText } from "../../src/i18n/u4strategy";
-import { errorsByLine, lineCount, parseUnifiedDiff, shortSha, sideBySide, utf8Bytes, validStrategyName } from "../../src/lib/editor";
+import { activationBinding, errorsByLine, lineCount, parseUnifiedDiff, shortSha, sideBySide, utf8Bytes, validStrategyName } from "../../src/lib/editor";
 
 const err = (line: number | null, code = "schema"): ValidateError => ({ code, message: `m${line}`, line, path: null });
+
+describe("activation binds the shown text to the sha sent (review M1)", () => {
+  const sha = "a".repeat(64);
+  it("ok only when the displayed text's own sha and the dry-run sha equal the sha sent", () => {
+    expect(activationBinding({ sendSha: sha, textSha: sha, validationSha: sha })).toBe("ok");
+  });
+  it("refuses an empty sha, a changed text, a dry-run of other text, or no dry-run", () => {
+    expect(activationBinding({ sendSha: "", textSha: "", validationSha: "" })).toBe("empty");
+    expect(activationBinding({ sendSha: sha, textSha: "b".repeat(64), validationSha: sha })).toBe("stale");
+    expect(activationBinding({ sendSha: sha, textSha: sha, validationSha: "c".repeat(64) })).toBe("stale");
+    expect(activationBinding({ sendSha: sha, textSha: sha, validationSha: null })).toBe("no_dry_run");
+  });
+});
 
 describe("editor helpers", () => {
   it("counts lines like the gutter (a trailing newline adds none)", () => {

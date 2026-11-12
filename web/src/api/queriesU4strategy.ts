@@ -37,7 +37,7 @@ export function useVersions(p: string, name: string) {
 }
 
 export function useVersion(p: string, name: string, id: number | null) {
-  return useQuery({ queryKey: qkU4s.version(p, name, id ?? -1), queryFn: () => apiU4.version(p, name, id as number), enabled: id !== null, staleTime: Infinity, retry });
+  return useQuery({ queryKey: qkU4s.version(p, name, id ?? -1), queryFn: () => apiU4.version(p, name, id as number), enabled: id !== null, staleTime: 60_000, retry });
 }
 
 export function useDiff(p: string, name: string, from: string, to: string | null) {
