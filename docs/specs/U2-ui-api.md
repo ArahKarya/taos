@@ -232,6 +232,11 @@ Like U1's 0012 these must be applied by `taos run` (the dashboard never migrates
 upgrade the dashboard answers `503 unavailable` ("not migrated yet") until the daemon restarted
 once. **No RPC method was added**: everything in U2 comes from files and read-only databases.
 
-## 7. Contract changes after the first version
+## 7. Contract changes after the first version (commit 4a2cc9e)
 
-(none yet)
+- No key or type changed in any U2 fixture.
+- Redaction (all endpoints, U1 included): `safe_text` additionally hides values of secret-named
+  keys (`*_SECRET=...`, `"api_key": "..."`, `password: ...`, `token=...`), never leaves a
+  fragment of a secret where text is cut at its length limit, and **no longer shortens the path
+  part of URLs** (`https://host/a/b.xml` stays readable; standalone absolute paths are still
+  shortened to the file name).
