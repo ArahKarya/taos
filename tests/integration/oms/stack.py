@@ -20,7 +20,7 @@ from taos.oms.reconcile import reconcile
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
-from taos.risk.snapshot import RiskLimits
+from taos.risk.snapshot import RiskLimits, VenueKind
 from taos.venues.base import OrderRequest, VenueCapabilities, VenueError
 from taos.venues.paper import PaperVenue
 from taos.venues.paper_perp import PaperPerpVenue
@@ -155,12 +155,14 @@ class PerpFlakyVenue(PaperPerpVenue):
     lookup_fails = False
 
 
-def make_stack(
+def make_stack(  # noqa: PLR0913 - keyword-only, varian stack test
     tmp_path: Path,
     *,
     native_stop: bool = True,
     reuse: Stack | None = None,
     perp: bool = False,
+    venue_cls: type[FlakyVenue] = FlakyVenue,
+    venue_kind: VenueKind = "paper",
     **risk: Any,
 ) -> Stack:
     """Rakit stack baru. `reuse`: simulasi restart di atas DB yang sama (proses lama 'mati')."""
@@ -178,7 +180,7 @@ def make_stack(
     venue: FlakyVenue = (
         PerpFlakyVenue("paper", book, conn, native_stop=native_stop, clock=clock)  # type: ignore[assignment]
         if perp
-        else FlakyVenue(
+        else venue_cls(
             "paper", book, conn, capabilities=VenueCapabilities(native_stop=native_stop),
             clock=clock,
         )
@@ -191,7 +193,7 @@ def make_stack(
     builder = SnapshotBuilder(
         config=config,
         venue=venue,
-        venue_kind="paper",
+        venue_kind=venue_kind,
         journal=journal,
         market=market,
         killswitch=killswitch,

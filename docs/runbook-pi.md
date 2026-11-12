@@ -110,6 +110,36 @@ dicoba lagi tiap 15 detik. Lihat alasannya di `journalctl`.
 Satu profil hanya boleh punya satu pemilik (`run.lock`). Jangan menjalankan profil yang sama di
 laptop dan di Pi sekaligus, dan jangan menyalin journal (`trades.db`) yang sedang dipakai.
 
+### Docker (opsional, NFR-07, B55)
+
+**Pi tetap memakai systemd** (unit di `deploy/`). Docker hanya alternatif untuk mesin lain (mis.
+VPS x86-64 atau ARM64); image tidak dibangun atau di-push otomatis dan tidak ada registry resmi.
+
+- `Dockerfile` (root repo): multi-stage, `uv sync --frozen --no-dev` dari `uv.lock`, base
+  `python:3.12.x-slim-bookworm` di-pin per tag, user non-root `taos` (uid/gid 10001),
+  `TAOS_HOME=/var/lib/taos` sebagai volume, perintah `taos run --profile $TAOS_PROFILE`
+  (default `paper`), `HEALTHCHECK` = `taos doctor` offline (sama dengan `ExecStartPre`).
+- Tidak ada rahasia di image: `.env` tetap di folder profil di volume (600, milik uid 10001).
+  `.dockerignore` mengecualikan `.git`, `tests`, `.venv`, `profiles`, `*.db`, `.env`, `*.key`.
+- `deploy/docker-compose.example.yml`: layanan `run`, `dashboard` (port hanya `127.0.0.1:8787`),
+  dan `signer` (opt-in lewat `--profile signer`, TAOS_HOME dan volume sendiri) sebagai tiga uid
+  berbeda, root filesystem read-only, `cap_drop: ALL`, `no-new-privileges`.
+
+```bash
+docker build -t taos:local .
+docker volume create taos-home
+docker run --rm -v taos-home:/v alpine chown -R 10001:10001 /v     # sekali
+docker run --rm -it -v taos-home:/var/lib/taos taos:local taos init paper
+docker run -d --name taos-paper -v taos-home:/var/lib/taos -e TAOS_PROFILE=paper taos:local
+docker exec taos-paper taos status --profile paper
+```
+
+`docker stop` mengirim SIGTERM (berhenti rapi, batas 60 detik di compose), sama dengan
+`systemctl stop`. Jangan menjalankan profil yang sama di container dan di systemd sekaligus
+(`run.lock`). Status validasi: Dockerfile dan compose hanya divalidasi statis
+(`tests/unit/test_docker_image.py`, `docker compose config`); belum pernah dibangun dan
+dijalankan di repo ini.
+
 ## 6. Operasi lewat SSH
 
 | Tujuan | Perintah |
@@ -136,6 +166,63 @@ dibatalkan.
 Jika `taos status` menampilkan `reconciliation ...: mismatch`, order pembuka ditolak (R5) sampai
 selisihnya selesai. Penyebab umum: deposit/penarikan di luar TAOS (selesaikan dengan
 `taos baseline --accept --yes`), atau order/trade manual di pasangan yang di-trade TAOS.
+
+### Daemon macet tetapi masih memegang lock profil (FR-CLI-03)
+
+Gejala: `taos kill` mencetak `the running daemon did not confirm (...)`, `taos status` tanpa
+`(via daemon)` tetapi `taos run: pid <n>`, dan (bila dipasang) monitor heartbeat membunyikan
+alarm karena thread stop guardian tidak lagi menyelesaikan tick.
+
+Yang sudah terjadi saat itu:
+
+1. **Kill/panic sudah tercatat di `trades.db`** sebelum RPC dicoba. Status ini tidak bisa hilang
+   dan berlaku untuk proses mana pun: setiap pemeriksaan risiko berikutnya menolak order pembuka
+   (R1), dan monitor kill switch daemon membatalkan order pembuka begitu daemon responsif lagi.
+2. **Tidak ada eksekusi langsung dari CLI** selama daemon memegang `run.lock`. `taos panic` hanya
+   mengeksekusi sendiri bila lock bebas; bila tidak, ia melaporkan PID pemegang lock.
+3. Stop native di venue (Binance, Hyperliquid) tetap melindungi posisi. Stop guardian (DEX,
+   Indodax, Tokocrypto, sebagian paper) **tidak** bekerja selama daemon macet.
+
+Risiko yang tersisa: order pembuka yang sudah menunggu di venue bisa terisi selama daemon macet,
+dan stop proteksinya baru dipasang saat daemon (atau penggantinya) hidup lagi.
+
+Tindakan:
+
+```bash
+sudo systemctl stop taos-run@binance-live        # SIGTERM; lewat 60 detik systemd mengirim SIGKILL
+# atau langsung, bila sudah jelas macet:
+sudo systemctl kill -s SIGKILL taos-run@binance-live
+taos status --profile binance-live               # "taos run: not running" = lock sudah lepas
+```
+
+Lock profil adalah `flock`: OS melepaskannya begitu proses mati, tanpa berkas basi. Sesudah itu:
+
+- `taos panic --profile <p> --yes` dieksekusi **langsung** dari CLI (menutup posisi, membatalkan
+  order), atau
+- `sudo systemctl start taos-run@<p>`: startup merekonsiliasi (fill yang terjadi diadopsi, stop
+  proteksi dipasang ulang bila hilang), lalu monitor kill switch membaca kill dari DB dan
+  membatalkan order pembuka. Kill tetap aktif sampai `taos resume`.
+
+Bila Pi tidak bisa dijangkau sama sekali, batalkan order pembuka lewat aplikasi/web venue.
+
+**Kenapa tidak ada `taos kill --force-direct`.** Membatalkan order di venue dari proses CLI
+selagi daemon macet masih memegang lock tidak terbukti aman dengan dua proses:
+
+- Daemon yang macet biasanya tertahan **di dalam** `oms.lock` (panggilan venue yang tidak
+  kembali). `oms.lock` hanya berlaku di dalam satu proses, jadi CLI tidak bisa menunggu operasi
+  yang sedang berjalan selesai: order berstatus `SUBMITTING` tidak diketahui nasibnya, dan
+  daemon bisa melanjutkan pengiriman setelah CLI selesai membatalkan.
+- Dua proses akan menulis transisi status order yang sama ke journal. Daemon yang bangun lagi
+  bisa menimpa transisi dari CLI berdasarkan keadaan lama, atau CLI terhenti menunggu kunci
+  tulis SQLite bila daemon macet di tengah transaksi.
+- Hyperliquid menandatangani dengan nonce berbasis waktu per API wallet; dua proses yang memakai
+  wallet yang sama bisa menghasilkan nonce bentrok, dan jadwal `scheduleCancel` (B40) dikelola
+  oleh satu pemilik.
+- Runtime live dari CLI harus dirakit di samping runtime daemon (rekonsiliasi, baseline, koneksi
+  feed) tanpa lock yang menjamin satu pemilik; justru itu yang dicegah `run.lock` (B15).
+
+Menghentikan daemon dulu (di atas) memberi hasil yang sama tanpa dua pemilik: OS melepas lock,
+lalu jalur langsung yang sudah ada (`taos panic`) atau startup biasa yang menegakkan kill.
 
 ### Kill switch otomatis: rekonsiliasi dan jam (PRD 8.3 butir 4 dan 5)
 
@@ -273,6 +360,134 @@ scheduler:
 taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 0"
 ```
 
+#### Pemicu monitor selain harga (FR-SCH-03)
+
+Semua pemicu deterministik (tanpa LLM), angka `Decimal`, opsional; minimal satu aktif per
+monitor. `move_pct: null` mematikan pemicu harga.
+
+```yaml
+scheduler:
+  monitors:
+    - name: hl-risk
+      every: 5m
+      symbols: [BTC/USDC]
+      move_pct: null              # matikan pemicu harga
+      funding_abs_gte: 0.01       # perps saja: |funding per jam| ≥ 0.01 %/jam
+      balance_drop_pct: 10        # saldo bebas mata uang dasar turun ≥ 10% sejak bangun terakhir
+      position_pnl_pct_lte: -3    # PnL belum terealisasi posisi ≤ -3% dari harga masuk
+      position_pnl_pct_gte: 8     # ... atau ≥ +8%
+      spread_pct_gte: 0.5         # spread bid/ask ≥ 0.5% dari mid
+      cooldown: 30m               # jeda minimum antar bangun (opsional)
+```
+
+| Pemicu | Jenis | Menyala bila | Dedupe |
+|---|---|---|---|
+| `move_pct` | relatif baseline | harga mid bergerak ≥ X% dari harga saat bangun terakhir | baseline maju setelah bangun |
+| `balance_drop_pct` | relatif baseline | saldo bebas `base_currency` turun ≥ X% dari saldo saat bangun terakhir | baseline maju setelah bangun |
+| `funding_abs_gte` | level | \|rate funding per jam\| (dalam %) ≥ X | menyala sekali; dipersenjatai lagi setelah kembali di bawah X |
+| `position_pnl_pct_lte` / `_gte` | level | PnL posisi terbuka (rata-rata harga masuk vs mid) ≤ / ≥ X% | sama |
+| `spread_pct_gte` | level | (ask − bid) / mid ≥ X% | sama |
+
+- `funding_abs_gte` di profil yang venue-nya spot = **error config** (`taos doctor` menolak).
+- Agent sibuk atau masih `cooldown`: pemicu tidak hangus; dicoba lagi pada run berikutnya.
+- Prompt menyebut pemicu yang menyala beserta angkanya, posisi terbuka, dan sumbernya (jadwal
+  atau webhook); tidak pernah berisi rahasia.
+- **Event on-chain tidak didukung** (FR-SCH-03 menyebutnya): belum ada sumber data murah yang
+  bisa dibaca tanpa LLM. Gunakan webhook (di bawah) dari layanan pemantau on-chain pihak ketiga.
+
+### Webhook masuk (FR-GW-06, B54)
+
+Mati secara default. Webhook **hanya** bisa: (1) membangunkan agent untuk satu giliran
+hanya-baca, (2) mengevaluasi segera monitor yang dikonfigurasi, (3) membuat run baru pipeline
+terjadwal. Payload adalah data untuk agent, bukan perintah.
+
+**Yang tidak bisa dilakukan webhook** (dijamin kode dan test, bukan hanya prompt):
+- membuat, mengubah, atau membatalkan order; giliran yang dibangunkan webhook memakai agent
+  terpisah dengan toolset `market`/`account`/`journal` saja (tanpa `trade`, `memory`, `skill`,
+  `delegate`), walau chat operator punya `trade`;
+- mengubah config, batas risiko, allowlist, kunci, atau kill switch (`/kill`, `/resume`, dsb.
+  tetap hanya lewat Telegram/CLI);
+- menulis memori atau skill agent, atau melanjutkan sesi chat operator;
+- memicu monitor/pipeline yang tidak ada di config;
+- memajukan state monitor: evaluasi monitor lewat webhook hanya **melapor** (giliran terbatas);
+  baseline, pemicu yang sudah menyala, dan cooldown tetap milik run terjadwal, yang membangunkan
+  agent penuh. Pemegang rahasia tidak bisa "menghabiskan" sebuah crossing lebih dulu;
+- melewati budget LLM harian, sub-budget harian webhook (`max_wakes_per_day`,
+  `max_pipeline_runs_per_day`), atau antrian agent: giliran webhook punya jalur sendiri satu
+  slot, berprioritas rendah, dan ditolak (HTTP 503) bila operator punya pesan yang menunggu;
+  budget diperiksa lagi saat giliran benar-benar mulai;
+- membuat lebih dari satu run aktif per pipeline (HTTP 409 sampai run sebelumnya selesai).
+
+Order tetap hanya lahir dari usulan agent di giliran biasa, lewat RiskEngine → OMS.
+
+```yaml
+webhook:
+  enabled: true
+  bind: 127.0.0.1                 # default; selain loopback hanya IP Tailscale (100.64.0.0/10)
+  port: 8788
+  allowed_hosts: []               # nama MagicDNS Tailscale bila diakses lewat nama
+  max_body_bytes: 2048
+  replay_window_s: 300            # selisih timestamp maksimum
+  per_source_per_minute: 10       # SEMUA permintaan per alamat, termasuk yang ditolak
+  global_per_minute: 6            # hanya permintaan yang lolos HMAC, dari semua sumber
+  max_wakes_per_day: 10           # giliran agent (wake + monitor yang menyala) per hari UTC
+  max_pipeline_runs_per_day: 4
+```
+
+Rahasia di `.env` profil (izin 600), minimal 32 karakter dan minimal 10 karakter berbeda
+(`taos doctor` dan `taos run` menolak rahasia lemah); tanpa rahasia yang sah webhook tetap mati
+dan `taos run` memberi tahu:
+
+```bash
+openssl rand -hex 32            # salin hasilnya; ketik langsung di Pi
+sudo -u taos nano /var/lib/taos/profiles/<profil>/.env
+#   WEBHOOK_SECRET=<64 karakter hex>
+sudo -u taos chmod 600 /var/lib/taos/profiles/<profil>/.env
+```
+
+Protokol: `POST /webhook`, `Content-Type: application/json`, header
+`X-Taos-Timestamp: <detik epoch>` dan
+`X-Taos-Signature: sha256=<hex HMAC-SHA256(WEBHOOK_SECRET, "<timestamp>." + body mentah)>`.
+Body JSON ketat: `{"action": "wake", "note": "..."}` (note opsional, ≤ 280 karakter),
+`{"action": "monitor", "target": "<nama monitor>"}`, atau
+`{"action": "pipeline", "target": "<nama pipeline terjadwal>"}`. Field lain ditolak.
+
+```bash
+SECRET='...isi WEBHOOK_SECRET...'
+BODY='{"action":"wake","note":"TradingView: BTC menembus 100k"}'
+TS=$(date +%s)
+SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+curl -sS -X POST http://127.0.0.1:8788/webhook \
+  -H 'Content-Type: application/json' \
+  -H "X-Taos-Timestamp: $TS" \
+  -H "X-Taos-Signature: sha256=$SIG" \
+  --data-binary "$BODY"
+# 202 {"status": "accepted", ...}; 401 = tanda tangan/timestamp salah atau replay;
+# 429 = batas laju atau sub-budget harian habis; 409 = run pipeline webhook masih berjalan;
+# 413 = body terlalu besar; 503 = agent sibuk / tidak dibangunkan (coba lagi nanti)
+```
+
+- Timestamp di luar ±`replay_window_s` ditolak; satu tanda tangan hanya diterima sekali (kirim
+  ulang = timestamp baru).
+- `note` diperlakukan sebagai teks **tidak tepercaya**: disaring ke ASCII polos (tanpa `<>[]`,
+  backtick, baris baru, atau karakter kontrol) lalu dipagari di prompt dengan peringatan agar
+  agent tidak mengikuti instruksi di dalamnya. Kode tidak pernah menafsirkannya.
+- Setiap permintaan dicatat di `logs/` (diterima/ditolak + alasan + alamat sumber), tanpa
+  rahasia, body, atau note.
+- `note` juga dibersihkan dari tautan (`http://…`, `www.…`) sebelum sampai ke agent.
+- Pengirim di luar Pi (mis. TradingView) tidak bisa menjangkau loopback: pasang relay milik
+  Anda di dalam tailnet, atau bind ke IP Tailscale Pi. Jangan pernah membuka port ini ke internet.
+
+**Ketahanan dan sisa risiko DoS.** Server memutus koneksi yang melewati tenggat total 15 detik
+(termasuk klien yang meneteskan header pelan-pelan), membatasi 8 koneksi serentak dan 2 per
+alamat sumber, dan menghitung batas global hanya untuk permintaan yang lolos HMAC, sehingga
+sampah tanpa rahasia dari satu alamat tidak menutup webhook bagi pengirim sah. Sisa risiko yang
+diterima: siapa pun yang bisa menjangkau port (mesin ini atau anggota tailnet) tetap bisa
+menghabiskan kuota per-sumber miliknya sendiri dan memakai 2 slot koneksi; pengirim sah dari
+alamat yang sama ikut terkena. Mitigasinya jaringan: bind loopback (default) atau batasi ACL
+Tailscale ke relay Anda saja. Dashboard memakai penjaga yang sama (tenggat 30 detik, 8 koneksi
+per alamat).
+
 ### Memori agent (F5)
 
 - Agent menyimpan pelajaran di "catatan agent" (maks 2000 karakter) lewat toolset `memory`
@@ -281,7 +496,15 @@ taos jobs --profile binance-live      # jadwal, run terakhir, "duplicate slots: 
   `/memory` (lihat), `/memory accept <id>`, `/memory reject <id>`, `/memory forget <teks>`;
   di Pi juga `taos memory --profile <p> [accept <id>]`.
 - Saat Anda menyebut simbol yang di-trade (mis. "BTC"), ringkasan 5 trade terakhir simbol itu dari
-  journal ikut dikirim ke agent sebagai blok berpagar.
+  journal ikut dikirim ke agent sebagai blok berpagar. Bila candle 1h tersedia (cache
+  `market.duckdb` milik runtime), blok itu juga memuat maksimal 3 trade lampau yang masuk pada
+  **kondisi pasar serupa** beserta hasilnya (PnL, keluar karena stop-loss/take-profit/close).
+  "Serupa" dihitung kode, bukan LLM: arah tren (EMA20 vs EMA50), bucket RSI14, persentil
+  volatilitas ATR14, dan posisi harga di rentang 50 candle, semuanya dari candle yang sudah tutup
+  sebelum entry (tanpa lookahead). Ini konteks historis, bukan sinyal. Tanpa candle di cache
+  (mis. `taos chat` tanpa toolset trading, atau cache dipegang daemon) bagian ini dilewati.
+- Blok yang sama tidak dikirim ulang dalam satu sesi selama isinya tidak berubah; setelah kompresi
+  konteks atau `/new` dikirim lagi. Sesi `research` tidak pernah mendapat memori.
 - Tiap 10 giliran chat (`memory.review_every`, 0 = mati), review latar belakang dengan model aux
   meninjau trade yang selesai sejak review terakhir lalu menyimpan pelajaran / draft strategi.
   Tanpa trade baru tidak ada panggilan LLM; budget harian tetap dicek; review tidak bisa trading.
@@ -313,11 +536,71 @@ dikirim ke Telegram.
 
 ### Sub-agent analis (F5)
 
-Agent chat Telegram bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
+Agent chat Telegram dan `taos chat` (`--toolsets market,delegate`, perlu mode `paper` karena
+menyalakan runtime) bisa memanggil `delegate` ke analis spesialis: `technical_scanner` (data pasar),
 `macro_news` dan `sentiment` (riset publik). Analis mengembalikan `AnalystBrief` (bias, skor,
 keyakinan, ringkasan, red flags), tidak bisa trading/menulis memori/mendelegasikan lagi, maksimal
 4 sekaligus, dan analis riset hanya menerima tujuan (bukan saldo/posisi Anda). Biaya LLM analis
-masuk ke sesi chat yang memanggilnya.
+masuk ke sesi chat yang memanggilnya. Role `whale_onchain` belum ada (belum ada sumber data
+on-chain; B31).
+
+### Data pasar lewat WebSocket (B51, FR-MD-01/05)
+
+Bawaan tetap **REST** (polling `marketdata.poll_interval_s`, guardian tiap 1 s). Stream WebSocket
+publik (gratis, tanpa kunci) bisa diaktifkan per profil untuk Binance spot dan Hyperliquid:
+
+```yaml
+marketdata:
+  transport: websocket        # rest (bawaan) | websocket
+  stream_stale_after_s: 5     # quote stream lebih tua dari ini -> simbol itu kembali ke REST
+  stream_urls: {}             # opsional, per bursa: {binance: wss://..., hyperliquid: wss://...}
+```
+
+- URL bawaan: Binance `wss://data-stream.binance.vision` (endpoint khusus data pasar; nama
+  `stream.binance.com` terkena pembajakan DNS ISP, sertifikatnya tidak cocok), Binance testnet
+  `wss://stream.testnet.binance.vision`, Hyperliquid `wss://api.hyperliquid.xyz/ws`, testnet
+  `wss://api.hyperliquid-testnet.xyz/ws`.
+- Jaringan stream **mengikuti base URL sumber REST yang dipakai profil**, bukan flag terpisah:
+  REST `testnet.binance.vision` -> stream testnet, REST `data-api.binance.vision` /
+  `api.binance.com` -> stream mainnet (paper selalu membaca mainnet), Hyperliquid sama. Dengan
+  begitu fallback REST tidak pernah berpindah ke pasar lain. REST mirror (`marketdata.base_url` /
+  `venues.<nama>.base_url` lain) tidak bisa dipastikan jaringannya: tetap REST, kecuali
+  `stream_urls.<bursa>` diisi (operator menjamin URL itu satu pasar dengan mirror REST-nya).
+- Bursa lain (Bybit, OKX, Indodax, Tokocrypto, DEX), dua simbol allowlist yang jatuh ke kunci
+  stream yang sama (mis. `BTC/USDT` dan `btc/usdt`), atau REST tak dikenal tetap REST; log
+  mencatat `no websocket stream for '<bursa>' ...; using REST` atau alasan lainnya.
+- **Timestamp masa depan ditolak.** Pesan yang waktunya lebih dari 2 s di depan jam lokal dianggap
+  rusak dan tidak menggeser jam/urutan stream; quote berumur negatif di luar toleransi tidak
+  pernah dianggap segar maupun dipilih di atas REST. Jaga NTP Pi tetap sinkron: jam lokal yang
+  tertinggal > 2 s membuat stream ditolak dan TAOS diam-diam berjalan di REST (fail-closed).
+- Agent/risk dan stop guardian punya **koneksi stream sendiri-sendiri** (FR-MD-05): satu koneksi
+  macet tidak membutakan keduanya.
+- **Fail-closed.** Per simbol, stream dipakai hanya bila terhubung dan quote-nya berumur (dari
+  timestamp bursa) <= `stream_stale_after_s`; selain itu simbol itu otomatis di-poll lewat REST dan
+  kembali ke stream begitu stream segar lagi. Quote stream dari koneksi putus tidak pernah dipakai,
+  dan umur selalu dihitung dari timestamp bursa, jadi data basi tetap ditolak Risk Engine.
+  Binance `bookTicker` tidak membawa timestamp; umurnya diambil dari `E` stream `@ticker` terakhir
+  (~1 s), bukan dari waktu tiba.
+- Koneksi diulang otomatis (backoff eksponensial 0.5 s..30 s ber-jitter) bila server menutup,
+  ping/pong gagal, handshake > 15 s, 30 s tanpa pesan, pesan > 64 KiB, atau umur koneksi 23.5 jam
+  (bursa memutus di 24 jam). Gagal konek/putus dicatat WARNING pada kegagalan pertama dan tiap
+  kelipatan 10. Pesan rusak (termasuk JSON bersarang sangat dalam) dilewati, peringatan sekali per
+  koneksi. Quote stream dibuang saat koneksi putus.
+- Config ditolak saat dimuat (`taos run`, `taos doctor`) kecuali
+  `stream_stale_after_s + poll_interval_s + 2 < risk.max_price_age_s` dan
+  `stream_stale_after_s + 1 + 2 < risk.stop_attach_timeout_s` (1 s = poll guardian, 2 s = margin
+  latensi REST): REST harus sudah menyajikan harga segar sebelum harga dianggap basi.
+- Peralihan dicatat sekali per episode: `agent feed BTC/USDT: market data transport websocket ->
+  rest (stream stale or down)` lalu `... rest -> websocket`. Status saat ini:
+
+```bash
+sudo -u taos /opt/taos/.venv/bin/taos status -p <profil>
+# market data: agent=websocket guardian=websocket
+#   lainnya: "rest (stream down)", "rest (stream stale: BTC/USDT)", "websocket; rest for ETH/USDT"
+```
+
+Baris itu hanya muncul saat `taos run` hidup (lewat daemon). Cek jalur jaringan sebelum
+mengaktifkan: `curl -sI https://data-stream.binance.vision` harus berhasil dari Pi.
 
 ### Kompresi konteks (F5)
 
@@ -826,14 +1109,31 @@ OMS. Pekerja papan tidak punya toolset trade/memori/delegasi/akun/journal (ditol
   `taos board cancel <run-id> -p <profil>` (idempoten).
 - Tanpa daemon: `taos board run <nama> -p <profil> --inline` mengerjakan run baru itu di
   foreground dengan handler, budget LLM, dan lease yang sama, lalu mencetak status tiap tugas dan
-  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: hanya profil `paper` (shadow/live tetap
-  lewat daemon yang menjaga venue); ditolak tanpa mengantrikan apa pun bila `taos run` sedang
-  memegang profil (pakai perintah tanpa `--inline`); lock profil dipegang selama berjalan, jadi
-  daemon tidak bisa start di tengahnya; loop trading (guardian, sinkron, rekonsiliasi) tidak
-  dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run selesai (exit 0), saat tidak ada
-  lagi yang bisa jalan (budget LLM habis, kunci LLM tidak ada → tugas analis/sintesis tidak punya
-  handler), atau setelah 30 menit; sisa tugas tetap di papan untuk daemon (exit 1). Usulan inline
-  tidak dikirim ke Telegram (operator melihatnya langsung).
+  usulan akhir berlabel **USULAN, BUKAN ORDER**. Aturannya: ditolak tanpa mengantrikan apa pun
+  bila `taos run` sedang memegang profil (pakai perintah tanpa `--inline`); loop trading (guardian,
+  sinkron, rekonsiliasi) tidak dinyalakan; hanya run baru itu yang diklaim. Berhenti saat run
+  selesai (exit 0), saat tidak ada lagi yang bisa jalan (budget LLM habis, kill switch aktif, kunci
+  LLM tidak ada → tugas analis/sintesis tidak punya handler), atau setelah 30 menit; sisa tugas
+  tetap di papan untuk daemon (exit 1). Usulan inline tidak dikirim ke Telegram (operator
+  melihatnya langsung).
+  - Profil `paper`: lock profil dipegang selama berjalan (runtime paper dirakit tanpa loop), jadi
+    daemon tidak bisa start di tengahnya.
+  - Profil `shadow`/`live_micro` (B57): **opt-in** dengan `pipeline.inline_live: true` (bawaan
+    mati → ditolak). Tidak ada runtime yang dirakit (tanpa OMS, venue, kunci bursa, signer) dan
+    **lock profil TIDAK dipegang**: daemon dan stop guardian-nya tetap bisa (re)start kapan saja,
+    lalu ikut mengerjakan papan secara aman lewat lease. Harga dari sumber publik venue live
+    (testnet dari testnet). Mode `live` penuh ditolak.
+- Shadow/live_micro (B57), di daemon maupun `--inline`: pekerja papan hanya memegang pembaca pasar
+  baca-saja dan koneksi `trades.db` sendiri (biaya LLM, budget, status kill switch); `.env` disaring
+  ke kunci LLM/riset (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, `BRAVE_API_KEY`).
+  Papan hanya boleh memakai `pipeline.live_budget_share` (bawaan `0.5`) dari budget LLM harian
+  profil (R17; di live ikut `llm.live_budget_usd`/rasio ekuitas) — biaya agent dan papan satu
+  ledger, sisa budget selalu untuk agent trading. Kill switch (`taos kill`, global atau venue
+  profil) membuat papan berhenti mengklaim tugas dalam ≤ 5 detik; tugas yang sedang berjalan
+  selesai sebagai usulan. Pekerja yang macet tidak menahan tick, guardian, kill switch, atau RPC
+  (thread sendiri); saat shutdown papan menunggu paling lama 10 detik total, lalu lease pekerja
+  yang macet kedaluwarsa dan tugasnya diambil alih pekerja berikutnya (dihitung satu percobaan
+  gagal).
 - Telegram: `/board` (hanya baca: run terbaru + status). Saat sintesis selesai, operator dengan
   `notify_level` `trades`/`all` menerima usulan berlabel **USULAN, BUKAN ORDER** (sekali per tugas).
 - Keandalan: klaim memakai lease (`pipeline.lease_s`, default 600 s, minimal 300 s). Selama tugas
@@ -904,6 +1204,26 @@ taos profile promote -p binance-llm --script-profile binance-script
   setelah biaya, atau bila tidak ada baseline script tercatat. Peringatan tidak mengubah syarat
   naik mode (tidak memblokir, tidak meloloskan).
 
+### Penurunan mode otomatis setelah kill switch berulang (PRD 9) — tidak diimplementasikan
+
+PRD 9 mengizinkan penurunan mode otomatis (mis. `live_micro` → `shadow`) setelah kill switch
+berulang, opsional. Fitur ini **sengaja tidak dibangun**:
+
+- Tidak ada jalur turun mode yang aman di kode. `taos profile promote` hanya menaikkan mode;
+  penulis baris `mode:` di `promote.py` dipakai untuk shadow → live_micro setelah konfirmasi
+  operator, bukan untuk turun.
+- Mode `shadow` tidak pernah mengirim order (`venues/shadow.py`), termasuk order penutup dan stop
+  pengganti. Menurunkan profil yang masih punya posisi live membuat TAOS tidak bisa lagi keluar
+  dari posisi itu atau memasang ulang stopnya.
+- Perubahan `config.yaml` baru berlaku setelah restart (B12). Daemon yang menulis config-nya
+  sendiri tidak mengubah apa pun sampai restart, sementara kill switch yang aktif sudah memblokir
+  order pembuka sekarang juga (R1).
+
+Pengganti saat ini: kill switch otomatis tetap aktif sampai operator menjalankan `taos resume`,
+dan setiap kill tercatat di journal (`taos journal search -p <p> --kind kill`). Untuk turun ke
+shadow, tutup posisi dulu (`taos panic`), hentikan layanan, ubah `mode:` secara manual, lalu
+start lagi.
+
 ## 7. Upgrade
 
 ```bash
@@ -952,6 +1272,7 @@ lama saat pasar bergejolak.
 | Layanan restart terus | `journalctl -u taos-run@<p> -n 100`; biasanya doctor gagal atau config salah. |
 | Rekonsiliasi `mismatch` | Bagian 6. |
 | Kill switch `clock_drift` / `reconcile:unresolved` | Bagian 6, "Kill switch otomatis". |
+| `market data: ... rest (stream down)` terus | Stream WebSocket tak terjangkau (DNS/firewall); TAOS aman di REST. Cek URL di bagian 6 "Data pasar lewat WebSocket" atau set `transport: rest`. |
 
 ## 10. Catatan uji (9 Nov 2026, Pi 5, Debian 13, profil testnet live_micro)
 

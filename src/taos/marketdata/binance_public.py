@@ -66,6 +66,11 @@ class BinancePublicSource:
         self._sleep = sleep
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=0.5, max_delay=5)
 
+    @property
+    def base_url(self) -> str:
+        """Jaringan sumber ini; stream WebSocket harus memakai jaringan yang sama (B51)."""
+        return self._base_url
+
     # --- API -------------------------------------------------------------------------------
 
     def quote(self, symbol: str) -> PriceQuote:

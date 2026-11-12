@@ -32,7 +32,7 @@ from taos.marketdata.feed import PriceFeed
 from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
-from taos.marketdata.source import MarketDataError, MarketDataSource
+from taos.marketdata.source import MarketDataError, MarketDataSource, timeframe_delta
 from taos.oms.clock_drift import ClockDriftMonitor, server_clock_of
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -48,6 +48,7 @@ from taos.risk.engine import RiskEngine
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits, VenueKind
 from taos.runtime_dex import dex_source, dex_tokens, jupiter_settings, paper_dex_venue
+from taos.runtime_feeds import build_feeds
 from taos.venues.base import Venue, VenueCapabilities
 from taos.venues.paper import PaperVenue
 from taos.venues.paper_dex import QuoteDexVenue
@@ -115,6 +116,26 @@ class LiveMarket:
         if self._cache is not None:
             self._cache.upsert([c for c in candles if c.closed])
         return candles
+
+    def closed_candles(
+        self, symbol: str, timeframe: str, end: datetime, count: int
+    ) -> list[Candle]:
+        """Memori trade (FR-MEM-03): paling banyak `count` candle yang sudah TUTUP pada `end`
+        (open + timeframe <= end), tanpa lookahead. Masa lalu dari cache; untuk "sekarang"
+        cache disegarkan dulu dari sumber (candle tertutup ikut di-cache)."""
+        step = timeframe_delta(timeframe)
+        fresh: list[Candle] = []
+        if end >= self._clock() - step:
+            try:
+                fresh = self.candles(symbol, timeframe, count + 1)
+            except ValueError as exc:
+                _log.warning("candles for %s unavailable: %s", symbol, exc)
+        if self._cache is None:
+            rows = fresh
+        else:
+            start = end - step * (count + 1)
+            rows = self._cache.candles(self._source.venue, symbol, timeframe, start, end)
+        return [c for c in rows if c.closed and c.open_time + step <= end][-count:]
 
     def atr(self, symbol: str) -> Decimal | None:
         now = self._clock()
@@ -339,13 +360,9 @@ def assemble_runtime(  # noqa: PLR0913 - perakitan bersama paper dan live
     name, venue, connection, market_source = spec.name, spec.venue, spec.connection, spec.source
     profile = paths.name
     symbols = config.risk.allowlist.get(name, ())
-    interval = config.marketdata.poll_interval_s
-    alert = timedelta(seconds=config.marketdata.stale_alert_after_s)
-    feed = PriceFeed(
-        market_source, symbols, poll_interval_s=interval, stale_alert_after=alert, clock=clock
-    )
-    # Feed terpisah untuk stop guardian (FR-MD-05).
-    guardian_feed = PriceFeed(market_source, symbols, poll_interval_s=1, clock=clock)
+    # Feed terpisah untuk stop guardian (FR-MD-05); WebSocket + fallback REST bila diaktifkan (B51).
+    # Jaringan stream mengikuti sumber REST ini sendiri (M2), bukan flag venue terpisah.
+    feed, guardian_feed = build_feeds(config, market_source, symbols, clock=clock)
     cache = MarketCache.open(paths.market_db) if with_cache else None
     market = LiveMarket(market_source, feed, cache=cache, clock=clock)
     journal = OmsJournal(connection, clock=clock)

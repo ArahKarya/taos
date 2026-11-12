@@ -11,7 +11,9 @@ from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import Secrets
 from taos.research.channel import Channel
+from taos.research.channels.calendar import calendar_channel
 from taos.research.channels.github import github_channel
+from taos.research.channels.rss import rss_channel
 from taos.research.channels.web import web_channel
 from taos.research.channels.youtube import youtube_channel
 from taos.research.dispatch import CallBudget, ResearchService, ServiceDeps
@@ -23,10 +25,17 @@ STATE_FILE = "research_state.json"
 
 
 def build_channels(config: TaosConfig) -> tuple[Channel, ...]:
+    research = config.research
+    # Feed RSS dan kalender makro (B53) hanya ada bila operator menyalakannya.
+    feeds = (
+        *((rss_channel(research.rss),) if research.rss.enabled else ()),
+        *((calendar_channel(research.calendar),) if research.calendar.enabled else ()),
+    )
     return (
         github_channel(),
         youtube_channel(),
-        web_channel(search_enabled=config.research.web_search),
+        *feeds,
+        web_channel(search_enabled=research.web_search),
     )
 
 

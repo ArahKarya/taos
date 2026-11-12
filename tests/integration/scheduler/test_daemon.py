@@ -11,7 +11,7 @@ from taos.config.profile import init_profile
 from taos.config.schema import TaosConfig
 from taos.journal import db
 from taos.runtime import TradingRuntime, build_paper_runtime
-from taos.scheduler.daemon import build_jobs
+from taos.scheduler.daemon import build_jobs, monitor_waker
 from tests.integration.test_operator import FakeSource
 
 OPERATOR = 42
@@ -82,7 +82,9 @@ def test_monitor_wake_reports_why_the_agent_slept(runtime: TradingRuntime) -> No
         "s", "p"
     )  # pyright: ignore[reportPrivateUsage]
 
-    assert outcome[0] is True  # budget habis: pemicu dianggap ditangani, operator diberi tahu
+    # Budget habis: agent tidak dibangunkan, jadi pemicu TIDAK dianggap ditangani (review M3);
+    # operator tetap diberi tahu.
+    assert outcome[0] is False
     assert outcome[1].startswith("agent not woken: LLM budget")
     assert "Agent not woken: LLM budget" in _queued(runtime)[-1]
 
@@ -169,3 +171,27 @@ def test_jobs_command_shows_schedule_runs_and_duplicates(runtime: TradingRuntime
     assert "daily-report" in result.output
     assert "2026-11-10 07:00 WIB  daily-report  ok  summary queued" in result.output
     assert "duplicate slots: 0" in result.output
+
+
+def test_budget_refusal_is_not_consumed_and_notified_once(runtime: TradingRuntime) -> None:
+    """Review M3: agent yang tidak benar-benar dibangunkan = pemicu tidak dianggap ditangani."""
+    desk = Desk(reason="LLM budget for today is used up (5 of 5 USD)")
+    wake = monitor_waker(runtime.paths, runtime.config, "btc-watch", desk)
+
+    first, second = wake("s", "p"), wake("s", "p")
+
+    assert first[0] is False
+    assert second[0] is False
+    assert "LLM budget" in first[1]
+    assert len(_queued(runtime)) == 1  # operator diberi tahu sekali, bukan tiap run
+
+
+def test_restricted_wake_without_a_restricted_desk_is_not_consumed(
+    runtime: TradingRuntime,
+) -> None:
+    wake = monitor_waker(runtime.paths, runtime.config, "btc-watch", Desk(), restricted=True)
+
+    consumed, detail = wake("s", "p")
+
+    assert consumed is False
+    assert "restricted agent not configured" in detail

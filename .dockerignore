@@ -1,0 +1,26 @@
+# Konteks build image (Dockerfile): hanya pyproject.toml, uv.lock, README.md, dan src/ yang dipakai.
+# Rahasia, profil, dan journal TIDAK BOLEH masuk konteks build.
+.git
+.github
+.claude
+.venv
+.pytest_cache
+.ruff_cache
+**/__pycache__
+**/*.pyc
+tests
+docs
+scripts
+deploy
+profiles
+.env
+*.env
+**/.env
+*.db
+*.db-wal
+*.db-shm
+*.key
+.coverage
+coverage.xml
+htmlcov
+dist

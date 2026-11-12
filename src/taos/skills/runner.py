@@ -10,7 +10,7 @@ menghasilkan dua order meski proses restart.
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, Protocol
 
@@ -19,6 +19,7 @@ from taos.domain.types import Candle, OrderIntent, PriceQuote
 from taos.marketdata.source import TIMEFRAMES
 from taos.oms.journal import SignalRecord
 from taos.oms.oms import Oms
+from taos.skills.events import EventProvider, EventRequest, event_outcome
 from taos.skills.library import (
     Direction,
     Side,
@@ -27,11 +28,13 @@ from taos.skills.library import (
     combine,
     evaluate_signal,
     exit_holds,
+    inactive_event,
     position_size,
     stop_price,
 )
 from taos.skills.loader import Strategy
 from taos.skills.schedule import Cron
+from taos.skills.schema import EventSignal
 
 _log = logging.getLogger("taos.skills")
 # Ruang untuk fee dan slippage agar ukuran yang dipotong ke R8 tidak ditolak karena pembulatan.
@@ -133,8 +136,10 @@ class StrategyRunner:
         reviewer: Reviewer | None = None,
         full_decider: FullDecider | None = None,
         ledger: SlotLedger | None = None,
+        events: EventProvider | None = None,
     ) -> None:
         self._oms = oms
+        self._events = events  # None: sumber `event` nonaktif, strategi tidak masuk (B52)
         self._ledger = ledger
         self._market = market
         self._venue = venue
@@ -308,9 +313,16 @@ class StrategyRunner:
         closed = _closed(fetched, spec.timeframe, now)
         if len(closed) < spec.lookback:
             return StepResult(spec.name, symbol, "no_data", f"{len(closed)} closed candles")
-        outcome = self._with_exit_state(
-            strategy, symbol, combine([evaluate_signal(s, closed) for s in spec.signals]), closed
-        )
+        scripted = [
+            evaluate_signal(s, closed) for s in spec.signals if not isinstance(s, EventSignal)
+        ]
+        outcome = self._with_exit_state(strategy, symbol, combine(scripted), closed)
+        events = tuple(s for s in spec.signals if isinstance(s, EventSignal))
+        if events:
+            request = EventRequest(
+                spec.name, strategy_id, symbol, events[0], now or datetime.now(UTC)
+            )
+            outcome = self._confirm(strategy, outcome, events, request)
         action = self._action(strategy, strategy_id, symbol, outcome)
         if isinstance(action, tuple):
             return StepResult(spec.name, symbol, *action)
@@ -327,6 +339,41 @@ class StrategyRunner:
             detail = self._full_decider(strategy, symbol, outcome, signal_id)
             return step.result("delegated", detail)
         return self._enter(step)
+
+    def _confirm(
+        self,
+        strategy: Strategy,
+        outcome: SignalOutcome,
+        events: tuple[EventSignal, ...],
+        request: EventRequest,
+    ) -> SignalOutcome:
+        """Event hanya MENGONFIRMASI masuk yang sudah diusulkan script (B52, diperbarui).
+
+        Model hanya ditanya bila posisi baru benar-benar bisa dibuka (biaya LLM): tanpa sinyal
+        script, saat memegang posisi, atau saat sisi itu diblokir, event tidak dipanggil dan
+        tidak ada sisi yang boleh dibuka. Keluar tidak pernah bergantung pada event.
+        """
+        if not self._entry_possible(strategy, request.symbol, outcome):
+            return replace(outcome, allowed=frozenset())
+        confirmations = [self._event(replace(request, spec=e)) for e in events]
+        return combine([outcome, *confirmations])
+
+    def _entry_possible(self, strategy: Strategy, symbol: str, outcome: SignalOutcome) -> bool:
+        if outcome.direction not in {"long", "flat"} or self._held_side(symbol) is not None:
+            return False
+        opening: Direction = "long" if outcome.direction == "long" else "short"
+        return self._open_blocked(strategy, opening, outcome) is None
+
+    def _event(self, request: EventRequest) -> SignalOutcome:
+        """Penyedia event bisa gagal; kegagalan apa pun = tidak ada konfirmasi (fail-closed)."""
+        if self._events is None:
+            return inactive_event(request.spec, "no LLM/research wiring for events")
+        try:
+            view = self._events.current(request)
+        except Exception as exc:
+            _log.warning("event source for %s failed: %s", request.strategy, type(exc).__name__)
+            view = f"event source failed: {type(exc).__name__}"
+        return event_outcome(request.spec, view, request.now)
 
     def _with_exit_state(
         self, strategy: Strategy, symbol: str, outcome: SignalOutcome, closed: list[Candle]
@@ -368,13 +415,24 @@ class StrategyRunner:
             owned = position.strategy_id == strategy_id
             return "flat" if owned else ("ignored", "position belongs to another owner")
         opening: Direction = "long" if outcome.direction == "long" else "short"
+        blocked = self._open_blocked(strategy, opening, outcome)
+        return opening if blocked is None else ("ignored", blocked)
+
+    def _open_blocked(
+        self, strategy: Strategy, opening: Direction, outcome: SignalOutcome
+    ) -> str | None:
+        """Alasan posisi baru tidak boleh dibuka (sisi strategi, filter, atau status watch)."""
         allowed = self._allowed_sides(strategy)
         if opening not in allowed:
-            return "ignored", f"{outcome.direction}; holding=False; sides={sorted(allowed)}"
+            return f"{outcome.direction}; holding=False; sides={sorted(allowed)}"
+        if opening not in outcome.allowed:
+            # Filter regime/event (B52) hanya membatasi posisi baru; keluar tidak pernah diblokir.
+            permitted = ", ".join(sorted(outcome.allowed)) or "none"
+            return f"filtered (open {permitted}): {outcome.rationale}"
         if strategy.spec.status == "watch":
             # Kurator menaruhnya di watch (B28): posisi lama boleh ditutup, posisi baru tidak.
-            return "ignored", "watch: exits only"
-        return opening
+            return "watch: exits only"
+        return None
 
     def _perp(self) -> bool:
         with self._oms.lock:

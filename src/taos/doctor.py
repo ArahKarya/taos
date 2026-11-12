@@ -45,6 +45,7 @@ from taos.skills.loader import load_strategies
 from taos.venues.binance import BinanceVenue, RawBinance
 from taos.venues.binance_setup import API_KEY, API_SECRET, build_client, live_checks
 from taos.venues.hyperliquid_setup import info_poster
+from taos.webhook.protocol import secret_problem
 
 MIN_PYTHON = (3, 12)
 
@@ -189,9 +190,10 @@ def _check_secrets(paths: ProfilePaths, config: TaosConfig | None, *, env_ok: bo
         return CheckResult("secrets", "fail", str(exc), f"edit {paths.env}")
     needed = required_secrets(config)
     missing = sorted(needed - secrets.available())
-    if not missing:
+    weak = _weak_webhook_secret(config, secrets)
+    if weak is not None or not missing:
         names = ", ".join(sorted(needed)) or "none required"
-        return CheckResult("secrets", "ok", f"present: {names}")
+        return weak or CheckResult("secrets", "ok", f"present: {names}")
     fix = f"fill them in {paths.env}"
     llm_only = set(missing) <= llm_secrets(config)
     llm_users = _llm_strategies(paths)
@@ -204,6 +206,18 @@ def _check_secrets(paths: ProfilePaths, config: TaosConfig | None, *, env_ok: bo
     # LLM (#59: profil live script-only harus bisa lulus doctor sebelum layanan start).
     note = " (needed for taos chat and LLM strategies)" if llm_only else ""
     return CheckResult("secrets", "warn", f"missing: {', '.join(missing)}{note}", fix)
+
+
+def _weak_webhook_secret(config: TaosConfig, secrets: Secrets) -> CheckResult | None:
+    """B54 LOW-3: rahasia webhook pendek/berulang = gagal (isinya tidak pernah ditampilkan)."""
+    if not config.webhook.enabled or not secrets.has("WEBHOOK_SECRET"):
+        return None
+    problem = secret_problem(secrets.get("WEBHOOK_SECRET"))
+    if problem is None:
+        return None
+    return CheckResult(
+        "secrets", "fail", problem, "replace it; generate one with: openssl rand -hex 32"
+    )
 
 
 def _llm_strategies(paths: ProfilePaths) -> list[str]:

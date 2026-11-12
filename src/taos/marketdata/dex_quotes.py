@@ -19,6 +19,7 @@ terpicu ~setengah spread lebih awal: konservatif) dan kedalaman book = ukuran la
 kedalaman pool (R13 membatasi order ke `max_book_share_pct` x ladder).
 """
 
+import logging
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -31,6 +32,8 @@ from taos.domain.onchain import Token
 from taos.domain.types import Candle, Level, MarketRules, OrderBook, PriceQuote
 from taos.marketdata.dex_budget import DexBudget, RateLane, lanes
 from taos.marketdata.source import MarketDataError
+
+_log = logging.getLogger("taos.marketdata")
 
 
 class UnknownSymbolError(MarketDataError, KeyError):
@@ -145,6 +148,9 @@ class QuoteLadderSource:
         # Hanya thread feed (harga + guardian) yang mengambilnya: mereka menunggu quote yang sama,
         # jadi satu yang mengambil dan yang lain memakai hasilnya. Venue/OMS tidak memakainya.
         self._feed_fetch = threading.Lock()
+        # Harga native terakhir dari pasar acuan (B56): dibaca tanpa jaringan di bawah `oms.lock`
+        # (`cached_native_price`), dihangatkan jalur feed (`quote`, di luar lock).
+        self._native: tuple[Decimal, datetime] | None = None
 
     def _swap_quote(  # noqa: PLR0913 - satu permintaan quote: arah, jumlah, jalur
         self,
@@ -170,6 +176,7 @@ class QuoteLadderSource:
                 leg = self._cached(key, self.settings.quote_ttl) or self._fetch_leg(
                     key, base, quote, lane=self._feed_lane, blocking=True
                 )
+        self._warm_native(base, quote)
         return self._price(symbol, leg)
 
     def cached_quote(self, symbol: str) -> PriceQuote | None:
@@ -231,7 +238,34 @@ class QuoteLadderSource:
             raise UnknownSymbolError(
                 f"native {self.native_name} with a reference symbol must be registered"
             )
-        return self.reference.quote(native.reference).bid
+        price = self.reference.quote(native.reference).bid
+        with self._cache_lock:
+            self._native = (price, self._clock())
+        return price
+
+    def cached_native_price(self) -> Decimal | None:
+        """Harga native terakhir bila umurnya <= `max_quote_age`; TANPA jaringan (aman di
+        `oms.lock`). None = belum ada / basi: pemanggil menahan nilai, tidak menebak."""
+        with self._cache_lock:
+            cached = self._native
+        if cached is None or self._clock() - cached[1] > self.settings.max_quote_age:
+            return None
+        return cached[0]
+
+    def _warm_native(self, base: Token, quote: Token) -> None:
+        """Jalur feed: segarkan harga native (paling sering tiap setengah `max_quote_age`) untuk
+        pasangan yang fee-nya butuh harga native. Gagal = cache dibiarkan (dicoba lagi nanti)."""
+        native = self.native_token
+        if native is None or native.reference is None or native.mint in {base.mint, quote.mint}:
+            return
+        with self._cache_lock:
+            cached = self._native
+        if cached is not None and self._clock() - cached[1] <= self.settings.max_quote_age / 2:
+            return
+        try:
+            self.native_price()
+        except Exception as exc:  # harga feed tetap dilayani; fee menunggu (tertunda)
+            _log.warning("native price refresh failed: %s", exc)
 
     # --- ladder ----------------------------------------------------------------------------
 

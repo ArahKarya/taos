@@ -424,3 +424,27 @@ def test_pending_migration_only_warns() -> None:
     assert check.status == "warn"
     assert "state.db" in check.detail
     assert "migrated" in check.detail
+
+
+@pytest.mark.parametrize("weak", ["short-secret", "a" * 40])
+def test_weak_webhook_secret_fails(weak: str) -> None:
+    """Review B54 LOW-3: doctor memeriksa panjang dan keragaman WEBHOOK_SECRET."""
+    paths = _init()
+    paths.config.write_text(PRICED + "webhook:\n  enabled: true\n", encoding="utf-8")
+    _set_env(paths, f"ANTHROPIC_API_KEY={FAKE_KEY}\nWEBHOOK_SECRET={weak}\n")
+
+    secrets = _by_name(run_doctor("demo"))["secrets"]
+
+    assert secrets.status == "fail"
+    assert "WEBHOOK_SECRET" in secrets.detail
+    assert weak not in secrets.detail
+    assert secrets.fix is not None
+    assert "openssl rand -hex 32" in secrets.fix
+
+
+def test_strong_webhook_secret_passes() -> None:
+    paths = _init()
+    paths.config.write_text(PRICED + "webhook:\n  enabled: true\n", encoding="utf-8")
+    _set_env(paths, f"ANTHROPIC_API_KEY={FAKE_KEY}\nWEBHOOK_SECRET={'0123456789abcdef' * 4}\n")
+
+    assert _by_name(run_doctor("demo"))["secrets"].status == "ok"

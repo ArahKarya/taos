@@ -99,6 +99,8 @@ def test_status_round_trip(daemon: Any) -> None:
     assert result["running_pid"] == os.getpid()
     assert result["positions"][0]["symbol"] == SYMBOL
     assert result["daemon"]["mode"] == "paper"
+    # B51: transport data pasar aktif per feed (bawaan REST).
+    assert result["daemon"]["marketdata"] == {"agent": "rest", "guardian": "rest"}
 
 
 def test_only_read_and_emergency_methods_exist() -> None:
@@ -219,6 +221,7 @@ def test_cli_uses_the_daemon_when_it_runs(daemon: Any) -> None:
 
     assert shown.exit_code == 0, shown.output
     assert "via daemon" in shown.output
+    assert "market data: agent=rest guardian=rest" in shown.output
     assert killed.exit_code == 0, killed.output
     assert "1 order(s) cancelled" in killed.output
 

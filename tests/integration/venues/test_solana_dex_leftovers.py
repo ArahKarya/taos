@@ -144,6 +144,7 @@ def test_failed_swap_records_its_network_fee(rig: Rig, caplog: pytest.LogCapture
 
     with caplog.at_level(logging.WARNING, logger="taos.venues.solana"):
         ack = rig.venue.place(_buy())
+    rig.venue.fetch_tx_fees(rig.since())  # type: ignore[arg-type] - membaca meta di finalized
 
     assert not ack.accepted
     row = rig.store.get("c1")
@@ -151,34 +152,26 @@ def test_failed_swap_records_its_network_fee(rig: Rig, caplog: pytest.LogCapture
     assert row.status == "failed"
     assert row.fill is None
     assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")
-    assert rig.venue.unbooked_fees() == {"SOL": D("0.000025000")}
+    assert row.fee_lamports == 25_000  # dari meta transaksi di finalized (B56)
+    assert rig.venue.unbooked_fees() == {"SOL": D("0.000025000")}  # OMS belum membukukan
     assert _fills(rig) == 0  # tidak ada fill palsu untuk OMS
-    assert any("not booked" in r.getMessage() and "c1" in r.getMessage() for r in caplog.records)
+    assert any("failed on-chain" in r.getMessage() and "c1" in r.getMessage()
+               for r in caplog.records)  # fmt: skip
 
 
-def test_failed_swap_fee_is_converted_to_the_quote_token_like_fills(rig: Rig) -> None:
+def test_failed_swap_fee_is_stored_in_sol_and_valued_when_reported(rig: Rig) -> None:
     rig.chain.next_effect = FAILED
 
     rig.venue.place(_buy(symbol="JUP/USDC"))
+    (event,) = rig.venue.fetch_tx_fees(rig.since())  # type: ignore[arg-type]
 
     row = rig.store.get("c1")
     assert row is not None
-    assert row.failed_fee == SwapFee(D("0.002000"), "USDC")  # 25000 lamport x 80, ke atas
+    assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")  # nilai ke quote saat dilaporkan
+    assert event.amount == D("0.002000")  # 25000 lamport x 80, ke atas
 
 
-def test_failed_swap_fee_without_sol_price_stays_in_sol(rig: Rig) -> None:
-    rig.reference.sol = None
-    rig.chain.next_effect = FAILED
-
-    rig.venue.place(_buy(symbol="JUP/USDC"))
-
-    row = rig.store.get("c1")
-    assert row is not None
-    assert row.status == "failed"  # fee tak bisa dinilai tidak menahan status gagal
-    assert row.failed_fee == SwapFee(D("0.000025000"), "SOL")
-
-
-def test_failed_swap_with_unreadable_transaction_still_ends(rig: Rig) -> None:
+def test_failed_swap_status_never_waits_for_its_fee(rig: Rig) -> None:
     rig.chain.next_effect = FAILED
     rig.chain.tx_error = SolanaRpcError("getTransaction failed", transient=False)
 
@@ -186,9 +179,9 @@ def test_failed_swap_with_unreadable_transaction_still_ends(rig: Rig) -> None:
 
     row = rig.store.get("c1")
     assert row is not None
-    assert row.status == "failed"
+    assert row.status == "failed"  # fee dibaca belakangan di finalized (B56)
     assert row.failed_fee is None
-    assert "fee unread" in row.reason
+    assert row.fee_lamports is None
 
 
 # --- 3. cek ulang finalized ----------------------------------------------------------------

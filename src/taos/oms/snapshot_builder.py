@@ -13,6 +13,7 @@ from taos.config.schema import TaosConfig
 from taos.domain.types import Balance, MarketRules, OrderBook, Position, PriceQuote
 from taos.oms.journal import OmsJournal
 from taos.oms.market import MarketView
+from taos.oms.tx_fees import pending_tx_fees
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import ActiveOrder, RiskSnapshot, VenueKind
 from taos.venues.base import Venue
@@ -153,6 +154,8 @@ class SnapshotBuilder:
             llm_unpriced_today=unpriced,
             llm_cost_unknown=unknown,
             equity_complete=valuation.complete,
+            # B56: fee tertunda hanya menahan order pembuka (R5), tidak menyentuh valuasi.
+            pending_tx_fees={name: pending_tx_fees(self._journal.connection, name)},
             fee_rate=self._fee_rate,
             kill=self._killswitch.state(),
             cooldown_until=cooldown_until,

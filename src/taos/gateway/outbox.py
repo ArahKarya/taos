@@ -105,7 +105,7 @@ class Outbox:
     def __init__(
         self,
         state_db: Path,
-        send: Callable[[int, str], None],
+        send: Callable[[int, str], object],
         *,
         header: str,
         min_interval_s: int = 1,

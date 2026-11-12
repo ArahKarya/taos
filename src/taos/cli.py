@@ -325,6 +325,7 @@ def status_command(
     if result.via_daemon:
         runner += " (via daemon)"
     typer.echo(f"kill switch: {kill} | taos run: {runner} | open orders: {result.open_orders}")
+    _echo_transport(result.daemon)
     for position in result.positions:
         typer.echo(
             "  {venue} {symbol} qty={qty} entry={avg_entry} stop={stop} ({stop_mode})".format(
@@ -336,8 +337,16 @@ def status_command(
     _echo_unbooked_fees(profile)
 
 
+def _echo_transport(daemon: dict[str, object] | None) -> None:
+    """Jalur data pasar aktif (B51); hanya diketahui proses `taos run` lewat daemon."""
+    feeds = daemon.get("marketdata") if daemon else None
+    if isinstance(feeds, dict):
+        shown = cast("dict[str, object]", feeds)
+        typer.echo(f"market data: agent={shown.get('agent')} guardian={shown.get('guardian')}")
+
+
 def _echo_unbooked_fees(profile: str) -> None:
-    """Fee swap Solana FAILED yang tidak dibukukan OMS (dibaca dari tabel swap, tanpa RPC)."""
+    """Fee swap Solana FAILED yang belum dibukukan OMS (B56; dibaca dari journal, tanpa RPC)."""
     from taos.dex_ops import unbooked_fee_lines  # noqa: PLC0415
 
     try:
@@ -468,7 +477,10 @@ def dex_swaps_command(profile: ProfileOption) -> None:
                    f" {row.signature or '-'} {row.reason}".rstrip())  # fmt: skip
     burned = [f"{fee.amount} {fee.asset}" for r in rows if (fee := r.failed_fee) is not None]
     if burned:
-        typer.echo("fees of failed swaps (not booked in journal PnL): " + ", ".join(burned))
+        typer.echo(
+            "network fees burned by failed swaps (booked in journal PnL by `taos run`,"
+            " B56): " + ", ".join(burned)
+        )
     _echo_token_account_check(profile)
 
 
@@ -513,6 +525,29 @@ def dex_resolve_command(  # noqa: PLR0913, PLR0917 - satu argumen per opsi CLI
     typer.echo(f"{client_order_id} resolved as {as_}: {note}")
 
 
+@dex_app.command("waive-fee")
+def dex_waive_fee_command(
+    signature: Annotated[str, typer.Argument(help="signature swap FAILED yang fee-nya tertunda.")],
+    profile: ProfileOption,
+    reason: Annotated[str, typer.Option("--reason", help="alasan (dicatat di jejak audit).")],
+) -> None:
+    """Bukukan 0 untuk fee tertunda yang meta-nya tak terbaca (operator; taos run berhenti)."""
+    import getpass  # noqa: PLC0415
+
+    from taos.dex_ops import DexOpsError, waive_fee  # noqa: PLC0415
+
+    try:
+        user = getpass.getuser()
+    except (KeyError, OSError):
+        user = "unknown"
+    try:
+        outcome = waive_fee(profile, signature, reason=reason, actor=f"operator:cli:{user}")
+    except (DexOpsError, ConfigError, ProfileError) as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"{signature}: {outcome} (fee booked as 0; audit recorded)")
+
+
 def _decimal_option(value: str | None) -> Decimal | None:
     if value is None:
         return None
@@ -546,6 +581,8 @@ def skill_activate_command(
         raise typer.Exit(1) from None
     typer.echo(shown.content)
     typer.echo(f"sha256: {shown.sha256}")
+    for note in shown.notes:
+        typer.echo(f"• {note}")
     if shown.problems:
         for problem in shown.problems:
             typer.echo(f"✗ {problem}")

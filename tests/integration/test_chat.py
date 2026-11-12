@@ -290,3 +290,79 @@ def test_trading_runtime_refused_outside_paper_mode() -> None:
     with pytest.raises(chat.ChatError, match="paper only"):  # noqa: SIM117
         with chat._trading_runtime(live, ("trade",), FakeSource()):  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
             pass
+
+
+# --- delegate di chat CLI (FR-SUB-01) ------------------------------------------------------
+
+BRIEF = (
+    '{"domain": "technical_scanner", "bias": "bearish", "score": -0.3, "confidence": 0.6,'
+    ' "one_line_summary": "BTC under its 50 EMA", "red_flags": []}'
+)
+
+
+def _delegating_chat(*extra: NormalizedResponse) -> tuple[int, list[str]]:
+    model = ScriptedModelClient([
+        NormalizedResponse("", (ToolCall("c1", "delegate", {
+            "role": "technical_scanner", "symbol": "BTC/USDT", "question": "trend?"}),),
+            "tool_calls", Usage(1, 1), "m"),
+        *extra,
+    ])  # fmt: skip
+    lines = iter(["what does the analyst think of BTC?", "/exit"])
+    output: list[str] = []
+    code = run_chat(
+        ChatOptions("demo", toolsets=("market", "delegate")),
+        model=model,
+        read_line=lambda _prompt: next(lines),
+        write=output.append,
+        market_source=FakeSource(),  # type: ignore[arg-type]
+    )
+    return code, output
+
+
+def test_chat_can_delegate_and_child_cost_goes_to_the_parent() -> None:
+    paths = _trading_profile()
+
+    code, output = _delegating_chat(
+        NormalizedResponse(BRIEF, (), "stop", Usage(1, 1), "m"),  # child
+        NormalizedResponse("Analyst is bearish.", (), "stop", Usage(1, 1), "m"),
+    )
+
+    assert code == 0, output
+    assert "  ⚙ delegate: ok" in output
+    assert "Analyst is bearish." in output
+    conn = sqlite3.connect(paths.trades_db)
+    try:
+        rows = conn.execute("SELECT DISTINCT session_id, task FROM llm_costs").fetchall()
+    finally:
+        conn.close()
+    assert {task for _s, task in rows} == {"agent", "delegate"}
+    assert len({s for s, _t in rows}) == 1  # biaya child dicatat di sesi parent
+
+
+def test_chat_child_cannot_trade() -> None:
+    paths = _trading_profile()
+    order = {"symbol": "BTC/USDT", "side": "buy", "type": "market", "qty": "0.05"}
+
+    code, output = _delegating_chat(
+        NormalizedResponse("", (ToolCall("x", "propose_order", order),), "tool_calls",
+                           Usage(1, 1), "m"),  # child mencoba trade
+        NormalizedResponse(BRIEF, (), "stop", Usage(1, 1), "m"),
+        NormalizedResponse("ok", (), "stop", Usage(1, 1), "m"),
+    )  # fmt: skip
+
+    assert code == 0, output
+    conn = sqlite3.connect(paths.trades_db)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM order_intents").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_chat_delegate_needs_a_paper_trading_runtime() -> None:
+    _trading_profile()
+    setup = chat._load_profile("demo")  # pyright: ignore[reportPrivateUsage]
+    live = replace(setup, config=setup.config.model_copy(update={"mode": "live"}))
+
+    with pytest.raises(chat.ChatError, match="paper only"):  # noqa: SIM117
+        with chat._trading_runtime(live, ("delegate",), FakeSource()):  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+            pass

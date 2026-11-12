@@ -112,11 +112,22 @@ Catatan implementasi F7-3 (#130):
   yang diterima bisa sedikit berbeda dari qty order dan dicatat apa adanya dari saldo transaksi.
 - Sisa review keamanan: saldo = satu `getMultipleAccounts` (wallet + ATA Token/Token-2022 per mint
   terdaftar, wSOL di ATA = SOL; `venues/solana_wallet.py`); fee transaksi FAILED dicatat di baris
-  swap + log, tidak dibukukan OMS (OMS hanya membukukan fee lewat fill; `oms/` tidak diubah);
+  swap (lamport dari meta, kolom `fee_lamports`) dan **dibukukan OMS** (B56, lihat butir di bawah);
   fill dicek ulang di `finalized` (`venues/solana_finality.py`, migrasi 0009 kolom `finality`),
   fill yang hilang/berubah ditandai `suspect` + peringatan operator, journal tidak diubah;
   penolakan kirim `insufficient_funds` = order tetap SUBMITTED tanpa menunggu, peringatan
   operator, EXPIRED setelah blockhash kedaluwarsa.
+- [x] Fee transaksi yang mendarat GAGAL masuk PnL (B56, celah audit): venue melaporkan
+  `TxFeeEvent` (`venues/solana_tx_fees.py`: `meta.fee` lamport di finalized, batas 0..0,05 SOL,
+  dinilai ke token quote dari harga ter-cache sumber fill sukses), OMS membukukannya sekali ke PnL
+  terealisasi posisi simbolnya (`oms/tx_fees.py`, tabel `tx_fees` + `tx_fee_waivers` migrasi
+  trades `0011`) sehingga masuk ekuitas live, R15/R16, `pnl_snapshots`, dan `taos report`. Tanpa
+  harga/meta/final = tertunda: R5 menolak order pembuka, R15/R16 dan snapshot PnL tetap jalan,
+  peringatan operator setelah 10 menit, `taos dex waive-fee` (operator) untuk fee yang tak akan
+  terbaca. Transaksi yang tidak mendarat tidak dibebani. Paper DEX tidak mensimulasikan fee gagal
+  (penolakannya terjadi sebelum swap). Test: `tests/integration/oms/test_tx_fees.py`,
+  `tests/integration/venues/test_solana_tx_fees.py`, `tests/acceptance/test_s8_failed_tx_fee.py`,
+  `tests/integration/test_dex_ops.py`.
 - Devnet: `taos signer-selftest --profile <p>` (transfer_self). Test devnet sungguhan bertanda
   `network`, dilewati default. Runbook: `docs/runbook-solana-live.md`.
 
@@ -150,8 +161,17 @@ Catatan implementasi F7-3 (#130):
 ## Kriteria penerimaan F7
 
 - [ ] Paper DEX dengan quote Jupiter nyata berjalan end-to-end; guardian menutup posisi DEX saat
-      stop tersentuh (test).
-- [ ] Signer menolak transaksi di luar kebijakan (test); kunci tidak pernah di proses agent.
-- [ ] Jalur devnet signer → kirim → konfirmasi lulus (manual/opsional, tanpa dana).
-- [ ] CI hijau; `risk/` dan `oms/` ≥ 95%; tanpa float; review silang B15 bila menyentuh
-      `risk/`/`oms/`.
+      stop tersentuh (test). — bagian test lulus
+      (`tests/acceptance/test_s8_dex.py::test_paper_dex_entry_guardian_close_and_panic`, quote
+      tiruan); jalan sungguhan dengan quote Jupiter publik **belum tercatat**.
+- [x] Signer menolak transaksi di luar kebijakan (test); kunci tidak pernah di proses agent
+      (`tests/acceptance/test_s8_dex.py::test_signer_refuses_out_of_policy_transactions_end_to_end`,
+      `tests/unit/signer/`, `tests/architecture/test_signer_key_isolation.py`).
+- [ ] Jalur devnet signer → kirim → konfirmasi lulus (manual/opsional, tanpa dana). — versi
+      tiruan lulus (`test_s8_dex.py::test_transfer_self_devnet_flow_signs_sends_and_confirms`);
+      run devnet sungguhan (`tests/network/test_devnet_selftest.py`, butuh operator menjalankan
+      `taos signer` dengan SOL faucet) **belum tercatat**.
+- [x] CI hijau; `risk/` dan `oms/` ≥ 95%; tanpa float; review silang B15 bila menyentuh
+      `risk/`/`oms/` (gerbang lokal 2026-11-11 di `chore/housekeeping-gaps`: ruff, ruff format, pyright strict, pytest 3667 lulus termasuk `tests/architecture/`; `scripts/check_coverage.py`: risk 98,06%, oms 96,68%;
+      `tests/architecture/test_no_float_in_finance.py`; tidak ada commit F7 (#125–#137) yang
+      menyentuh `risk/`/`oms/` di riwayat kedua folder itu).

@@ -29,13 +29,13 @@ from taos.oms import closing
 from taos.oms.ids import client_order_id
 from taos.oms.journal import WIB, OmsJournal, OrderRecord
 from taos.oms.loss_limits import enforce_loss_limits
-from taos.oms.perp_events import apply_perp_event, fetch_perp_events
 from taos.oms.perp_positions import apply_perp_fill
 from taos.oms.positions import apply_fill, closable_qty
 from taos.oms.protection import unprotected_symbol
 from taos.oms.risk_state import restore_guards
 from taos.oms.snapshot_builder import SnapshotBuilder
 from taos.oms.state_machine import ACTIVE, TERMINAL, IllegalTransitionError, path_to
+from taos.oms.venue_events import apply_venue_event, fetch_venue_events
 from taos.risk.checks import CheckContext, CheckResult, classify
 from taos.risk.engine import RiskDecision, RiskEngine
 from taos.risk.killswitch import KillSwitchStore
@@ -43,7 +43,6 @@ from taos.risk.snapshot import RiskLimits, RiskSnapshot
 from taos.venues.base import (
     OrderRequest,
     PartialFillsError,
-    PerpEvent,
     Venue,
     VenueBackoffError,
     VenueError,
@@ -372,11 +371,11 @@ class Oms:
                 fills = ()
             else:
                 self._fills_pending = False
-            events = fetch_perp_events(self.journal, self.venue, self.venue.name)
-            # Perps (F6): fill dan event venue (funding/likuidasi) diterapkan menurut waktu.
+            # Event venue (funding/likuidasi F6, fee tx gagal B56) bersama fill, urut waktu.
+            events = fetch_venue_events(self.journal, self.venue, self.venue.name)
             for item in sorted([*fills, *events], key=lambda x: x.at):
-                if isinstance(item, PerpEvent):
-                    apply_perp_event(self.journal, item)
+                if not isinstance(item, Fill):
+                    apply_venue_event(self.journal, item, now=self._clock())
                     continue
                 record = self.journal.order_by_client_id(item.client_order_id)
                 if record is None:

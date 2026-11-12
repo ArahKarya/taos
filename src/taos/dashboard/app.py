@@ -10,7 +10,11 @@ from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
 from taos.dashboard.views import ProfileView
 
 REQUEST_TIMEOUT_S = 10.0
+# Tenggat total per koneksi (header + body + jawaban): pengumpulan data dibatasi DEFAULT_TIMEOUT_S
+# per profil, jadi 30 detik longgar untuk permintaan sah dan memutus klien yang menetes (B54 M1).
+REQUEST_DEADLINE_S = 30.0
 MAX_CONNECTIONS = 16
+MAX_PER_IP = 8  # setengah slot: satu alamat tidak bisa menutup dashboard bagi yang lain
 
 
 def _utcnow() -> datetime:
@@ -26,6 +30,8 @@ class DashboardApp:
     allowed_hosts: tuple[str, ...] = ()
     request_timeout_s: float = REQUEST_TIMEOUT_S
     max_connections: int = MAX_CONNECTIONS
+    request_deadline_s: float = REQUEST_DEADLINE_S
+    max_per_ip: int = MAX_PER_IP
     clock: Callable[[], datetime] = field(default=_utcnow)
 
     @classmethod
@@ -39,6 +45,8 @@ class DashboardApp:
         allowed_hosts: Sequence[str] = (),
         request_timeout_s: float = REQUEST_TIMEOUT_S,
         max_connections: int = MAX_CONNECTIONS,
+        request_deadline_s: float = REQUEST_DEADLINE_S,
+        max_per_ip: int = MAX_PER_IP,
         clock: Callable[[], datetime] = _utcnow,
     ) -> "DashboardApp":
         """Memuat token dari `dashboard.token` tiap profil; profil tanpa token = start ditolak."""
@@ -51,6 +59,8 @@ class DashboardApp:
             allowed_hosts=tuple(h.lower().rstrip(".") for h in allowed_hosts),
             request_timeout_s=request_timeout_s,
             max_connections=max_connections,
+            request_deadline_s=request_deadline_s,
+            max_per_ip=max_per_ip,
             clock=clock,
         )
 

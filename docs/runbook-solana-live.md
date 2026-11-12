@@ -110,10 +110,16 @@ Bila suatu saat aktif, yang dijamin kode:
   riwayat): setelah 5 kali tidak ditemukan menjadi `unverified` tanpa peringatan. Fill yang sudah
   ada sebelum migrasi 0009 ditandai `legacy` (tidak dicek). Posisi journal **tidak** diubah
   otomatis (periksa wallet + rekonsiliasi, lalu `taos baseline` bila saldo memang berbeda);
-- swap yang mendarat FAILED tetap membayar fee jaringan: fee itu dicatat di baris swap (dinilai
-  seperti fee fill) dan di log WARNING, tetapi **tidak** masuk PnL journal (OMS hanya membukukan
-  fee lewat fill). Totalnya tampil di `taos status` dan `taos dex swaps`; `taos dex resolve --as
-  failed` untuk transaksi yang mendarat dengan error juga mencatat fee-nya (dalam SOL);
+- swap yang mendarat FAILED tetap membayar fee jaringan (B56): `meta.fee` dibaca di commitment
+  `finalized`, dinilai ke token quote dari harga ter-cache (sama dengan sumber fee fill), lalu
+  OMS membukukannya **sekali** ke PnL terealisasi simbol itu (masuk ekuitas, R15/R16, laporan).
+  Selama fee belum bernilai (belum final, meta tak terbaca, harga SOL belum ter-cache, atau fee
+  di luar 0..0,05 SOL), fee **tertunda**: order pembuka venue itu ditolak R5 ("unbooked
+  transaction fee pending"), sedangkan exit, stop, snapshot PnL, dan kill switch R15/R16 tetap
+  jalan. Fee dicoba lagi tiap sinkron (paling lambat ~60 s lewat rekonsiliasi bila tidak ada
+  posisi/order). Fee yang tertunda > 10 menit memicu satu peringatan Telegram per signature (lihat
+  4a). `taos status` menampilkan fee yang belum dibukukan; `taos dex resolve --as failed` untuk
+  transaksi yang mendarat dengan error mencatat lamport-nya (dibukukan oleh `taos run` berikutnya);
 - penolakan kirim `insufficient_funds` (wallet kurang SOL untuk fee/sewa, atau kurang token
   input; termasuk wallet yang belum pernah didanai, #142): panggilan itu tidak menyiarkan, order
   tetap SUBMITTED sampai blockhash kedaluwarsa (~1-2 menit) lalu EXPIRED, tanpa swap kedua;
@@ -137,6 +143,20 @@ taos dex resolve <client_order_id> --profile <p> --as confirmed --signature <sig
 signature tidak ada on-chain DAN blockhash-nya sudah tidak berlaku (atau mendarat dengan error);
 `confirmed` hanya bila mendarat tanpa error, dengan qty/harga dari penjelajah blok. Alasan dan hasil
 cek dicatat di baris `solana_swaps`.
+
+Fee swap FAILED yang tertunda dan **tidak akan pernah** terbaca (RPC sudah memangkas riwayat,
+transaksi dibuang fork sehingga fee sebenarnya tidak terbayar, atau RPC terus memberi angka tidak
+masuk akal): periksa transaksi di penjelajah blok, lalu bebaskan fee itu (dibukukan 0, sekali,
+dengan jejak audit di tabel `tx_fee_waivers`). Hanya CLI operator, bukan tool agent:
+
+```bash
+# hentikan `taos run` profil itu dulu (waive-fee memegang lock profil)
+taos dex waive-fee <signature> --profile <p> --reason "riwayat RPC terpangkas; fee 0.000025 SOL di explorer"
+```
+
+`waive-fee` menolak bila fee itu tidak tertunda atau baris swap-nya dari sebelum migrasi 0011;
+menjalankannya dua kali tidak mengubah apa pun ("already waived"). Tidak ada batas waktu yang
+otomatis menganggap fee nol.
 
 ## 4b. URL RPC berkunci
 

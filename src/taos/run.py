@@ -17,12 +17,14 @@ from types import FrameType
 
 import httpx
 
+from taos.board_scope import live_board_build
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
 from taos.core.session_store import SessionStore
-from taos.gateway.agent_chat import AgentDesk, build_agent_factory
+from taos.event_wiring import build_event_source
+from taos.gateway.agent_chat import AgentDesk, build_agent_factory, restricted_toolsets
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
 from taos.gateway.outbox import Outbox, queue_and_wait, queue_texts
@@ -49,6 +51,7 @@ from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_ind
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
+from taos.webhook.wiring import serve_webhook
 
 _log = logging.getLogger("taos.run")
 TICK_INTERVAL_S = 1.0
@@ -154,6 +157,9 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     # Ledger eksekusi (FR-SCH-02): slot strategi tidak dijalankan ulang setelah restart (#71).
     ledger = RunLedger.open(paths.state_db)
     stack.callback(ledger.close)
+    # Sumber `event` (B52): tanpa kunci LLM tetap dirakit, tetapi nonaktif (fail-closed).
+    events = build_event_source(paths, config, stack, oms=runtime.oms, strategies=active,
+                                model=model, write=write)  # fmt: skip
     try:
         runner = StrategyRunner(
             ledger=ledger,
@@ -163,6 +169,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
             strategies=active,
             reviewer=agents.review if agents else None,
             full_decider=agents.decide if agents else None,
+            events=events,
         )
     except ValueError as exc:
         raise RunError(f"strategy setup refused: {exc}") from None
@@ -173,12 +180,17 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     _serve_rpc(paths, runtime, stack, write)
     desk = _serve_gateway(paths, config, runtime, stack, write, client=clients.telegram,
                           model=model)  # fmt: skip
-    serve_scheduler(
+    scheduler = serve_scheduler(
         paths, config, runtime, stack, write=write, desk=desk,
         on_status_change=runner.update_status,
     )  # fmt: skip
+    # Webhook masuk (B54): mati secara default; hanya membangunkan, tidak pernah order.
+    serve_webhook(paths, config, stack, scheduler=scheduler, desk=desk, write=write)
     # Papan pipeline (F8, B49): hanya analisis/usulan; gagal start tidak menghentikan trading.
-    serve_board(paths, config, runtime, stack, write=write, model=model)
+    # Shadow/live (B57): pekerja tanpa OMS/venue/kunci, bagian budget, berhenti saat kill switch.
+    board = None if config.mode == "paper" else live_board_build(paths, config, runtime, stack,
+                                                                  model=model)  # fmt: skip
+    serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
@@ -262,7 +274,7 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
         return None
     adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
     stack.callback(adapter.close)
-    desk = _agent_desk(paths, config, runtime, adapter.send, model)
+    desk = _agent_desk(paths, config, runtime, adapter, model)
     if desk is not None:
         desk.start()
         stack.callback(desk.stop)
@@ -285,7 +297,7 @@ def _serve_notifier(  # noqa: PLR0913 - titik perakitan proses
     runtime: TradingRuntime,
     stack: ExitStack,
     *,
-    send: Callable[[int, str], None],
+    send: Callable[[int, str], object],
     write: Callable[[str], None],
 ) -> None:
     """Notifikasi FR-GW-05 (F4-4): thread notifier + outbox, terpisah dari jalur trading.
@@ -326,7 +338,7 @@ def _agent_desk(
     paths: ProfilePaths,
     config: TaosConfig,
     runtime: TradingRuntime,
-    send: Callable[[int, str], None],
+    adapter: TelegramAdapter,
     model: ModelClient | None,
 ) -> AgentDesk | None:
     if model is None:
@@ -337,9 +349,13 @@ def _agent_desk(
             return None
     factory = build_agent_factory(runtime, config, model)
     reviewer = _reviewer(paths, config, runtime, model)
+    # Giliran dari webhook (B54): agent hanya-baca terpisah, tidak pernah toolset trade.
+    restricted = build_agent_factory(runtime, config, model, toolsets=restricted_toolsets(config))
     return AgentDesk(
-        factory, send, runtime=runtime, config=config,
+        factory, adapter.send, runtime=runtime, config=config,
         after_turn=reviewer.on_turn if reviewer is not None else None,
+        restricted_factory=restricted,
+        placeholder=adapter,  # "Thinking..." diedit menjadi jawaban (FR-GW-01)
     )  # fmt: skip
 
 

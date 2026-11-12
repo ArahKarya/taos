@@ -76,6 +76,9 @@ class RiskSnapshot:
     # Ada posisi yang tidak bisa dinilai (quote hilang/basi): ekuitas tidak bisa dipercaya untuk
     # R15/R16, jadi order pembuka ditolak tanpa memicu kill switch palsu.
     equity_complete: bool = True
+    # B56: fee transaksi on-chain gagal yang belum dibukukan, per venue (diisi OMS dari journal).
+    # R5 menolak order pembuka venue itu; ekuitas, R15/R16, dan exit tidak terpengaruh.
+    pending_tx_fees: Mapping[str, int] = field(default_factory=dict[str, int])
     fee_rate: Decimal = Decimal("0.001")
     kill: KillState = field(default_factory=KillState)
     cooldown_until: datetime | None = None
@@ -83,7 +86,7 @@ class RiskSnapshot:
     def __post_init__(self) -> None:
         for name in (
             "venue_kinds", "capabilities", "market_rules", "quotes", "books", "atr", "balances",
-            "reconciliation_ok", "venue_markets",
+            "reconciliation_ok", "venue_markets", "pending_tx_fees",
         ):  # fmt: skip
             object.__setattr__(self, name, _frozen(getattr(self, name)))
 

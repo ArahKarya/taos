@@ -20,7 +20,7 @@ from taos.core.phases import (
     TurnResult,
     make_result,
 )
-from taos.core.session_store import SessionRecord, SessionStore
+from taos.core.session_store import SessionRecord, SessionStatus, SessionStore
 from taos.core.stop_gate import StopChecker
 from taos.llm.types import Message, ModelClient, ToolSpec
 from taos.obs.logging import session_context
@@ -34,6 +34,14 @@ class Compactor(Protocol):
     def maybe_compact(self, store: SessionStore, session_id: str) -> bool: ...
 
     def trim(self, history: tuple[Message, ...]) -> tuple[Message, ...]: ...
+
+
+class SessionHooks(Protocol):
+    """Hook memori sesi (FR-MEM-02); diimplementasikan `MemoryManager`."""
+
+    def sync_turn(self, user_text: str, reply: str) -> None: ...
+
+    def on_session_end(self, session_id: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,7 @@ class Agent:
         interrupt: InterruptFlag | None = None,
         context: Callable[[str], str] | None = None,
         compressor: Compactor | None = None,
+        hooks: SessionHooks | None = None,
     ) -> None:
         self._session = session
         self._prompt = prompt
@@ -70,6 +79,8 @@ class Agent:
         self.interrupt = interrupt or InterruptFlag()
         self._context = context  # memori (FR-MEM-03): blok berpagar ditambahkan ke pesan user
         self._compressor = compressor  # FR-CORE-08, dicek di awal tiap giliran
+        self._hooks = hooks
+        self._ended = False
 
     @property
     def session_id(self) -> str:
@@ -78,7 +89,28 @@ class Agent:
     def run_turn(self, user_text: str) -> TurnResult:
         # Tool (mis. propose_order) membaca session_id dari konteks untuk dicatat di intent.
         with session_context(self.session_id):
-            return self._run_turn(user_text)
+            result = self._run_turn(user_text)
+            if result.status == "completed":
+                # Teks operator asli (tanpa blok memori berpagar) dan jawaban akhir.
+                self._hook("sync_turn", lambda h: h.sync_turn(user_text, result.text))
+            return result
+
+    def end_session(self, status: SessionStatus = "ended") -> None:
+        """Tutup sesi di store lalu panggil `on_session_end` tepat sekali."""
+        if self._ended:
+            return
+        self._ended = True
+        self._store.end_session(self.session_id, status)
+        self._hook("on_session_end", lambda h: h.on_session_end(self.session_id))
+
+    def _hook(self, name: str, run: Callable[[SessionHooks], None]) -> None:
+        if self._hooks is None:
+            return
+        try:
+            run(self._hooks)
+        except Exception:
+            # Memori pelengkap: hook yang gagal tidak boleh menggagalkan giliran atau penutupan.
+            _log.exception("memory hook %s failed", name)
 
     def _run_turn(self, user_text: str) -> TurnResult:
         self._compact()

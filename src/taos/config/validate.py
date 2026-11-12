@@ -10,6 +10,8 @@ from taos.config.validate_dex import check_dex
 __all__ = ["HYPERLIQUID", "ConfigIssue", "validate_combinations"]
 
 _HUNDRED = Decimal(100)
+GUARDIAN_POLL_S = 1  # = taos.runtime_feeds.GUARDIAN_POLL_S (config tidak mengimpor runtime)
+STREAM_FALLBACK_MARGIN_S = 2  # latensi REST + timestamp Binance beresolusi detik
 HYPERLIQUID = "hyperliquid"
 _RISK_PERCENT_FIELDS = (
     "max_order_pct",
@@ -37,6 +39,35 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *_check_base_currency_limits(config),
         *check_dex(config),
         *check_public_cex(config),
+        *_check_stream(config),
+    ]
+
+
+def _check_stream(config: TaosConfig) -> list[ConfigIssue]:
+    """B51/M1: stream diam -> REST mengambil alih sebelum Risk Engine/guardian menganggap basi.
+
+    Waktu terburuk sampai harga REST segar = basi stream + jeda poll feed itu (agent:
+    `poll_interval_s`, guardian: 1 s) + margin latensi REST / timestamp detik.
+    """
+    marketdata = config.marketdata
+    if marketdata.transport != "websocket":
+        return []
+    after = marketdata.stream_stale_after_s
+    agent = after + max(marketdata.poll_interval_s, 1) + STREAM_FALLBACK_MARGIN_S
+    guardian = after + GUARDIAN_POLL_S + STREAM_FALLBACK_MARGIN_S
+    risk = config.risk
+    if agent < risk.max_price_age_s and guardian < risk.stop_attach_timeout_s:
+        return []
+    return [
+        ConfigIssue(
+            "marketdata.stream_stale_after_s",
+            f"stream_stale_after_s ({after}) + poll_interval_s ({marketdata.poll_interval_s})"
+            f" + {STREAM_FALLBACK_MARGIN_S} s must be < risk.max_price_age_s"
+            f" ({risk.max_price_age_s}), and stream_stale_after_s + {GUARDIAN_POLL_S} s (guardian"
+            f" poll) + {STREAM_FALLBACK_MARGIN_S} s must be < risk.stop_attach_timeout_s"
+            f" ({risk.stop_attach_timeout_s}); otherwise a silent stream blocks orders and the"
+            " guardian before REST takes over. Lower stream_stale_after_s or poll_interval_s.",
+        )
     ]
 
 
