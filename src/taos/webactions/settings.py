@@ -18,7 +18,16 @@ from taos.config.schema import TaosConfig
 from taos.settings.configwrite import write_config
 from taos.settings.fields import DELAY_MODES, LOOSEN_DELAY_S
 from taos.settings.files import SettingsWriteError, file_hash, read_bytes
-from taos.settings.patch import Change, Plan, PlanError, Row, apply_staged, plan
+from taos.settings.patch import (
+    Change,
+    Plan,
+    PlanError,
+    Row,
+    apply_staged,
+    file_value,
+    plan,
+    still_old,
+)
 from taos.settings.store import Record, SettingsStore, StagedRow
 from taos.settings.yamltext import dump_raw, load_raw
 from taos.webactions.service import Context, Executor, Refused
@@ -155,6 +164,8 @@ class SettingsActions:
     def _apply_one(self, row: StagedRow) -> int:
         try:
             current = self._current()
+            if not still_old(current.config, row.staged()):
+                return self._stale(row, file_value(current.config, row.staged()))
             raw = apply_staged(current.raw, [row.staged()])
             written = self._write(current, raw)
         except (Refused, PlanError, ConfigError, SettingsWriteError) as exc:
@@ -170,6 +181,16 @@ class SettingsActions:
                                   {"value": row.value}))  # fmt: skip
         _log.warning("staged setting %s applied after the loosening delay", row.path)
         return 1
+
+    def _stale(self, row: StagedRow, now_value: object) -> int:
+        """Review M1: path ini diubah di luar web sejak ditunda -> tidak ditulis, tercatat."""
+        detail = "config.yaml changed this value since it was staged; not applied"
+        self._store.finish(row.id, "stale", detail)
+        self._store.record(Record("settings_staged_stale", row.action_id, row.login, (row.path,),
+                                  diff={"value": row.value, "staged_old": row.old,
+                                        "file": now_value}, detail=detail))  # fmt: skip
+        _log.warning("staged setting %s is stale (file value changed since staging)", row.path)
+        return 0
 
     def serve(self, stop: threading.Event) -> threading.Thread:
         def loop() -> None:

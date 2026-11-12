@@ -200,7 +200,13 @@ change is not written; it is stored as a **staged** row (`settings_staged`, stat
   never activates them early.
 - A tightening of a path drops that path's staged row (`superseded`); cancelling is always
   immediate and needs no confirmation.
-- When due, the daemon (check every 15 s; also right after start) re-reads the file, applies the
+- When due, the daemon first compares the file's **current** value of that path with the row's
+  `old` (the file value when it was staged; for an allowlist, the list after the tightening part
+  of the same action). Different (the operator changed that path outside the web, e.g. tightened
+  it with the CLI) → the row becomes **`stale`**, audit `settings_staged_stale` (diff `{value,
+  staged_old, file}`), **nothing is written** (review M1). Another spelling of the same value
+  (`2` vs `2.0`, allowlist order) is not a change.
+- When due and not stale, the daemon (check every 15 s; also right after start) re-reads the file, applies the
   target on top of the **current** file (allowlist: adds the staged symbols still missing),
   re-validates with the same schema; failure = row `failed` + audit, nothing written. Success =
   backup + atomic write + audit `settings_staged_applied`. It still needs a restart to take
@@ -321,6 +327,7 @@ produces:
 | `settings_staged_applied` | a staged change became due and was written |
 | `settings_staged_cancelled` | cancelled (or superseded by a tightening) |
 | `settings_staged_failed` | due but no longer valid; nothing written |
+| `settings_staged_stale` | due, but the file value of that path changed since staging; nothing written (review M1, migration `0018`) |
 | `secret_set`, `secret_unset` | `.env` changed (name only) |
 | `daemon_restart` | restart requested from the web |
 | `config_rolled_back` | the brick guard restored a backup |
