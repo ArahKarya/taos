@@ -1,25 +1,6 @@
-"""Pengetatan proses signer (review #133 H1b): tanpa core dump, tidak bisa di-ptrace user sama.
+"""Pengetatan proses signer (review #133 H1b): helper bersama `taos.hardening` (review U4/U5 L7:
+daemon `taos run` memakai helper yang sama)."""
 
-`RLIMIT_CORE = 0` mencegah kunci ikut tertulis ke core dump. Di Linux, `PR_SET_DUMPABLE = 0`
-juga menutup `/proc/<pid>/mem` dan ptrace dari proses lain milik user yang sama.
-"""
+from taos.hardening import harden_process
 
-import ctypes
-import logging
-import resource
-import sys
-
-_log = logging.getLogger("taos.signer")
-_PR_SET_DUMPABLE = 4
-
-
-def harden_process() -> None:
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-    if sys.platform.startswith("linux"):
-        _set_not_dumpable()
-
-
-def _set_not_dumpable() -> None:
-    libc = ctypes.CDLL(None, use_errno=True)
-    if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
-        raise OSError(ctypes.get_errno(), "prctl(PR_SET_DUMPABLE, 0) failed")
+__all__ = ["harden_process"]
