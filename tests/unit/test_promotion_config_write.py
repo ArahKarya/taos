@@ -105,20 +105,22 @@ def test_cli_write_leaves_no_guard_marker() -> None:
 def test_web_write_is_guarded_and_rolled_back_when_it_cannot_start() -> None:
     """Promosi dari web yang membuat daemon tidak bisa start dipulihkan seperti setelan U4a."""
     paths = init_profile("p7").paths
-    paths.config.write_text(CONFIG, encoding="utf-8")
+    public = CONFIG.replace("exchange: binance", "exchange: bybit")  # data publik saja
+    paths.config.write_text(public, encoding="utf-8")
 
     name = write_mode(paths, "live_micro", now=AT, web=True)
 
     marker = paths.root / BACKUP_DIR / guard.MARKER
     assert marker.exists()
     assert name in marker.read_text(encoding="utf-8")
-    # live_micro tanpa kunci venue di .env: `taos doctor` gagal -> start ini akan gagal, jadi
-    # ExecStartPre (`taos config-recover`) mengembalikan berkas yang terakhir bisa start.
-    found = guard.recover(paths, run_id="start-1")
+    # live_micro di bursa tanpa adapter live: `taos doctor` offline gagal (deterministik untuk
+    # berkas) -> ExecStartPre (`taos config-recover`) memulihkan berkas shadow yang bisa start.
+    found = guard.recover(paths)
     assert found is not None
-    assert "secrets" in found.reason
+    assert found.rolled_back
+    assert "live_adapter" in found.reason
     assert found.restored == (name,)
-    assert paths.config.read_text(encoding="utf-8") == CONFIG
+    assert paths.config.read_text(encoding="utf-8") == public
 
 
 def test_a_symlinked_config_is_refused() -> None:

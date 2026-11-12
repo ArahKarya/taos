@@ -38,11 +38,13 @@ below are editable; everything else is CLI-only (§7). Each field has a stable `
 | `allowlist` | `risk.allowlist.<venue>` (one field per configured venue) | symbols | **additions loosen, removals tighten** |
 | `budget` | `llm.research_budget_usd` (USD/day), `llm.cost_ratio_monthly` (%), `pipeline.live_budget_share` (0..1) | decimal | higher loosens |
 | `agent` | `agent.max_iterations`, `agent.max_output_tokens` | int | neutral |
-| `notifications` | `gateway.telegram.notify_level` (enum), `gateway.telegram.daily_summary_at` (`HH:MM` WIB) | enum / time | neutral |
+| `notifications` | `gateway.telegram.notify_level` (enum `all` < `trades` < `errors` < `none`) | enum | **later choice loosens** (`order_loosens`, `limit_kind` `monitoring`; review L1) |
+| `notifications` | `gateway.telegram.daily_summary_at` (`HH:MM` WIB) | time | neutral (the schema requires a time: the daily summary cannot be disabled here) |
 | `pipeline` | `pipeline.enabled` (bool), `pipeline.workers` (int 1..4) | | neutral |
 | `shutdown` | `shutdown.cancel_open_entries` | bool | `false` loosens |
 
-`limit_kind` of a field: `risk` (risk limit / allowlist), `budget` (LLM spend limit) or `none`.
+`limit_kind` of a field: `risk` (risk limit / allowlist), `budget` (LLM spend limit),
+`monitoring` (operator notifications; review L1) or `none`.
 **Every field currently needs a daemon restart** to take effect (`apply: "restart"`): the running
 daemon builds the Risk Engine, OMS, stop guardian, budgets and the journal's config hash from one
 frozen config at start, and applying a subset live would run a state that matches neither the old
@@ -83,8 +85,8 @@ Not paginated. Reads `config.yaml` (0640) and `state.db` (`mode=ro`) itself; ask
 | `min`, `max` | string or null | bounds as decimal strings (schema + this contract); null = none |
 | `choices` | string[] or null | for `enum` |
 | `description` | string | from the schema's field description (Indonesian) |
-| `direction` | string | `higher_loosens` \| `lower_loosens` \| `false_loosens` \| `add_loosens` \| `neutral` |
-| `limit_kind` | string | `risk` \| `budget` \| `none` |
+| `direction` | string | `higher_loosens` \| `lower_loosens` \| `false_loosens` \| `add_loosens` \| `order_loosens` (a later entry of `choices` loosens) \| `neutral` |
+| `limit_kind` | string | `risk` \| `budget` \| `monitoring` \| `none` |
 | `apply` | string | `restart` (see §1) |
 | `value` | any | current value from the file (defaults filled in): decimal **string**, int, bool, string, or string[] for `symbols` |
 | `default` | any | schema default (null for `symbols`) |
@@ -155,9 +157,12 @@ Daemon, under one lock per profile:
    that is applied now; **both** must pass `TaosConfig` + `validate_combinations` + the `taos run`
    mode rule, else refused **`config_invalid`** with the issues in `message` (nothing written,
    nothing staged).
-5. Applies now: tightening, neutral, and — when the mode is **not** `live`/`live_micro` — loosening.
-   In `live`/`live_micro` every loosening part (`limit_kind` `risk` or `budget`) is **staged**
-   (§3.2) instead.
+5. Applies now: tightening, neutral, and — when no delay applies — loosening. The delay applies
+   (review M2) when the file's mode **or the daemon's running mode** is `live`/`live_micro`, or a
+   U5 promotion stage to `live_micro`/`live` is open; then every loosening part (any
+   `limit_kind` except `none`) is **staged** (§3.2) instead. A demotion to shadow therefore never
+   shortens the delay while the live daemon still runs, and U5's `no_recent_loosening` gate blocks
+   promotion for 24 h after a loosening made in shadow.
 6. Writes (when something is applied now): backup of the current file (§3.3), then atomic write
    (§3.3), pending marker for the brick guard (§5), audit row in `settings_changes` with old/new
    file hash, old/new config hash and the diff.
@@ -186,7 +191,8 @@ removed; the previous file is kept as backup …"). No ruamel dependency was add
 
 ### 3.2 Loosening delay (B61) and `settings-cancel` (fixture `action_settings_cancel.json`)
 
-In `live` / `live_micro` (the file's mode at the time of the request) a loosening part of a
+When the delay applies (§3.1 step 5: file mode or running mode `live`/`live_micro`, or an open
+promotion stage to one of them) a loosening part of a
 change is not written; it is stored as a **staged** row (`settings_staged`, state.db) with
 `due_at = now + 1800 s`. Rules that make it impossible to bypass:
 
@@ -200,7 +206,13 @@ change is not written; it is stored as a **staged** row (`settings_staged`, stat
   never activates them early.
 - A tightening of a path drops that path's staged row (`superseded`); cancelling is always
   immediate and needs no confirmation.
-- When due, the daemon (check every 15 s; also right after start) re-reads the file, applies the
+- When due, the daemon first compares the file's **current** value of that path with the row's
+  `old` (the file value when it was staged; for an allowlist, the list after the tightening part
+  of the same action). Different (the operator changed that path outside the web, e.g. tightened
+  it with the CLI) → the row becomes **`stale`**, audit `settings_staged_stale` (diff `{value,
+  staged_old, file}`), **nothing is written** (review M1). Another spelling of the same value
+  (`2` vs `2.0`, allowlist order) is not a change.
+- When due and not stale, the daemon (check every 15 s; also right after start) re-reads the file, applies the
   target on top of the **current** file (allowlist: adds the staged symbols still missing),
   re-validates with the same schema; failure = row `failed` + audit, nothing written. Success =
   backup + atomic write + audit `settings_staged_applied`. It still needs a restart to take
@@ -217,7 +229,9 @@ change is not written; it is stored as a **staged** row (`settings_staged`, stat
   `os.replace`, `fsync` of the directory. Never follows a symlinked `config.yaml` (refused).
 - Backup before every write: `<profile>/.settings-backup/config.yaml.<UTC stamp>` (directory
   0700, files 0600; hidden so the dashboard share step skips it), **last 20 kept**. Same for `.env`
-  (`.env.<stamp>`, 0600, last 10).
+  (`.env.<stamp>`, 0600, **last 2**; review L4). `secret-unset` also **scrubs** that name's line
+  from every `.env` backup, so no backup keeps a secret that was removed. The brick guard never
+  restores `.env` (§5); these backups are only for manual recovery by the operator.
 
 ### 3.4 `secret-set` / `secret-unset` (fixtures `action_secret_set.json`, `action_secret_unset.json`, `error_bad_secret.json`)
 
@@ -232,6 +246,13 @@ replaced, appended, or removed), backup first (§3.3), atomic write with mode `0
 the value registered with the log redaction filter at once, single-quoted in the file. The value is
 **never echoed, logged, stored in `ui_actions` (params, result, detail, fingerprint) or in
 `settings_changes`**: the idempotency fingerprint uses an HMAC with a per-process random key.
+**Venue keys in live (review L3).** `secret-set` of a venue credential (`BINANCE_API_KEY`,
+`BINANCE_API_SECRET`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `HYPERLIQUID_API_WALLET_KEY`,
+`SOLANA_RPC_URL`: every name whose feature is a venue) is refused with **`venue_key_live_cli_only`**
+while the file mode or the running mode is `live`/`live_micro` (unreadable file = live): delaying it
+like a risk loosening would mean storing the value in state.db, which never happens. The operator
+sets it with the CLI/shell. `secret-unset` of a venue key stays available from the web (emergency
+revocation).
 `result`: `{name, set (bool), changed_at, restart_required: true}`; `result_code`: `secret_set`
 | `secret_unset` | `not_set` (unset of a name that was not set; status `done`). Effect needs a
 `daemon-restart` (keys are loaded once at start) — the response says so.
@@ -264,7 +285,7 @@ polls `GET settings` until `running.daemon == "up"` and `restart_required == fal
 | `BRAVE_API_KEY` | `token` | as above |
 | `HYPERLIQUID_ACCOUNT_ADDRESS` | `evm_address` | `0x` + 40 hex |
 | `HYPERLIQUID_API_WALLET_KEY` | `hex_key` | optional `0x` + 64 hex |
-| `SOLANA_RPC_URL`, `HEARTBEAT_URL` | `https_url` | `https://host[:port]/path[?query]`, ≤ 512, `=`/`&` only in the query |
+| `SOLANA_RPC_URL`, `HEARTBEAT_URL` | `https_url` | `https://host[:port]/path[?query]`, ≤ 512, `=`/`&` only in the query; host not `localhost`/`*.localhost`/`*.local`/`*.internal`/`*.lan`/`*.home.arpa`/`*.localdomain` and no IP literal outside global unicast (private, loopback, link-local, CGNAT/tailnet, reserved; legacy forms like `2130706433` or `127.1` included; IPv6 literals refused) — review L3 |
 | `WEBHOOK_SECRET` | `shared_secret` | 32..256 of `[A-Za-z0-9_.~+/-]` |
 
 ## 5. Bad config never bricks the daemon (brick guard)
@@ -273,24 +294,40 @@ Today's incident: a config change made `taos run` fail on restart and systemd ke
 daemon that could never start. Layers:
 
 1. **Validate before writing** (§3.1 step 4) and **before restarting** (§3.5).
-2. **Pending marker.** Every web write of `config.yaml` or `.env` writes
-   `<profile>/.settings-backup/pending.json` (0600) naming the backup and the new file hash.
+2. **Pending marker.** Every web write of `config.yaml` or `.env` **appends** one entry to
+   `<profile>/.settings-backup/pending.json` (0600): file, the backup of the content just before
+   that write, the new file hash (last 30 writes; a pre-review marker with one `files` entry per
+   file is still read).
 3. **Guard at every start.** `taos config-recover --profile <p>` runs as the **first**
    `ExecStartPre` (before `taos doctor`), and `taos run` runs the same guard itself before loading
-   the config (non-systemd starts). With a marker present and the file still the one the web wrote:
-   - the file fails to load (schema, combinations, mode rule, `.env` unreadable or missing a
-     required secret) → **the backup is restored** (atomic), marker removed, rollback recorded;
-   - otherwise the marker's start counter is incremented; if a previous start with this file never
-     **confirmed** (counter already ≥ 1: the daemon crashed or `doctor` failed after loading it) →
-     **the backup is restored** too.
-   - A file changed by the CLI since (hash differs) → marker dropped, nothing restored (the
-     operator owns that edit).
+   the config (non-systemd starts). With a marker present:
+   - a file changed by the CLI since its last web write (hash differs) → its entries are dropped,
+     nothing of it is restored (the operator owns that edit);
+   - **rollback only when the current files are not startable** (review M3), judged by checks that
+     are deterministic for the files: `config.yaml` parses (schema, combinations), its mode is
+     runnable by `taos run`, and `doctor.mode_checks` passes (`.env` permissions, every required
+     secret, Hyperliquid wallet keys, live adapter of the exchange). Python version, databases,
+     log folder, dashboard TLS and every network check are **not** part of it, and neither is
+     "the previous start never confirmed": a transient failure (network, OOM, crash after load)
+     never restores anything, however many starts fail;
+   - restore = the **most recent** web backup of `config.yaml` that is startable, after
+     re-applying every tightening of the current file onto it (each editable field where the
+     current value is tighter, allowlists cut to the intersection, `mode` never raised: paper <
+     shadow < live_micro < live). A candidate that is still not startable is skipped; the failing
+     file is kept as a backup;
+   - **`.env` is never rolled back**: key rotations and removals always stand (a revoked key can
+     never come back). When only `.env` makes the start fail, or no candidate starts, nothing is
+     written and `config_rollback_skipped` is recorded with the reason.
+   In both cases the marker is removed (the next start does not retry).
 4. **Confirm.** `taos run` deletes the marker once the runtime, schedulers and sockets started
    (the new config is proven to start).
-5. Rollbacks are recorded in `settings_changes` (`config_rolled_back`, audit) and shown as
-   `settings.recovery`; the restored file's own backup stays in `.settings-backup/`.
+5. Rollbacks are recorded in `settings_changes` (`config_rolled_back`: `paths` = every effective
+   value that changed, `diff` = `[{path, from, to}]` from the failing file to the restored one,
+   `old_file_hash`/`new_file_hash`, `backup` = the backup used, `detail` = the failing check) and
+   shown as `settings.recovery`; the restored file's own backup stays in `.settings-backup/`.
 
-Effect: at most one failed start (~15 s) with a bad web change, then the previous file runs again.
+Effect: at most one failed start (~15 s) with a web change that makes the files unstartable, then a
+startable file that is never looser than the failing one runs.
 
 ## 6. Audit (U2 extension)
 
@@ -305,9 +342,11 @@ produces:
 | `settings_staged_applied` | a staged change became due and was written |
 | `settings_staged_cancelled` | cancelled (or superseded by a tightening) |
 | `settings_staged_failed` | due but no longer valid; nothing written |
+| `settings_staged_stale` | due, but the file value of that path changed since staging; nothing written (review M1, migration `0018`) |
 | `secret_set`, `secret_unset` | `.env` changed (name only) |
 | `daemon_restart` | restart requested from the web |
 | `config_rolled_back` | the brick guard restored a backup |
+| `config_rollback_skipped` | files not startable, but nothing may be restored (`.env` change, or no startable candidate) — review M3 (state migration `0018`) |
 
 `actor` = `web:<login>` (`system` for due/rollback rows), `ref` = `{type: "settings_change",
 id}`, `fields`: `{action_id, login, paths (string[]), secret (name or null), old_file_hash,

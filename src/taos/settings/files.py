@@ -15,7 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 BACKUP_DIR = ".settings-backup"
-KEEP = {"config.yaml": 20, ".env": 10}
+# Review L4: `.env` hanya 2 versi (kunci yang dirotasi tidak menumpuk); guard tidak pernah
+# memulihkan `.env` (review M3), backup-nya hanya untuk pemulihan manual operator.
+KEEP = {"config.yaml": 20, ".env": 2}
 _PRIVATE_DIR = 0o700
 _PRIVATE_FILE = 0o600
 

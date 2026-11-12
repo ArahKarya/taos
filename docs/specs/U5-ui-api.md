@@ -50,7 +50,10 @@ Query: `paper` (paper profile to compare with, the CLI's `--paper`), `script` (t
 `--script-profile`), `baselines` (`true`|`false`, default `false`: buy & hold needs a market
 data fetch by the daemon, same as `taos profile promote --baselines`). Profile names are
 `[a-z0-9][a-z0-9_-]{0,63}` (else `400 bad_request`). The dashboard caches the daemon's answer for
-10 s per (profile, query). Fixture `u5/promotion.json`.
+10 s per (profile, query). Review L2: the daemon keeps its own cache **per key** (paper, script,
+baselines; at most 16 keys, oldest dropped first) and evaluates each key fully at most once per
+10 s, so alternating queries cannot force back-to-back evaluations; the dashboard limits `GET
+promotion` to 30 per 60 s **per peer** (`429 rate_limited` with `Retry-After`). Fixture `u5/promotion.json`.
 
 | key | type | notes |
 |---|---|---|
@@ -90,6 +93,7 @@ no data); it blocks like `fail`.
 | `no_pending_tx_fees` | web | no unbooked transaction fee (B56) on any venue | count / `0` |
 | `privilege_separation` | web | the dashboard user is privilege-separated (static check of `taos doctor`, U3 §1) | — |
 | `no_restart_pending` | web | `config.yaml` mode equals the running mode | config / running |
+| `no_recent_loosening` | web (target `live_micro`/`live`; review M2) | label "no risk loosening applied or staged in the last 24 h": no editable setting (U4a §1, any `limit_kind`) was loosened in the last 24 h — applied at once (`settings_applied` row `direction: loosens`), staged (`settings_staged` row created), or a staged loosening applied (`settings_staged_applied`) — and none is still pending, whatever its age. Detail names the latest path and when promotion becomes possible | number of loosened paths / `0 in 24 h` |
 | `target_config_valid` | web | `config.yaml` with `mode: <target>` passes schema + combination validation | — |
 | `doctor:<name>` | web | each offline `taos doctor` check for the target mode (`env_permissions`, `secrets` (presence only, never values), `llm_pricing`, Hyperliquid wallet, public-data venues) is not `fail` (`warn` passes and is listed in `warnings`) | — |
 
@@ -127,7 +131,8 @@ Validation errors use the U3 codes: `confirm` not the profile name or `confirm_m
 1. `target` must be the evaluated `next.mode` (`target_mismatch`); no next mode → `no_promotion`;
    `applies_here: false` (paper) → `new_profile_required` (the guidance names the CLI steps).
 2. Gates, in this order, each its own `result_code`: `kill_switch_active`,
-   `reconciliation_unhealthy`, `tx_fees_pending`, `privsep_missing`, `restart_pending`; then any
+   `reconciliation_unhealthy`, `tx_fees_pending`, `privsep_missing`, `restart_pending`,
+   `recent_loosening` (item `no_recent_loosening`, review M2); then any
    other failing/unknown item → `not_ready` (message lists the item ids).
 3. Another active stage for this profile → `already_staged`.
 4. Target `live_micro`/`live` (every target that applies today): the promotion is **staged**:
@@ -169,7 +174,20 @@ holds open positions (`positions_open`): in shadow TAOS would no longer manage t
 so close it first (`panic`) — the native stops stay at the venue. Not blocked by kill switch,
 reconciliation, fees or privilege separation. Writes `config.yaml` (§4), cancels an active stage
 (`result.cancelled_stage`), records `demoted`; `status: "done"`, `result_code: "demoted"`,
-`result: {from_mode, to_mode, backup, restart_required: true, cancelled_stage}`.
+`result: {from_mode, to_mode, backup, restart_required: true, cancelled_stage, pending_settings,
+warning}`.
+
+Review M2 — a demotion is never a shortcut around the U4a 30-min loosening delay:
+
+- demote does **not** cancel, apply or advance staged setting loosenings: `pending_settings` lists
+  their ids (`[]` when none; `null` when `settings_staged` could not be read), `warning` says they
+  stay pending with their due time (null when none);
+- `settings-apply` stages a loosening when the **file** mode **or the running** mode is
+  `live`/`live_micro`, or a promotion stage to `live_micro`/`live` is open (U4a §3.2). So right
+  after a demotion, while the live daemon still runs, loosenings are still staged;
+- after a restart in shadow, loosenings apply at once (shadow sends no order), but they block the
+  next promotion for 24 h through `no_recent_loosening`, and every loosening during the cool-off is
+  staged and blocks the commit (the checklist is re-evaluated at commit).
 
 ## 4. Writing `config.yaml`
 

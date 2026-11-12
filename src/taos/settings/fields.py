@@ -17,8 +17,10 @@ from pydantic.fields import FieldInfo
 from taos.config.schema import TaosConfig
 
 Kind = Literal["decimal", "int", "bool", "enum", "time", "symbols"]
-Direction = Literal["higher_loosens", "lower_loosens", "false_loosens", "add_loosens", "neutral"]
-LimitKind = Literal["risk", "budget", "none"]
+# `order_loosens`: pilihan `choices` yang lebih belakang = lebih longgar (review L1: notify_level).
+Direction = Literal["higher_loosens", "lower_loosens", "false_loosens", "add_loosens",
+                    "order_loosens", "neutral"]  # fmt: skip
+LimitKind = Literal["risk", "budget", "monitoring", "none"]
 ALLOWLIST_PREFIX = "risk.allowlist."
 VENUE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 SYMBOL = re.compile(r"[A-Z0-9]{1,20}/[A-Z0-9]{1,20}(:[A-Z0-9]{1,20})?")
@@ -106,8 +108,11 @@ FIELDS: tuple[FieldSpec, ...] = (
     _f("agent.max_iterations", "agent", "Max iterations per turn", "int", "count", "neutral",
        "none"),
     _f("agent.max_output_tokens", "agent", "Max output tokens", "int", "tokens", "neutral", "none"),
-    _f("gateway.telegram.notify_level", "notifications", "Notify level", "enum", None, "neutral",
-       "none", choices=("all", "trades", "errors", "none")),
+    # Review L1: notifikasi lebih sedikit = pemantauan lebih longgar (ditunda di live). Urutan
+    # `choices` = dari paling ketat ke paling longgar. `daily_summary_at` tetap netral: skema
+    # mewajibkan jam HH:MM, jadi ringkasan harian tidak bisa dimatikan dari setelan ini.
+    _f("gateway.telegram.notify_level", "notifications", "Notify level", "enum", None,
+       "order_loosens", "monitoring", choices=("all", "trades", "errors", "none")),
     _f("gateway.telegram.daily_summary_at", "notifications", "Daily summary at (WIB)", "time", None,
        "neutral", "none"),
     _f("pipeline.enabled", "pipeline", "Board workers on", "bool", None, "neutral", "none"),

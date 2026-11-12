@@ -16,7 +16,7 @@ from taos.run import RUN_MODES, _load  # pyright: ignore[reportPrivateUsage]
 from taos.settings import guard
 from taos.settings.files import BACKUP_DIR, backup, file_hash
 from taos.webactions.settings_ops import RESTART_EXIT_CODE
-from tests.integration.settings.rig import BINANCE_KEY, PROFILE, Daemon, daemon
+from tests.integration.settings.rig import BINANCE_KEY, PAPER, PROFILE, Daemon, daemon
 
 NEW_KEY = "PLANTEDnew" + "K8" * 27
 SYSTEMD = {"INVOCATION_ID": "0123456789abcdef"}
@@ -37,7 +37,7 @@ def test_secret_value_never_appears_in_reply_audit_db_or_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    with daemon() as d:
+    with daemon(PAPER) as d:  # kunci venue di live = CLI saja (review L3)
         body = {"confirm": PROFILE, "name": "BINANCE_API_KEY", "value": NEW_KEY}
         replies: list[object] = [d.act("secret-set", body)]
         replies.append(d.act("secret-set", {**body, "value": NEW_KEY + "\nX=1"}))  # ditolak
@@ -59,7 +59,7 @@ def test_secret_value_never_appears_in_reply_audit_db_or_log(
 
 
 def test_backups_of_env_stay_private() -> None:
-    with daemon() as d:
+    with daemon(PAPER) as d:
         d.act("secret-set", {"confirm": PROFILE, "name": "BINANCE_API_KEY", "value": NEW_KEY})
         envs = list((d.paths.root / BACKUP_DIR).glob(".env.*"))
         assert envs
@@ -79,7 +79,8 @@ def test_restart_needs_a_startable_config() -> None:
         d.act("secret-unset", {"confirm": PROFILE, "name": "BINANCE_API_SECRET"})
         reply = d.act("daemon-restart", {"confirm": PROFILE})
         assert reply["result_code"] == "secrets_invalid"  # live_micro butuh kunci binance
-        d.act("secret-set", {"confirm": PROFILE, "name": "BINANCE_API_SECRET", "value": "B" * 64})
+        with d.paths.env.open("a") as env:  # kunci venue di live: lewat shell (review L3)
+            env.write(f"BINANCE_API_SECRET={'B' * 64}\n")
         reply = d.act("daemon-restart", {"confirm": PROFILE})
         assert (reply["result_code"], reply["result"]["exit_code"]) == ("restarting", 75)
         assert d.restarted.wait(5)
@@ -112,26 +113,23 @@ def test_a_web_written_config_that_cannot_load_is_rolled_back_before_start() -> 
         assert b"config_rolled_back" in _db_bytes(d)
 
 
-def test_a_start_that_never_confirmed_is_rolled_back_on_the_next_start() -> None:
+def test_a_start_that_never_confirmed_is_not_rolled_back_when_the_file_starts() -> None:
+    """Review M3: crash/doctor-jaringan setelah memuat berkas yang VALID tidak memulihkan apa pun
+    (sebelumnya: start kedua tanpa konfirmasi = backup pertama dipulihkan)."""
     with daemon() as d:
         reply = d.apply(("risk.max_order_pct", "1.5"))
         assert reply["result_code"] == "applied"
-        assert guard.recover(d.paths, run_id="start-1") is None  # ExecStartPre
-        assert guard.recover(d.paths, run_id="start-1") is None  # taos run, start yang sama
-        # ... start-1 crash sebelum confirm; systemd mencoba lagi:
-        found = guard.recover(d.paths, run_id="start-2")
-
-        assert found is not None
-        assert found.restored == (reply["result"]["backup"],)
-        assert load_config(d.paths.config).risk.max_order_pct == 2
+        for _start in range(3):  # ExecStartPre, taos run, lalu percobaan systemd berikutnya
+            assert guard.recover(d.paths) is None
+        assert str(load_config(d.paths.config).risk.max_order_pct) == "1.5"
 
 
 def test_a_confirmed_start_keeps_the_change() -> None:
     with daemon() as d:
         d.apply(("risk.max_order_pct", "1.5"))
-        assert guard.recover(d.paths, run_id="start-1") is None
+        assert guard.recover(d.paths) is None
         guard.confirm(d.paths)
-        assert guard.recover(d.paths, run_id="start-2") is None
+        assert guard.recover(d.paths) is None
         assert str(load_config(d.paths.config).risk.max_order_pct) == "1.5"
 
 
@@ -140,29 +138,31 @@ def test_a_cli_edit_after_the_web_write_is_never_reverted() -> None:
         d.apply(("risk.max_order_pct", "1.5"))
         d.paths.config.write_text("mode: paper\nrisk: {max_order_pct: 9000}\n")  # rusak, CLI
 
-        assert guard.recover(d.paths, run_id="x") is None
+        assert guard.recover(d.paths) is None
         assert "9000" in d.paths.config.read_text()
 
 
-def test_two_web_writes_restore_the_last_proven_file() -> None:
+def test_a_broken_web_config_after_two_tightenings_keeps_both() -> None:
     with daemon() as d:
-        original = d.paths.config.read_text()
         d.apply(("risk.max_order_pct", "1.5"))
         d.apply(("risk.max_order_pct", "1.2"))
-        guard.recover(d.paths, run_id="a")
+        _web_write(d, d.paths.config.read_text().replace("1.2", "9000"))
 
-        assert guard.recover(d.paths, run_id="b") is not None
-        assert d.paths.config.read_text() == original
+        assert guard.recover(d.paths) is not None
+        assert str(load_config(d.paths.config).risk.max_order_pct) == "1.2"
 
 
-def test_a_broken_env_from_the_web_is_restored_with_mode_600() -> None:
+def test_an_env_unset_that_breaks_start_is_never_undone() -> None:
+    """Review M3: kunci yang dihapus/dirotasi dari web tidak pernah kembali lewat guard."""
     with daemon() as d:
         d.act("secret-unset", {"confirm": PROFILE, "name": "BINANCE_API_KEY"})  # wajib di live
 
-        found = guard.recover(d.paths, run_id="a")
+        found = guard.recover(d.paths)
 
         assert found is not None
-        assert dotenv_values(d.paths.env)["BINANCE_API_KEY"] == BINANCE_KEY
+        assert not found.rolled_back
+        assert "BINANCE_API_KEY" not in dotenv_values(d.paths.env)
+        assert BINANCE_KEY not in d.paths.env.read_text()
         assert stat.S_IMODE(d.paths.env.stat().st_mode) == 0o600
 
 

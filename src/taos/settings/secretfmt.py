@@ -4,7 +4,9 @@ Menolak apa pun yang bisa menyelinap keluar dari satu baris `.env` (newline, kut
 backslash, spasi) dan `=` kecuali di query string dua rahasia URL. Nilai ditulis berkutip tunggal.
 """
 
+import ipaddress
 import re
+import socket
 from typing import Final
 from urllib.parse import urlsplit
 
@@ -43,6 +45,13 @@ FEATURES: Final[dict[str, tuple[str, ...]]] = {
     "HYPERLIQUID_API_WALLET_KEY": ("venue_hyperliquid",), "SOLANA_RPC_URL": ("solana_rpc",),
     "HEARTBEAT_URL": ("heartbeat",), "WEBHOOK_SECRET": ("webhook",),
 }  # fmt: skip
+# Review L3: kunci venue (akses dana) tidak di-set dari web saat profil live/live_micro; operator
+# memakai CLI/shell (catatan B61). Unset tetap boleh (pencabutan darurat).
+VENUE_SECRETS: Final = frozenset(
+    name for name, features in FEATURES.items()
+    if any(f.startswith("venue_") or f == "solana_rpc" for f in features)
+)  # fmt: skip
+LOCAL_SUFFIXES = (".localhost", ".local", ".internal", ".lan", ".home.arpa", ".localdomain")
 _URL_PATH = re.compile(r"[A-Za-z0-9._~/%:@+,;!-]*")
 _URL_QUERY = re.compile(r"[A-Za-z0-9._~/%:@+,;!=&-]*")
 
@@ -70,6 +79,19 @@ def check_value(name: str, value: object) -> str:
     return value
 
 
+def _local_host(host: str) -> bool:
+    """Review L3: host lokal (nama atau literal IP dalam rentang non-global, termasuk bentuk
+    lama `inet_aton` seperti `2130706433`, `0x7f000001`, `127.1`). Literal IPv6 sudah ditolak
+    pola host (tanpa `:`). Nama publik yang resolve ke alamat privat tidak tertangkap di sini."""
+    if host == "localhost" or host.endswith(LOCAL_SUFFIXES):
+        return True
+    try:
+        packed = socket.inet_aton(host)
+    except OSError:
+        return False  # bukan literal IPv4: nama host
+    return not ipaddress.IPv4Address(packed).is_global
+
+
 def _check_url(name: str, value: str) -> None:
     try:
         parts = urlsplit(value)
@@ -81,5 +103,8 @@ def _check_url(name: str, value: str) -> None:
         raise SecretFormatError(f"{name} must be an https URL without #fragment")
     if parts.username or parts.password or (port is not None and not 0 < port < 65536):
         raise SecretFormatError(f"{name} must not carry user:password")
+    if _local_host(host):
+        raise SecretFormatError(f"{name} must point to a public host (no private, loopback,"
+                                " link-local or local-network address)")  # fmt: skip
     if not _URL_PATH.fullmatch(parts.path) or not _URL_QUERY.fullmatch(parts.query):
         raise SecretFormatError(f"{name} has characters not allowed in a URL ('=' only in ?query)")

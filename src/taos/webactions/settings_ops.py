@@ -16,7 +16,9 @@ from taos.config.schema import TaosConfig
 from taos.config.secrets import required_secrets
 from taos.obs.redaction import register_secret
 from taos.settings import envfile, guard
+from taos.settings.fields import DELAY_MODES
 from taos.settings.files import SettingsWriteError, file_hash, read_bytes
+from taos.settings.secretfmt import VENUE_SECRETS
 from taos.settings.store import Record, SettingsStore
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.settings import zulu
@@ -26,6 +28,10 @@ from taos.webactions.store import Outcome
 _log = logging.getLogger("taos.webactions")
 RESTART_EXIT_CODE = 75  # EX_TEMPFAIL: systemd Restart=on-failure + RestartForceExitStatus=75
 RESTART_DELAY_S = 1.0
+VENUE_KEY_CLI_ONLY = (
+    "venue keys of a live/live_micro profile are set with the CLI/shell only (edit the profile"
+    " .env as the taos user, chmod 600, then restart); removing a key from the web still works"
+)
 
 
 def _env_hash(paths: ProfilePaths) -> str | None:
@@ -54,6 +60,7 @@ class SettingsOps:
         self._environ = environ
         self._clock = clock
         self._running_hash = config_hash(config)
+        self._running_mode = config.mode
         self._started_at = clock()
         self._env_at_start = _env_hash(paths)
         self._restart_pending = False
@@ -77,10 +84,21 @@ class SettingsOps:
         name, value = str(params["name"]), params["value"]
         if not isinstance(value, SecretValue):
             raise Refused("bad_secret_format", "value missing")
+        if name in VENUE_SECRETS and self._live():
+            raise Refused("venue_key_live_cli_only", VENUE_KEY_CLI_ONLY)
         revealed = value.reveal()
         for variant in {revealed, revealed.removeprefix("0x"), revealed.removeprefix("0x").lower()}:
             register_secret(variant)
         return self._edit(name, revealed, ctx)
+
+    def _live(self) -> bool:
+        """Review L3: mode berjalan ATAU mode berkas live/live_micro (berkas tak terbaca = live)."""
+        if self._running_mode in DELAY_MODES:
+            return True
+        try:
+            return load_config(self._paths.config).mode in DELAY_MODES
+        except ConfigError:
+            return True
 
     def secret_unset(self, params: dict[str, object], ctx: Context) -> Outcome:
         return self._edit(str(params["name"]), None, ctx)

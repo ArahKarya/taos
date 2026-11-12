@@ -87,6 +87,10 @@ def classify(spec: FieldSpec, old: object, new: object) -> Verdict:
         return "neutral"
     if spec.direction == "false_loosens":
         return "loosens" if new is False else "tightens"
+    if spec.direction == "order_loosens":
+        order = spec.choices or ()
+        later = order.index(str(new)) > order.index(str(old))
+        return "loosens" if later else "tightens"
     higher = cast("Any", new) > cast("Any", old)
     loosens = higher if spec.direction == "higher_loosens" else not higher
     return "loosens" if loosens else "tightens"
@@ -168,7 +172,8 @@ def _symbols(spec: FieldSpec, config: TaosConfig, new: list[str], delay: bool, o
         rows.append(Row(spec.path, spec.label, old, [*kept, *added], "loosens",
                         "staged" if delay else "now", added=added))  # fmt: skip
     if added and delay:
-        staged.append(Staged(spec.path, "allowlist_add", list(added), old))
+        # `old` = isi berkas SETELAH bagian pengetatan aksi ini ditulis (dasar cek `stale`, M1).
+        staged.append(Staged(spec.path, "allowlist_add", list(added), kept))
         if removed:
             set_path(now_raw, spec.path, kept)
     else:
@@ -189,6 +194,30 @@ def apply_staged(raw: dict[str, Any], items: Sequence[Staged]) -> dict[str, Any]
         else:
             set_path(result, item.path, to_python(spec, item.value))
     return result
+
+
+def file_value(config: TaosConfig, item: Staged) -> object:
+    """Nilai path `item` di berkas sekarang (bentuk JSON), untuk audit baris `stale`."""
+    spec = spec_for(item.path)
+    if spec is None:
+        raise PlanError("not_editable", f"{item.path} is no longer editable")
+    return to_json(spec, current_value(config, spec))
+
+
+def still_old(config: TaosConfig, item: Staged) -> bool:
+    """Review M1: nilai berkas SEKARANG masih nilai `old` saat ditunda? Beda (operator mengubah
+    path ini di luar web) = pelonggaran tidak boleh ditulis. Ejaan lain dari nilai yang sama
+    (`2` vs `2.0`, urutan allowlist) tidak dihitung berubah."""
+    spec = spec_for(item.path)
+    if spec is None or item.old is None:
+        return False
+    now = current_value(config, spec)
+    if spec.kind == "symbols":
+        return set(cast("list[str]", now)) == {str(s) for s in cast("list[object]", item.old)}
+    try:
+        return now == to_python(spec, item.old)
+    except ArithmeticError:
+        return False
 
 
 def _raw_list(raw: dict[str, Any], path: str) -> list[str]:

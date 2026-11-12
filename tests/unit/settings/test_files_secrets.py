@@ -60,6 +60,39 @@ def test_backups_are_private_and_bounded(tmp_path: Path) -> None:
         restore(target, "../../etc/passwd")
 
 
+def _env_backups(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / BACKUP_DIR).glob(".env.*"))
+
+
+def test_env_backups_keep_at_most_two_versions(tmp_path: Path) -> None:
+    """Review L4: kunci lama (yang dirotasi) tidak menumpuk di backup."""
+    env = tmp_path / ".env"
+    env.write_text(f"BINANCE_API_KEY={'C' * 64}\n")
+    env.chmod(0o600)
+    for n in range(5):
+        envfile.edit(env, "BINANCE_API_KEY", str(n) * 64)
+
+    assert len(_env_backups(tmp_path)) == 2
+
+
+def test_unset_scrubs_the_secret_from_every_env_backup(tmp_path: Path) -> None:
+    """Review L4: tidak ada backup yang masih memuat rahasia yang sudah di-unset."""
+    env = tmp_path / ".env"
+    env.write_text(f"# kunci\nBINANCE_API_KEY={PLANT}\nGITHUB_TOKEN=ghp_{'a' * 36}\n")
+    env.chmod(0o600)
+    envfile.edit(env, "GITHUB_TOKEN", "ghp_" + "b" * 36)  # backup memuat PLANT
+    envfile.edit(env, "BINANCE_API_KEY", None)
+
+    backups = _env_backups(tmp_path)
+    assert backups
+    for path in backups:
+        text = path.read_text()
+        assert PLANT not in text
+        assert "BINANCE_API_KEY" not in text
+        assert "GITHUB_TOKEN" in text  # baris lain tetap
+        assert _mode(path) == 0o600
+
+
 def test_env_edit_keeps_other_lines_and_mode(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("# kunci\nANTHROPIC_API_KEY=old\nBINANCE_API_KEY=\n")
@@ -109,7 +142,41 @@ def test_bad_values_are_refused_without_echoing_them(name: str, value: str) -> N
     assert "PLANTED" not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "api.localhost",
+        "printer.local",
+        "db.internal",
+        "nas.home.arpa",
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.9",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",  # noqa: S104 - alamat yang DITOLAK
+        "100.64.0.1",
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "127.1",
+        "[::1]",
+        "[fd00::1]",
+        "[fe80::1]",
+        "[::ffff:127.0.0.1]",
+    ],
+)
+@pytest.mark.parametrize("name", ["HEARTBEAT_URL", "SOLANA_RPC_URL"])
+def test_url_secrets_refuse_private_and_loopback_hosts(name: str, host: str) -> None:
+    """Review L3: URL rahasia tidak boleh menunjuk ke jaringan lokal/metadata (SSRF dari daemon)."""
+    with pytest.raises(SecretFormatError):
+        check_value(name, f"https://{host}/ping")
+
+
 def test_good_values() -> None:
+    check_value("HEARTBEAT_URL", "https://hc-ping.com/abc-123")
+    check_value("HEARTBEAT_URL", "https://93.184.216.34/ping")  # IP publik literal boleh
     check_value("BINANCE_API_KEY", BINANCE)
     check_value("ANTHROPIC_API_KEY", "sk-ant-api03-" + "x" * 40)
     check_value("TELEGRAM_BOT_TOKEN", "123456:" + "A" * 35)

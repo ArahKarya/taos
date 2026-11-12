@@ -18,7 +18,16 @@ from taos.config.schema import TaosConfig
 from taos.settings.configwrite import write_config
 from taos.settings.fields import DELAY_MODES, LOOSEN_DELAY_S
 from taos.settings.files import SettingsWriteError, file_hash, read_bytes
-from taos.settings.patch import Change, Plan, PlanError, Row, apply_staged, plan
+from taos.settings.patch import (
+    Change,
+    Plan,
+    PlanError,
+    Row,
+    apply_staged,
+    file_value,
+    plan,
+    still_old,
+)
 from taos.settings.store import Record, SettingsStore, StagedRow
 from taos.settings.yamltext import dump_raw, load_raw
 from taos.webactions.service import Context, Executor, Refused
@@ -45,14 +54,30 @@ class _Written:
 
 
 class SettingsActions:
-    def __init__(self, paths: ProfilePaths, store: SettingsStore, *,
+    def __init__(self, paths: ProfilePaths, store: SettingsStore, *,  # noqa: PLR0913
                  clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 delay_s: int = LOOSEN_DELAY_S) -> None:  # fmt: skip
+                 delay_s: int = LOOSEN_DELAY_S, running_mode: str | None = None,
+                 promotion_pending: Callable[[], bool] = lambda: False) -> None:  # fmt: skip
         self._paths = paths
         self._store = store
         self._clock = clock
         self._delay_s = delay_s
+        # Review M2: mode daemon yang BERJALAN dan stage promosi ke live ikut menentukan delay.
+        self._running_mode = running_mode
+        self._promotion_pending = promotion_pending
         self.lock = threading.Lock()  # satu penulis config/.env per profil
+
+    def delays_loosening(self, file_mode: str) -> bool:
+        """Review M2: tunda bila mode BERKAS atau mode BERJALAN live/live_micro, atau ada stage
+        promosi ke sana. Demosi (berkas langsung `shadow`) tidak pernah memperpendek tunda selama
+        daemon live masih berjalan atau promosi berikutnya sedang menunggu cool-off."""
+        if file_mode in DELAY_MODES or self._running_mode in DELAY_MODES:
+            return True
+        try:
+            return self._promotion_pending()
+        except Exception:
+            _log.exception("could not read the promotion stage; delaying the loosening")
+            return True  # fail-closed
 
     def executors(self) -> dict[str, Executor]:
         return {"settings-apply": self.apply, "settings-cancel": self.cancel}
@@ -92,7 +117,7 @@ class SettingsActions:
                 raise Refused(
                     "stale_base", "config.yaml changed since you loaded it; reload settings"
                 )
-            delay = current.config.mode in DELAY_MODES
+            delay = self.delays_loosening(current.config.mode)
             try:
                 found = plan(current.raw, current.config, changes, delay=delay)
             except PlanError as exc:
@@ -155,6 +180,8 @@ class SettingsActions:
     def _apply_one(self, row: StagedRow) -> int:
         try:
             current = self._current()
+            if not still_old(current.config, row.staged()):
+                return self._stale(row, file_value(current.config, row.staged()))
             raw = apply_staged(current.raw, [row.staged()])
             written = self._write(current, raw)
         except (Refused, PlanError, ConfigError, SettingsWriteError) as exc:
@@ -170,6 +197,16 @@ class SettingsActions:
                                   {"value": row.value}))  # fmt: skip
         _log.warning("staged setting %s applied after the loosening delay", row.path)
         return 1
+
+    def _stale(self, row: StagedRow, now_value: object) -> int:
+        """Review M1: path ini diubah di luar web sejak ditunda -> tidak ditulis, tercatat."""
+        detail = "config.yaml changed this value since it was staged; not applied"
+        self._store.finish(row.id, "stale", detail)
+        self._store.record(Record("settings_staged_stale", row.action_id, row.login, (row.path,),
+                                  diff={"value": row.value, "staged_old": row.old,
+                                        "file": now_value}, detail=detail))  # fmt: skip
+        _log.warning("staged setting %s is stale (file value changed since staging)", row.path)
+        return 0
 
     def serve(self, stop: threading.Event) -> threading.Thread:
         def loop() -> None:

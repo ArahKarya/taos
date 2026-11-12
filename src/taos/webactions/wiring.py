@@ -11,7 +11,9 @@ from datetime import UTC, datetime
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.promotion.actions import PromotionActions, PromotionParts
+from taos.promotion.journal import PromotionJournal
 from taos.runtime import TradingRuntime
+from taos.settings.fields import DELAY_MODES
 from taos.settings.store import SettingsStore
 from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
 from taos.webactions.board_memory import BoardMemoryActions
@@ -27,6 +29,10 @@ from taos.webactions.strategy_status import StatusHook, StrategyStatusActions
 from taos.webactions.strategy_versions import VersionStore
 
 _log = logging.getLogger("taos.webactions")
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 def web_enabled(config: TaosConfig) -> bool:
@@ -73,8 +79,18 @@ def _settings(
     paths: ProfilePaths, config: TaosConfig, stack: ExitStack, parts: WebParts
 ) -> tuple[SettingsActions, SettingsOps]:
     """U4a (B61): penulis setelan/kunci + pekerja penerap pelonggaran tertunda."""
-    settings_store = SettingsStore(paths.state_db)
-    settings = SettingsActions(paths, settings_store)
+    # Satu jam daemon untuk setelan dan promosi: jendela 24 jam gerbang `no_recent_loosening`
+    # (review M2) dan cool-off promosi diukur dengan jam yang sama.
+    clock = parts.promotion.clock if parts.promotion else _utcnow
+    settings_store = SettingsStore(paths.state_db, clock=clock)
+    journal = PromotionJournal(paths.state_db, clock=clock)
+
+    def promotion_pending() -> bool:  # review M2: stage shadow -> live_micro sedang menunggu
+        stage = journal.open_stage()
+        return stage is not None and stage.to_mode in DELAY_MODES
+
+    settings = SettingsActions(paths, settings_store, clock=clock, running_mode=config.mode,
+                               promotion_pending=promotion_pending)  # fmt: skip
     ops = SettingsOps(paths, config, settings_store, lock=settings.lock,
                       request_restart=parts.request_restart, environ=parts.environ)  # fmt: skip
     stop = threading.Event()

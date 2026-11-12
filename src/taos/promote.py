@@ -29,7 +29,6 @@ from taos.config.validate import HYPERLIQUID
 from taos.eval import journal as ej
 from taos.eval.compare import Comparison, compare, signal_decisions
 from taos.promote_eval import EvalRequest, Evaluation, empty_evaluation, evaluate
-from taos.promotion.config_write import write_mode
 from taos.promotion.journal import record_cli_apply
 
 _log = logging.getLogger("taos.promote")
@@ -99,6 +98,10 @@ def promote(
     at = now()
     result = assess(profile, paper_profile=paper_profile, at=at, options=options)
     if yes and applies_here(result):
+        # Review L6: penulis config diimpor saat dipakai saja; dashboard (yang memuat modul ini
+        # lewat checklist promosi) tidak pernah memuat penulis setelan.
+        from taos.promotion.config_write import write_mode  # noqa: PLC0415
+
         backup = write_mode(profile_paths(profile), "live_micro", now=at)
         _journal_cli(profile, result, backup, at)
         return replace(result, applied=True)

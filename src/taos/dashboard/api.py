@@ -238,9 +238,19 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
             actor = app.actor(peer, port, local=local)
             data, meta = actor_result(app, parts[1], route, query, now, actor)
         else:
+            if route == ("promotion",):
+                _limit_promotion_reads(app, peer)
             data, meta = profile_result(app, parts[1], route, query, now)
         return ApiReply(200, dumps(ok_body(data, now=now, extra=meta)))
     raise NOT_FOUND
+
+
+def _limit_promotion_reads(app: "DashboardApp", peer: str) -> None:
+    """Review L2: tiap `GET promotion` bisa memicu evaluasi penuh di daemon -> dibatasi per peer."""
+    retry = app.limiter.allow(f"promotion-read:{peer}", "promotion_read")
+    if retry is not None:
+        raise ApiError(429, "rate_limited", "too many promotion checklist reads",
+                       (("Retry-After", str(retry)),))  # fmt: skip
 
 
 # U3: route yang bergantung pada identitas peminta (kemampuan aksi, chat milik login sendiri).

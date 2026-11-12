@@ -36,6 +36,15 @@
         "value": "binance: ok 41s",
         "threshold": "ok, <= 180s",
         "detail": "every live venue reconciled recently without mismatch"
+      },
+      {
+        "id": "no_recent_loosening",
+        "label": "no risk loosening applied or staged in the last 24 h",
+        "source": "web",
+        "status": "pass",
+        "value": "0",
+        "threshold": "0 in 24 h",
+        "detail": "no loosening applied or staged in the last 24 h"
       }
     ],
     "comparison": {

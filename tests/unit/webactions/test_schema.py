@@ -1,5 +1,6 @@
 """U3 (B60): validasi body aksi (dipakai dashboard dan daemon), batas laju, argumen backtest."""
 
+import os
 import subprocess
 import sys
 from collections.abc import Mapping
@@ -157,7 +158,10 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
 
     out, _err = child.communicate(timeout=30)
 
-    assert out.decode().split() == [str(CPU_LIMIT_S), str(NICE), "False", "True"]
+    # `os.nice(NICE)` menambah ke nice induk: relatif, dibatasi 19 (induk sendiri bisa sudah
+    # di-nice, mis. worker xdist di bawah beban — angka absolut membuat test ini flaky).
+    expected_nice = min(os.nice(0) + NICE, 19)
+    assert out.decode().split() == [str(CPU_LIMIT_S), str(expected_nice), "False", "True"]
 
 
 ARABIC = "\u0662\u0660\u0662\u0666"  # "2026" dalam angka Arab-Indik: `\\d` Unicode menerimanya

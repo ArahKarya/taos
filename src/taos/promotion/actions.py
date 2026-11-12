@@ -45,12 +45,14 @@ from taos.promotion.view import (
 )
 from taos.runtime import TradingRuntime
 from taos.settings.files import SettingsWriteError
+from taos.settings.store import SettingsStore
 from taos.shutdown import open_positions
 from taos.webactions.service import Context, Executor
 from taos.webactions.store import Outcome
 
 _log = logging.getLogger("taos.promotion")
-READ_TTL_S = 10.0
+READ_TTL_S = 10.0  # = jeda minimum antar evaluasi penuh per kunci (review L2)
+READ_CACHE_MAX = 16  # kunci (paper, script, baselines) yang diingat; terlama dibuang dulu
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 LIVE_RUNNING = frozenset({"live_micro", "live"})
 type Clock = Callable[[], datetime]
@@ -137,6 +139,7 @@ class PromotionActions:
             cached = self._cache.get(key)
             if cached is not None and (now.timestamp() - cached[0]) < READ_TTL_S:
                 return cached[1]
+            self._cache.pop(key, None)  # disisip ulang di akhir: urutan = umur
             try:
                 data = checklist_json(self._evaluate(request), self._journal.open_stage(), now)
             except (ValueError, ConfigError, sqlite3.Error, OSError) as exc:
@@ -145,7 +148,9 @@ class PromotionActions:
                     **unavailable_json(self._paths.name, "evaluation_failed", self._config.mode),
                     "guidance": str(exc)[:300],
                 }
-            self._cache = {key: (now.timestamp(), data)}
+            self._cache[key] = (now.timestamp(), data)
+            while len(self._cache) > READ_CACHE_MAX:  # dict menjaga urutan sisip: terlama dulu
+                del self._cache[next(iter(self._cache))]
             return data
 
     def _forget(self) -> None:
@@ -271,7 +276,8 @@ class PromotionActions:
             if outcome.status == "done":
                 cancelled = self._cancel_open_stage(ctx)
                 outcome = Outcome("done", "demoted", {**outcome.result,
-                                                      "cancelled_stage": cancelled})  # fmt: skip
+                                                      "cancelled_stage": cancelled,
+                                                      **self._pending_settings()})  # fmt: skip
         self._forget()
         return outcome
 
@@ -286,6 +292,20 @@ class PromotionActions:
                                     " first (panic); native stops stay at the venue", current,
                                     target)  # fmt: skip
         return None
+
+    def _pending_settings(self) -> dict[str, object]:
+        """Review M2: demosi tidak membatalkan dan tidak mempercepat pelonggaran tertunda; hasil
+        menyebutnya agar operator tidak mengira demosi = pelonggaran langsung."""
+        try:
+            ids = [row.id for row in SettingsStore(self._paths.state_db).pending()]
+        except sqlite3.Error as exc:
+            _log.warning("could not read staged settings: %s", type(exc).__name__)
+            return {"pending_settings": None, "warning": "staged settings could not be read"}
+        warning = None
+        if ids:
+            warning = (f"{len(ids)} staged loosening(s) stay pending and keep their due time;"
+                       " demoting does not apply or cancel them")  # fmt: skip
+        return {"pending_settings": ids, "warning": warning}
 
     def _cancel_open_stage(self, ctx: Context) -> str | None:
         stage = self._journal.open_stage()

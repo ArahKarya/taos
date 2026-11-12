@@ -287,6 +287,7 @@ RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     **U4_RATE_LIMITS,
     "validate": (60, 60),  # U4b: `POST strategies/validate` per peer (bukan aksi)
     "promotion": (6, 3600),
+    "promotion_read": (30, 60),  # review L2: `GET promotion` per peer (evaluasi di daemon)
 }  # fmt: skip
 # Body maksimum per aksi (dashboard); aksi yang membawa SKILL.md lebih besar dari 8 KiB.
 MAX_BODY = 8192

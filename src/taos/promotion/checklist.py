@@ -10,7 +10,7 @@ jadi web tidak pernah lebih longgar dari CLI. `unknown` (tidak bisa ditentukan) 
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Literal
 
 from taos.backtest.command import BacktestSource
@@ -21,6 +21,7 @@ from taos.doctor import mode_checks
 from taos.doctor_types import CheckResult
 from taos.oms.reconcile import RECONCILE_MAX_AGE_S
 from taos.promote import EvalOptions, Promotion, assess, in_place
+from taos.settings.recent import loosenings_since
 from taos.settings.yamltext import mode_text
 
 _log = logging.getLogger("taos.promotion")
@@ -36,7 +37,16 @@ GATE_CODES: tuple[tuple[str, str], ...] = (
     ("no_pending_tx_fees", "tx_fees_pending"),
     ("privilege_separation", "privsep_missing"),
     ("no_restart_pending", "restart_pending"),
+    ("no_recent_loosening", "recent_loosening"),
 )
+LOOSENING_WINDOW = timedelta(hours=24)
+LOOSENING_LABEL = "no risk loosening applied or staged in the last 24 h"
+
+
+def settings_loosenings(paths: ProfilePaths, now: datetime) -> dict[str, datetime]:
+    """Review M2: path -> saat pelonggaran terakhir (diterapkan/ditunda) dalam 24 jam, plus yang
+    masih tertunda. Dibaca dari audit setelan U4a di state.db."""
+    return loosenings_since(paths.state_db, now - LOOSENING_WINDOW)
 
 
 @dataclass(frozen=True)
@@ -76,6 +86,7 @@ class Probes:
     pending_fees: Callable[[str], int]
     privsep: Callable[[], CheckResult]
     doctor: Callable[[ProfilePaths, TaosConfig], tuple[CheckResult, ...]] = mode_checks
+    loosenings: Callable[[ProfilePaths, datetime], dict[str, datetime]] = settings_loosenings
     source: BacktestSource | None = None
 
 
@@ -167,6 +178,9 @@ def _web_items(
         _gate("no_restart_pending", "no restart pending",
               lambda: _restart(current.mode, probes.running_mode)),
     ]  # fmt: skip
+    if target in DELAYED_TARGETS:  # review M2: demosi -> longgarkan -> promosi tidak memotong tunda
+        items.append(_gate("no_recent_loosening", LOOSENING_LABEL,
+                           lambda: _loosening(probes.loosenings(paths, now))))  # fmt: skip
     doctor, notes = _doctor(paths, target, probes)
     return [*items, *doctor], [*notes, LIVE_CHECKS_NOTE]
 
@@ -246,6 +260,19 @@ def _restart(config_mode: str, running: str | None) -> Verdict:
         detail = f"config.yaml says {config_mode} but taos run runs {running}: restart it first"
         return "fail", detail, config_mode, running
     return "pass", "config.yaml mode equals the running mode", config_mode, running
+
+
+def _loosening(found: dict[str, datetime]) -> Verdict:
+    threshold = "0 in 24 h"
+    if not found:
+        return "pass", "no loosening applied or staged in the last 24 h", "0", threshold
+    path, at = max(found.items(), key=lambda item: item[1])
+    until = (at + LOOSENING_WINDOW).isoformat().replace("+00:00", "Z")
+    detail = (
+        f"{len(found)} setting(s) loosened or staged for loosening in the last 24 h (latest"
+        f" {path}); promotion possible after {until} and once nothing is staged"
+    )
+    return "fail", detail, str(len(found)), threshold
 
 
 def _doctor(paths: ProfilePaths, target: str, probes: Probes) -> tuple[list[Item], list[str]]:

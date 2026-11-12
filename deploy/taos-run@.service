@@ -36,6 +36,9 @@ RestartSec=15
 KillSignal=SIGTERM
 TimeoutStopSec=60
 UMask=0077
+# Review U4/U5 L7: tanpa core dump (memori daemon memuat kunci venue). `taos run` di bawah
+# systemd juga menyetel PR_SET_DUMPABLE=0 (helper yang sama dengan signer).
+LimitCORE=0
 
 # Pengerasan: hanya TAOS_HOME yang boleh ditulis.
 NoNewPrivileges=yes

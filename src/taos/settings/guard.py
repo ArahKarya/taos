@@ -1,13 +1,22 @@
 """Guard start (U4a, B61): perubahan config/`.env` dari web tidak pernah membuat daemon mati total.
 
-Setiap penulisan web meninggalkan penanda `pending.json` (backup + hash baru). Di setiap start
-(`taos config-recover` sebagai ExecStartPre pertama, dan `taos run` sendiri) penanda diperiksa:
+Setiap penulisan web menambah satu entri di penanda `pending.json` (berkas, backup isi sebelum
+tulisan itu, hash baru). Di setiap start (`taos config-recover` sebagai ExecStartPre pertama, dan
+`taos run` sendiri) penanda diperiksa (review U4/U5 M3):
 
-- berkas gagal dimuat (skema, kombinasi, mode, `.env`, kunci wajib) -> backup dipulihkan;
-- start sebelumnya dengan berkas ini tidak pernah dikonfirmasi (crash / doctor gagal) -> dipulihkan;
-- berkas sudah diubah CLI sejak itu (hash beda) -> penanda dibuang, tidak ada yang dipulihkan.
+- berkas sudah diubah CLI sejak itu (hash beda) -> entri berkas itu dibuang (operator pemiliknya);
+- berkas SEKARANG tidak bisa start menurut `file_problem` (parse/skema/kombinasi/mode, lalu
+  pemeriksaan doctor offline yang deterministik untuk berkas: izin `.env`, rahasia wajib, kunci
+  Hyperliquid, adapter live) -> `config.yaml` dipulihkan ke backup TERBARU yang bisa start, dengan
+  setiap pengetatan berkas sekarang diterapkan ulang (`taos.settings.rollback`);
+- selain itu TIDAK ADA yang dipulihkan, berapa kali pun start gagal: kegagalan sementara
+  (jaringan, OOM, log, DB, crash runtime) bukan bukti berkasnya buruk, dan memulihkan karena itu
+  diam-diam membatalkan pengetatan.
 
-`taos run` menghapus penanda (konfirmasi) setelah runtime, penjadwal, dan socket berjalan.
+`.env` tidak pernah dikembalikan: rotasi dan penghapusan kunci selalu berlaku (kunci yang dicabut
+tidak boleh kembali). Bila hanya `.env` yang membuat start gagal, guard mencatat
+`config_rollback_skipped` dan tidak mengubah apa pun. `taos run` menghapus penanda (konfirmasi)
+setelah runtime, penjadwal, dan socket berjalan.
 """
 
 import contextlib
@@ -21,21 +30,33 @@ from typing import Any, cast
 
 from taos.config.loader import ConfigError, parse_config
 from taos.config.profile import ProfilePaths
+from taos.config.schema import TaosConfig
+from taos.doctor_types import CheckResult
+from taos.settings import rollback
 from taos.settings.files import (
     SettingsWriteError,
     atomic_replace,
+    backup,
     backup_dir,
     file_hash,
     read_bytes,
-    restore,
 )
 
 _log = logging.getLogger("taos.settings")
 MARKER = "pending.json"
 RUNNABLE_MODES = frozenset({"paper", "shadow", "live_micro"})  # = taos.run.RUN_MODES (diuji)
 TRACKED = ("config.yaml", ".env")
+MAX_WRITES = 30
 DOCTOR_CODES = {"config": "config_invalid", "secrets": "secrets_invalid",
                 "env_permissions": "secrets_invalid"}  # fmt: skip
+ENV_ONLY = (
+    "the failing change is in .env, which is never rolled back (key rotations and removals always"
+    " stand): set the missing secret from the web or a shell"
+)
+NO_CANDIDATE = (
+    "no earlier web-written config.yaml starts without loosening a risk limit; fix config.yaml"
+    " or .env from a shell"
+)
 
 
 @dataclass(frozen=True)
@@ -43,6 +64,10 @@ class Recovery:
     reason: str
     restored: tuple[str, ...]
     failed_hash: str | None
+    rolled_back: bool = True
+    new_hash: str | None = None
+    diff: tuple[dict[str, object], ...] = ()
+    skipped: str | None = None  # kenapa tidak dipulihkan (rolled_back False)
 
 
 def invocation() -> str:
@@ -66,20 +91,27 @@ def _read_marker(paths: ProfilePaths) -> dict[str, Any] | None:
     return cast("dict[str, Any]", data) if isinstance(data, dict) else None
 
 
-def _write_marker(paths: ProfilePaths, data: dict[str, Any]) -> None:
-    atomic_replace(_marker_path(paths), json.dumps(data).encode(), mode=0o600)
+def _writes(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """Entri penulisan, lama -> baru. Penanda format lama (`files`) tetap dihormati."""
+    found = data.get("writes")
+    if isinstance(found, list):
+        return [cast("dict[str, Any]", w) for w in cast("list[object]", found)
+                if isinstance(w, dict)]  # fmt: skip
+    legacy = data.get("files")
+    if not isinstance(legacy, dict):
+        return []
+    return [{"file": name, "backup": entry.get("backup"), "new_hash": entry.get("new_hash")}
+            for name, entry in cast("dict[str, dict[str, Any]]", legacy).items()]  # fmt: skip
 
 
 def mark(paths: ProfilePaths, name: str, backup_name: str | None, new_hash: str) -> None:
-    """Catat penulisan web. Backup pertama sejak konfirmasi terakhir dipertahankan: itulah berkas
-    yang terakhir terbukti bisa start."""
-    data = _read_marker(paths) or {"files": {}}
-    files = cast("dict[str, dict[str, Any]]", data.setdefault("files", {}))
-    previous = files.get(name)
-    keep = previous["backup"] if previous else backup_name
-    files[name] = {"backup": keep, "new_hash": new_hash}
-    data |= {"starts": 0, "invocation": None, "at": datetime.now(UTC).isoformat()}
-    _write_marker(paths, data)
+    """Catat SATU penulisan web (backup per tulisan, bukan hanya yang pertama sejak konfirmasi)."""
+    data = _read_marker(paths) or {}
+    write = {"file": name, "backup": backup_name, "new_hash": new_hash,
+             "at": datetime.now(UTC).isoformat()}  # fmt: skip
+    writes = [*_writes(data), write][-MAX_WRITES:]
+    atomic_replace(_marker_path(paths), json.dumps({"v": 2, "writes": writes}).encode(),
+                   mode=0o600)  # fmt: skip
 
 
 def confirm(paths: ProfilePaths) -> None:
@@ -89,16 +121,42 @@ def confirm(paths: ProfilePaths) -> None:
 
 def startable(paths: ProfilePaths) -> tuple[str, str] | None:
     """(kode, pesan) bila start akan gagal; None = aman. Sama dengan ExecStartPre: berkas dimuat
-    dengan aturan `taos run`, lalu `taos doctor` offline (rahasia wajib, izin `.env`, dst.)."""
+    dengan aturan `taos run`, lalu `taos doctor` offline (rahasia wajib, izin `.env`, dst.).
+    Dipakai sebelum restart dari web; BUKAN dasar rollback (lihat `file_problem`)."""
+    loaded = _load(paths, None)
+    if not isinstance(loaded, TaosConfig):
+        return loaded
+    from taos.doctor import run_doctor  # noqa: PLC0415 - berat; hanya saat restart
+
+    return _first([c for c in run_doctor(paths.name, live=False).checks if c.status == "fail"])
+
+
+def file_problem(paths: ProfilePaths, data: bytes | None = None) -> tuple[str, str] | None:
+    """(kode, pesan) bila `config.yaml` (atau `data`) + `.env` SEKARANG tidak bisa start karena
+    isi berkasnya: parse/skema/kombinasi/mode, lalu `doctor.mode_checks` (izin `.env`, rahasia
+    wajib, kunci Hyperliquid, adapter live) — semuanya deterministik untuk berkas. Python, DB,
+    folder log, TLS dashboard, dan semua pemeriksaan jaringan TIDAK termasuk: itu bukan bukti
+    bahwa tulisan web merusak berkas."""
+    loaded = _load(paths, data)
+    if not isinstance(loaded, TaosConfig):
+        return loaded
+    from taos.doctor import mode_checks  # noqa: PLC0415 - berat; hanya saat penanda ada
+
+    return _first([c for c in mode_checks(paths, loaded) if c.status == "fail"])
+
+
+def _load(paths: ProfilePaths, data: bytes | None) -> TaosConfig | tuple[str, str]:
     try:
-        config = parse_config(read_bytes(paths.config).decode("utf-8"))
+        raw = data if data is not None else read_bytes(paths.config)
+        config = parse_config(raw.decode("utf-8"))
     except (ConfigError, SettingsWriteError, UnicodeDecodeError) as exc:
         return "config_invalid", str(exc)[:300]
     if config.mode not in RUNNABLE_MODES:
         return "config_invalid", f"taos run cannot start mode {config.mode}"
-    from taos.doctor import run_doctor  # noqa: PLC0415 - berat; hanya saat restart/penanda
+    return config
 
-    failed = [c for c in run_doctor(paths.name, live=False).checks if c.status == "fail"]
+
+def _first(failed: list[CheckResult]) -> tuple[str, str] | None:
     if not failed:
         return None
     first = failed[0]
@@ -106,69 +164,96 @@ def startable(paths: ProfilePaths) -> tuple[str, str] | None:
     return code, f"taos doctor: {first.name}: {first.detail}"[:300]
 
 
-def recover(paths: ProfilePaths, *, run_id: str | None = None) -> Recovery | None:
+def recover(paths: ProfilePaths) -> Recovery | None:
+    """None = tidak ada yang perlu/boleh dilakukan; Recovery = dipulihkan atau dicatat dilewati."""
     data = _read_marker(paths)
     if data is None:
         return None
-    files = _still_ours(paths, cast("dict[str, dict[str, Any]]", data.get("files", {})))
-    if not files:
+    writes = _still_ours(paths, _writes(data))
+    if not writes:
         confirm(paths)
         return None
-    run_id = run_id or invocation()
-    problem = startable(paths)
-    starts = int(data.get("starts", 0))
-    if problem is None and (starts == 0 or data.get("invocation") == run_id):
-        _write_marker(paths, {**data, "files": files, "starts": max(starts, 1),
-                              "invocation": run_id})  # fmt: skip
-        return None
-    reason = problem[1] if problem else "the previous start with this change did not complete"
-    return _restore(paths, files, reason)
+    problem = file_problem(paths)
+    if problem is None:
+        return None  # bisa start: kegagalan apa pun berikutnya bukan alasan untuk memulihkan
+    found = _roll_back(paths, writes, problem[1])
+    confirm(paths)  # dipulihkan, atau tidak ada kandidat: start berikutnya tidak mencoba lagi
+    return found
 
 
-def _still_ours(paths: ProfilePaths, files: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    kept: dict[str, Any] = {}
-    for name, entry in files.items():
-        if name not in TRACKED:
+def _still_ours(paths: ProfilePaths, writes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    kept: list[dict[str, Any]] = []
+    for name in TRACKED:
+        mine = [w for w in writes if w.get("file") == name]
+        if not mine:
             continue
         try:
             current = file_hash(read_bytes(paths.root / name))
         except SettingsWriteError:
             current = None
-        if current == entry.get("new_hash"):
-            kept[name] = entry
+        if current == mine[-1].get("new_hash"):
+            kept.extend(mine)
     return kept
 
 
-def _restore(paths: ProfilePaths, files: dict[str, Any], reason: str) -> Recovery:
-    restored: list[str] = []
-    failed = cast("dict[str, Any]", files.get("config.yaml", {})).get("new_hash")
-    for name, entry in files.items():
-        backup_name = cast("dict[str, Any]", entry).get("backup")
-        if not isinstance(backup_name, str):
+def _roll_back(paths: ProfilePaths, writes: list[dict[str, Any]], reason: str) -> Recovery:
+    try:
+        broken: bytes | None = read_bytes(paths.config)
+    except SettingsWriteError:
+        broken = None
+    failed = file_hash(broken) if broken is not None else None
+    current = rollback.parsed(broken) if broken is not None else None
+    names = [str(w["backup"]) for w in reversed(writes)
+             if w.get("file") == "config.yaml" and isinstance(w.get("backup"), str)]  # fmt: skip
+    for name in names:  # terbaru dulu: pengetatan web di antaranya tidak ikut hilang
+        found = _candidate(paths, name, current)
+        if found is None:
             continue
-        try:
-            restore(paths.root / name, backup_name, mode=0o600 if name == ".env" else None)
-            restored.append(backup_name)
-        except (SettingsWriteError, OSError) as exc:
-            _log.error("could not restore %s from %s: %s", name, backup_name, exc)
-    confirm(paths)
-    _log.error("settings rolled back (%s): restored %s", reason, ", ".join(restored) or "nothing")
-    return Recovery(reason, tuple(restored), failed if isinstance(failed, str) else None)
+        if broken is not None:
+            backup(paths.config, broken)  # berkas gagal tetap bisa diperiksa operator
+        atomic_replace(paths.config, found.data)
+        rows = tuple(rollback.diff(current, rollback.parsed(found.data)))
+        _log.error("settings rolled back (%s): restored %s, kept tightenings %s", reason, name,
+                   ", ".join(found.reapplied) or "none")  # fmt: skip
+        return Recovery(reason, (name,), failed, True, file_hash(found.data), rows)
+    why = NO_CANDIDATE if names else ENV_ONLY
+    _log.error("settings NOT rolled back (%s): %s", reason, why)
+    return Recovery(reason, (), failed, False, skipped=why)
 
 
-def recover_and_record(paths: ProfilePaths, *, run_id: str | None = None) -> Recovery | None:
-    """`recover` + baris audit `config_rolled_back` (gagal mencatat tidak menghalangi start)."""
-    found = recover(paths, run_id=run_id)
+def _candidate(
+    paths: ProfilePaths, name: str, current: TaosConfig | None
+) -> rollback.Candidate | None:
+    if "/" in name or not name.startswith("config.yaml."):
+        return None
+    try:
+        data = read_bytes(backup_dir(paths.root) / name)
+    except (SettingsWriteError, OSError):
+        return None
+    found = rollback.candidate(data, name, current)
+    if found is None or file_problem(paths, found.data) is not None:
+        return None
+    return found
+
+
+def recover_and_record(paths: ProfilePaths) -> Recovery | None:
+    """`recover` + baris audit `config_rolled_back` / `config_rollback_skipped` (gagal mencatat
+    tidak menghalangi start)."""
+    found = recover(paths)
     if found is None:
         return None
     from taos.settings.store import Record, SettingsStore  # noqa: PLC0415 - hanya saat rollback
 
+    if found.rolled_back:
+        record = Record("config_rolled_back", paths=tuple(str(r["path"]) for r in found.diff),
+                        hashes=(found.failed_hash, found.new_hash, None, None),
+                        backup=", ".join(found.restored) or None, diff=list(found.diff),
+                        detail=found.reason)  # fmt: skip
+    else:
+        record = Record("config_rollback_skipped", hashes=(found.failed_hash, None, None, None),
+                        detail=f"{found.skipped} ({found.reason})")  # fmt: skip
     try:
-        SettingsStore(paths.state_db).record(Record(
-            "config_rolled_back", paths=tuple(found.restored),
-            hashes=(found.failed_hash, None, None, None),
-            backup=", ".join(found.restored) or None, detail=found.reason,
-        ))  # fmt: skip
+        SettingsStore(paths.state_db).record(record)
     except Exception:
         _log.exception("could not record the settings rollback")
     return found

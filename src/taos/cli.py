@@ -2,6 +2,7 @@
 
 import dataclasses
 import json
+import os
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -28,6 +29,7 @@ from taos.eval.compare import (
     render_comparison,
     signal_decisions,
 )
+from taos.hardening import harden_process
 from taos.pipeline import command as pipeline_command
 from taos.promote import EvalOptions, promote
 from taos.promote_eval import render_evaluation
@@ -113,6 +115,8 @@ def run_command(
     profile: Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")],
 ) -> None:
     """Jalankan strategi aktif (paper, shadow, live_micro; foreground, Ctrl-C/SIGTERM berhenti)."""
+    if os.environ.get("INVOCATION_ID"):  # review L7: daemon systemd = tanpa core dump/ptrace
+        harden_process()
     raise typer.Exit(run_profile(RunOptions(profile=profile), write=typer.echo))
 
 
@@ -678,6 +682,9 @@ def config_recover_command(profile: ProfileOption) -> None:
     found = recover_and_record(paths)
     if found is None:
         typer.echo("settings: nothing to recover")
+        return
+    if not found.rolled_back:
+        typer.echo(f"settings NOT rolled back ({found.reason}): {found.skipped}")
         return
     typer.echo(f"settings rolled back ({found.reason}); restored {', '.join(found.restored)}")
 

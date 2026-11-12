@@ -91,7 +91,9 @@ Works for files that do not parse (so a broken file can be fixed). Not paginated
 
 ### 2.2 `GET strategies/{name}/versions` (fixture `versions.json`)
 
-Newest first, at most 30 per strategy (bounded history; older rows are pruned by the daemon).
+Newest first. Bounded history (review L5): per strategy the daemon keeps the newest 30 `staged`
+rows and, separately, the newest 30 `created`/`saved`/`restored` rows; `activated`, `baseline` and
+`archived` rows are never pruned (what actually ran, the pre-web content, and archives).
 Items: `{id (int), sha256, kind, status, bytes, login, action_id, base_sha256, created_at, live
 (bool: equals the file now), reviewed (bool: equals the reviewed hash)}`. `kind`:
 
