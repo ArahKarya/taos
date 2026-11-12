@@ -1279,8 +1279,9 @@ masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest
 `taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / 1,5 GiB,
 bisa dibatalkan, hasil di state `backtest_jobs`; chat web = chat operator Telegram (desk, toolset,
 budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
-Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), aktivasi/
-edit strategi, promosi, baseline, semua perubahan config/batas/kunci, sweep backtest.
+Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), promosi,
+baseline, semua perubahan config/batas/kunci, sweep backtest. Aktivasi/edit/arsip strategi: U4b
+(bagian berikut).
 
 Migrasi state `0014` (tabel `ui_actions`, `backtest_jobs`, `web_chat_turns`) dijalankan `taos run`
 saat start; sebelum itu bacaan U3 menjawab `503 unavailable`.
@@ -1293,6 +1294,43 @@ tapi tetap membaca: kosongkan `dashboard.operators` lalu restart `taos-run@<p>` 
 `taos-dashboard@<p>`. Jejak siapa melakukan apa: layar Audit (filter `web_action`) atau
 `sqlite3 -readonly state.db "SELECT created_at, action, login, node, peer, status, result_code
 FROM ui_actions ORDER BY created_at DESC LIMIT 50"`.
+
+### Editor strategi dari web (U4b, B62)
+
+Kontrak: `docs/specs/U4-strategy-api.md`. Memakai seluruh kerangka aksi U3 (operator Tailscale di
+`dashboard.operators`, pemisahan hak, `rpc-ui.sock`): dashboard hanya membaca `skills/` dan
+`state.db`; semua tulisan dikerjakan `taos run`. Tidak ada setelan baru.
+
+**Aturan simpan (ingat ini):**
+
+| status berkas | Simpan dari web |
+|---|---|
+| `draft` | `SKILL.md` ditulis (atomik, izin mengikuti folder: 0640 di profil terprovisi) |
+| `active` / `watch` | jadi **versi staged** di `state.db`; berkas yang berjalan TIDAK berubah |
+| `archived` | ditolak; pulihkan ke `draft` dulu |
+
+Isi staged baru berjalan setelah **Aktifkan** (tampil isi persis + sha256, ketik nama profil,
+dry-run dengan config daemon: jadwal, allowlist, venue, kanal event, override risiko hanya boleh
+memperketat) lalu **restart `taos-run@<p>`** — sama dengan `taos skill activate`. Simpan tidak
+boleh mengubah `status:` atau `created_by:` (pakai tombol aksinya), wajib berangkat dari sha256
+terakhir (bentrok = 409 `base_changed`: muat ulang, gabungkan), maks. 20 000 byte, symlink ditolak.
+Strategi buatan agent: simpan ke berkas membatalkan tinjauan (tidak berjalan sampai diaktifkan
+ulang); versi staged tidak menyentuh versi yang sudah ditinjau.
+
+**Arsip/pulihkan.** Arsip menghentikan strategi di tick berikutnya (stop posisi terbuka tetap).
+Pulihkan hanya ke `watch` atau `draft`, tidak pernah langsung `active`; ingat strategi `watch`
+bisa dinaikkan kurator ke `active` (B28) kecuali `pinned: true`.
+
+**Riwayat.** Maks. 30 versi per strategi (`baseline` = isi sebelum tulisan web pertama, termasuk
+edit dari shell/agent). Pulihkan versi lama = buka versinya lalu Simpan. Backtest versi tertentu:
+job U3 dengan `version_id` (isi ditulis ke folder sementara privat, berkas profil tidak disentuh).
+Audit: jenis `strategy_version` + `web_action`.
+
+Migrasi state `0016` (`strategy_versions`) dijalankan `taos run` saat start; sebelum itu bacaan
+versi menjawab `503 unavailable`. Jalur darurat tetap: edit `SKILL.md` dari shell sebagai user
+`taos` lalu `taos skill activate <nama>` + restart; `strategy-pause`/`taos kill` selalu tersedia.
+Cek riwayat langsung: `sqlite3 -readonly state.db "SELECT id, name, kind, status, login,
+created_at FROM strategy_versions ORDER BY id DESC LIMIT 30"`.
 
 ### Papan pipeline multi-agent (F8, B49)
 

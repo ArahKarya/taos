@@ -3,9 +3,9 @@
 Dashboard berjalan sebagai user unix lain dan hanya bisa menyambung ke socket ini. Isinya:
 bacaan U1 (`market`, `candles`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`, plus
 `ui.refusal` yang hanya mencatat penolakan). Tidak ada `kill`/`panic`/`resume`/`reconcile`
-mentah, dan tidak ada metode yang mengubah config, batas risiko, allowlist, kunci, atau
-mengaktifkan/mengedit strategi: daemon memvalidasi ulang semua aksi (identitas dari config-nya
-sendiri, konfirmasi, idempotensi).
+mentah, dan tidak ada metode yang mengubah config, batas risiko, allowlist, atau kunci. Edit dan
+aktivasi strategi (U4b, B62) hanyalah nama aksi di `ui.action`: daemon memvalidasi ulang semua
+aksi (identitas dari config-nya sendiri, konfirmasi, idempotensi, dry-run aktivasi).
 """
 
 from collections.abc import Callable, Mapping

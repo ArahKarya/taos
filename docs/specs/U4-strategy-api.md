@@ -124,6 +124,7 @@ The shipped examples (`taos.skills.examples`): `{name, description, sha256, byte
 Validate without saving. Same CSRF rules as actions (§3 U3 steps 1–5: `Origin` same-origin,
 `X-TAOS-Action: 1`, `application/json`, `Content-Length`, body ≤ 64 KiB), no `can_act` needed
 (it writes nothing and is not audited), rate limited per peer (60 / 60 s, `429 rate_limited`).
+Like actions it is off in token mode (`403 token_mode`).
 Body: `{content (string), name (string, optional: the folder it would be saved to)}`. It parses
 with the same loader/schema and runs the activation dry-run (`skills.activation.dry_run`: schedule,
 allowlist symbols, venue, event channels, **risk overrides may only tighten**) against the
