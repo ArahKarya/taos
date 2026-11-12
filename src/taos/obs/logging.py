@@ -14,7 +14,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from taos.config.share import PRIVATE_FILE as _PRIVATE_FILE
-from taos.config.share import dir_mode, file_mode
+from taos.config.share import dir_mode, file_mode, set_mode
 from taos.obs.redaction import (
     REDACTED,
     clear_registered_secrets,
@@ -133,7 +133,7 @@ def configure_logging(
     # yang diprovisikan untuk user dashboard (setgid + grup baca, U3/B60): grup boleh membaca.
     dir_mode, file_mode = _modes(log_dir)
     log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    log_dir.chmod(dir_mode)
+    set_mode(log_dir, dir_mode)  # tanpa chmod bila sudah benar: RestrictSUIDSGID (lihat share)
     for name in ("taos.log", "errors.log", "trades.log"):
         path = log_dir / name
         path.touch(mode=0o600, exist_ok=True)
