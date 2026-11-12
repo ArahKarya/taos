@@ -467,3 +467,6 @@ reachable).
 - later: positions `mark_price` + `mark_age_s`; trades `symbol`/`strategy` filters; new
   `GET /profiles/{p}/kill-switch`; `/` redirects to `/app/` when a build exists, old page at
   `/legacy`; optional `webapp/403.html` for refused peers; `.html`/`.webp` assets.
+- U3 (B60): `session` gains `identity`, `can_act`, `act_reason` (see `docs/specs/U3-ui-api.md`
+  §2.2). §5: since U3 the dashboard reaches the daemon only through `<profile>/rpc-ui.sock` (its
+  own allowlist and connection slots, group `taos-ui`); it never connects to `rpc.sock`.

@@ -1215,6 +1215,84 @@ tetap hanya di `journalctl -u taos-run@<profil>`. Migrasi trades `0013` dan stat
 indeks untuk feed audit, event, dan sesi agent: setelah upgrade jalankan `taos run` sekali (sampai
 itu API journal menjawab `503 unavailable`; layar Logs tetap jalan karena tidak membaca DB). Tidak
 ada metode RPC baru. Hasil backtest tidak disimpan proyek, jadi UI tidak menampilkannya.
+(Sejak U3: job backtest yang dimulai dari web disimpan dan tampil; lihat bagian berikut.)
+
+### Aksi tulis dari web (U3, B60): pemisahan hak, identitas Tailscale, aksi
+
+Kontrak: `docs/specs/U3-ui-api.md`. Aksi web (kill, panic, resume, pause/un-pause strategi, run
+pipeline, job backtest, keputusan usulan memori, chat operator) **dieksekusi daemon** lewat socket
+kedua `<profil>/rpc-ui.sock` dengan jalur yang sama dengan CLI/Telegram. Dua syarat B58 wajib
+terpasang, kalau tidak dashboard tetap hanya-baca dan menyebut alasannya (`act_reason`).
+
+**1. Pemisahan hak (sekali, sebagai root).** Dashboard berjalan sebagai user `taos-dash` (grup
+`taos-ui`), bukan `taos`. Ia hanya bisa membaca config/skills/logs/journal (0640, folder 2750
+setgid), membaca `-wal`/`-shm` SQLite tanpa menulis, dan menyambung ke `rpc-ui.sock` (0660). Ia
+tidak bisa membaca `.env`/kunci/signer, menyambung ke `rpc.sock`, atau menulis apa pun di
+`/var/lib/taos`.
+
+```bash
+cd /opt/taos
+sudo deploy/provision-dashboard-user.sh binance-live      # idempoten; tanpa argumen = semua profil
+sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart taos-run@binance-live               # daemon membuat rpc-ui.sock + izin 0640
+sudo systemctl restart taos-dashboard@binance-live         # kini sebagai taos-dash
+sudo -u taos-dash /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
+sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
+```
+
+`dashboard-check-access` harus `ok` di semua baris (`.env` EACCES, `rpc.sock` EACCES, folder
+profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.sock` menerima
+koneksi). Skrip provisi tidak pernah membaca/mengubah isi `.env` atau kunci (hanya
+`chmod go-rwx`), tidak memberi grup hak tulis apa pun, dan membiarkan `market.duckdb`/`rpc.sock`
+privat. Mode token: `dashboard.token` menjadi milik `taos-dash` (600). Kunci TLS
+(`dashboard.tls_key`) harus milik `taos-dash` (600): `sudo chown taos-dash: /var/lib/taos/tls/*`
+dan sesuaikan hook `deploy/acme/deploy.sh` bila memakai certbot.
+
+Kenapa SQLite tetap jalan tanpa hak tulis: `-wal`/`-shm` mewarisi izin DB (0640) dan SQLite
+membaca indeks WAL yang hanya-baca di memori; saat daemon berhenti (tanpa `-wal`) dashboard
+membuka DB `immutable`. Hak tulis grup pada `-shm` atau folder profil ditolak dengan sengaja:
+`-shm` yang bisa ditulis dashboard bisa merusak indeks yang dipercaya checkpointer daemon, dan
+folder yang bisa ditulis memungkinkan menanam `-wal` yang diputar ulang daemon.
+
+**2. Identitas dari Tailscale.** Dalam `dashboard.auth: tailnet` dashboard menanyakan `whois`
+ke LocalAPI tailscaled (`/var/run/tailscale/tailscaled.sock`, bisa diganti lewat
+`dashboard.tailscale_socket`) untuk tiap peer. Hanya login di daftar ini yang boleh beraksi (sama di semua profil yang
+dilayani; daemon membaca daftar yang sama dari config-nya sendiri):
+
+```yaml
+dashboard:
+  auth: tailnet
+  operators: [nama@contoh.com]           # login Tailscale (lihat: tailscale whois <ip-ponsel>)
+  operator_nodes: [nXXXXXXXXCNTRL]       # opsional: hanya node ini (StableID, `tailscale status --json`)
+```
+
+Perangkat bertag (`tag:...`) tidak pernah boleh beraksi. Whois gagal = baca saja. Mode `token`:
+semua aksi tulis mati di U3. Setelah mengubah `operators`: restart `taos-run@` DAN
+`taos-dashboard@` (keduanya membaca config saat start).
+
+**Aksi dan aturannya** (ringkas; rinci di spesifikasi §4): kill/panic butuh ketik nama profil;
+resume butuh ketik nama profil + alasan, dan mengikuti aturan CLI persis (kill R15/R16 boleh
+di-resume operator; sesudahnya R15/R16 tidak memasang kill otomatis lagi sampai 00:00 WIB, order
+pembuka tetap ditolak Risk Engine); pause = status `watch` (un-pause hanya membalik pause web yang
+masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest = proses anak
+`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / 1,5 GiB,
+bisa dibatalkan, hasil di state `backtest_jobs`; chat web = chat operator Telegram (desk, toolset,
+budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
+Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), aktivasi/
+edit strategi, promosi, baseline, semua perubahan config/batas/kunci, sweep backtest.
+
+Migrasi state `0014` (tabel `ui_actions`, `backtest_jobs`, `web_chat_turns`) dijalankan `taos run`
+saat start; sebelum itu bacaan U3 menjawab `503 unavailable`.
+
+**Kalau web berulah.** `taos kill --profile <p>` (dan `panic --yes`, `resume --yes`) dari shell
+Pi SELALU bekerja: CLI menulis journal dulu dan memakai `rpc.sock`, yang tidak terjangkau dan
+tidak bisa dihabiskan slotnya oleh web (socket UI punya 4 slot sendiri). Untuk memutus web
+seketika: `sudo systemctl stop taos-dashboard@<p>` (daemon tidak terpengaruh). Untuk mematikan aksi
+tapi tetap membaca: kosongkan `dashboard.operators` lalu restart `taos-run@<p>` dan
+`taos-dashboard@<p>`. Jejak siapa melakukan apa: layar Audit (filter `web_action`) atau
+`sqlite3 -readonly state.db "SELECT created_at, action, login, node, peer, status, result_code
+FROM ui_actions ORDER BY created_at DESC LIMIT 50"`.
 
 ### Papan pipeline multi-agent (F8, B49)
 

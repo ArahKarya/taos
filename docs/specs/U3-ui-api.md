@@ -63,7 +63,7 @@ contents or keys), unit `deploy/taos-dashboard@.service` (`User=taos-dash`,
 `SupplementaryGroups=taos-ui`, `ReadOnlyPaths=/var/lib/taos`, `InaccessiblePaths=` for `.env`,
 `rpc.sock` and `market.duckdb`, still `IPAddressDeny=any` + loopback/Tailscale only). Checks:
 `taos doctor --profile <p>` (static permission evaluation for the dashboard user) and
-`sudo -u taos-dash taos dashboard check-access --profile <p>` (real attempts). See the runbook.
+`sudo -u taos-dash taos dashboard-check-access --profile <p>` (real attempts). See the runbook.
 
 ### 1.1 The UI socket `<profile>/rpc-ui.sock`
 
@@ -138,7 +138,7 @@ What this session may do on this profile right now (fixture `u3/actions.json`). 
 | key | type | notes |
 |---|---|---|
 | `available` | bool | `can_act` and the daemon's UI socket answers |
-| `reason` | string or null | `act_reason` from 2.1, or `daemon_no_ui_socket` / `daemon_down` / `daemon_unavailable` |
+| `reason` | string or null | `act_reason` from 2.1, or `daemon_no_ui_socket` / `daemon_down` / `daemon_actions_off` (the daemon's own config does not enable web actions: it needs `dashboard.auth: tailnet` and `dashboard.operators`) |
 | `identity` | object or null | as in `session` |
 | `daemon` | object | `{ui_socket (bool), version (string or null)}` |
 | `actions` | object[] | every U3 action: `{name, confirm (bool: typed confirmation required), reason_required (bool), rate_limit: {limit (int), window_s (int)}}` |
@@ -151,39 +151,46 @@ What this session may do on this profile right now (fixture `u3/actions.json`). 
 `memory-reject`, `chat`, `chat-new`. Any other name is `404 not_found`. In this order:
 
 1. Host allowlist, `Sec-Fetch-Site: cross-site` refusal, tailnet peer rules (unchanged, U1).
-2. **`Origin`** must be present and equal the request's own origin (scheme + `Host`);
+2. Profile served by this dashboard (else `404 not_found`, identical to U1). In **token mode**
+   every action answers `403 token_mode` here (not audited: there is no identity).
+3. **`Origin`** must be present and equal the request's own origin (scheme + `Host`);
    `Sec-Fetch-Site`, when sent, must be `same-origin`. Else `403 forbidden`.
-3. **`X-TAOS-Action: 1`** header required (a custom header forces a CORS preflight, so no
+4. **`X-TAOS-Action: 1`** header required (a custom header forces a CORS preflight, so no
    simple cross-site form/fetch can send it). Else `403 missing_action_header`.
-4. **`Content-Type: application/json`**, `Content-Length` required, body ≤ 8192 bytes, a JSON
+5. **`Content-Type: application/json`**, `Content-Length` required, body ≤ 8192 bytes, a JSON
    object. Else `415 unsupported_media_type` / `413 payload_too_large` / `400 bad_request`.
-5. Profile visible (else `404 not_found`, identical to U1).
-6. **Identity** (§2) with `can_act` (else `403` with `code` = the `act_reason`, e.g.
-   `not_operator`, `identity_unavailable`, `token_mode`, `not_privilege_separated`).
+6. Action name known (else `404 not_found`) and **identity** (§2) with `can_act` (else `403`
+   with `code` = the `act_reason`, e.g. `not_operator`, `identity_unavailable`,
+   `not_privilege_separated`).
 7. **Rate limit** per identity login and action class (else `429 rate_limited`, `Retry-After`):
 
    | class | actions | limit |
    |---|---|---|
    | `emergency` | kill, panic, resume | 6 / 60 s |
-   | `control` | strategy-pause, strategy-unpause, pipeline-run, memory accept/reject, chat-new, backtest cancel | 20 / 60 s |
+   | `control` | strategy-pause, strategy-unpause, pipeline-run, memory-accept/reject, chat-new, backtest-cancel | 20 / 60 s |
    | `chat` | chat | 10 / 60 s |
-   | `backtest` | backtest start | 6 / 3600 s |
+   | `backtest` | backtest | 6 / 3600 s |
 
-8. **Body validation** (server-side; unknown keys are refused): `idempotency_key` required,
-   `[A-Za-z0-9_-]{16,64}` (the UI uses a fresh random key per user intent and re-sends the
-   same key on retry). Dangerous actions require **`confirm` equal to the profile name**
-   (`400 confirm_mismatch`), some a non-empty `reason` ≤ 500 chars (`400 reason_required`).
+   The daemon applies a second limiter at twice these numbers.
+8. **Body validation** (server-side, same schema in dashboard and daemon; unknown keys are
+   refused with `400 bad_request`): `idempotency_key` required, `[A-Za-z0-9_-]{16,64}` (the UI
+   uses a fresh random key per user intent and re-sends the same key on retry). Dangerous
+   actions require **`confirm` equal to the profile name** (`400 confirm_mismatch`), `resume` a
+   non-empty `reason` ≤ 500 chars without control characters (`400 reason_required`).
+   `backtest` with `mode: "sweep"` is `400 mode_not_allowed`.
 9. The request goes to the daemon over `rpc-ui.sock` (`ui.action`). Daemon down / no UI socket:
-   `503 daemon_unavailable` / `503 daemon_no_ui_socket`.
+   `503 daemon_unavailable` / `503 daemon_no_ui_socket`; another action of this profile still
+   running in the dashboard: `409 busy`. The daemon re-checks identity (its own config), body,
+   confirmation and rate limit; its refusals use the same codes.
 
 **Idempotency.** The daemon stores every action under `(login, idempotency_key)`. The same key
 with the same action and parameters returns the stored outcome again with `replayed: true` and
 the same `action_id` (nothing is executed twice). The same key with different parameters:
 `409 idempotency_conflict`. A key whose first request is still executing: `409 in_progress`.
 
-**Audit.** Every action that reaches step 5 writes one audit row, for success **and** refusal
-(refusals of steps 2–8 through `ui.refusal`, at most 20 per minute per peer; beyond that only
-the server log). The rows appear in the U2 Audit feed as kind `web_action` (§5). Actions that
+**Audit.** Every request that passes step 2 writes one audit row, for success **and** refusal
+(refusals of steps 3–8 through `ui.refusal`, at most 20 per minute per peer from the dashboard
+and 120 per hour per profile in the daemon; beyond that only the server log). The rows appear in the U2 Audit feed as kind `web_action` (§5). Actions that
 already have their own journal record (kill switch events, pipeline runs, memory decisions)
 produce that record too, with actor `operator:web:<login>` / trigger `web:<action_id>`.
 
@@ -199,7 +206,8 @@ produce that record too, with actor `operator:web:<login>` / trigger `web:<actio
 `status`: `done` (executed), `accepted` (started; follow it with the read endpoint named in §4),
 `refused` (a rule refused it; nothing changed). A refusal by the daemon's rules is HTTP `409`
 with `ok: false` and `error: {code: "refused", message, action_id, result_code}`; translate by
-`result_code`. Other errors: `{ok: false, error: {code, message}}` (fixtures `u3/error_*.json`).
+`result_code`. Other errors: `{ok: false, error: {code, message}}` (fixtures `u3/error_*.json`); errors decided by the daemon
+also carry `action_id` (the audit row).
 
 New error codes (in addition to U1 §1.2):
 
@@ -210,6 +218,8 @@ New error codes (in addition to U1 §1.2):
 | 400 | `confirm_mismatch` | `confirm` missing or not the profile name |
 | 400 | `reason_required` | `reason` missing/empty/too long |
 | 409 | `idempotency_conflict`, `in_progress` | see Idempotency |
+| 409 | `busy` | another action of this profile is still in flight from this dashboard |
+| 400 | `mode_not_allowed` | backtest `sweep` (CLI-only) |
 | 409 | `refused` | a daemon rule refused the action (`result_code` says which) |
 | 503 | `daemon_unavailable`, `daemon_no_ui_socket` | daemon down / older daemon |
 
@@ -289,8 +299,9 @@ pipeline/runs/{run_id}`. Refusals: `unknown_pipeline`, `pipeline_disabled`, `pip
 - `GET /profiles/{p}/backtests?strategy=&cursor=&limit=` (fixture `u3/backtests.json`), newest
   first: `{id, strategy, mode, status (queued|running|done|failed|cancelled|timeout|interrupted),
   params, requested_by (login), node, created_at, started_at, finished_at, elapsed_s, summary,
-  error}`. `summary` = a few headline numbers from the result (decimal strings; keys depend on
-  the mode), or null.
+  error}`. `summary` = headline numbers from the result as strings (`net_return_pct`,
+  `max_drawdown_pct`, `sharpe`, `trades`, `win_rate_pct`; from `metrics` for `run`, from
+  `out_of_sample` for `walkforward`; keys may be missing), or null.
 - `GET /profiles/{p}/backtests/{job_id}` (fixture `u3/backtest.json`): the item plus `result`
   (the CLI's `--json` output, money as strings, or null).
 - `GET strategies/{name}` (U2) now has `backtests: {persisted: true, note_code: null, recent:
@@ -375,6 +386,12 @@ writes the journal first and uses `rpc.sock`, which the web cannot reach or exha
 web off entirely: `sudo systemctl stop taos-dashboard@<p>` (actions stop at once; the daemon is
 unaffected), or empty `dashboard.operators` and restart the dashboard (reads stay).
 
-## 8. Contract changes after the first version
+## 8. Contract changes after the first version (commit 7edb5f5)
 
-- (none yet)
+- `taos dashboard check-access` is spelled `taos dashboard-check-access`.
+- Step order in §3: profile check first, token mode refused there without audit.
+- Daemon-decided errors carry `error.action_id` (`error_idempotency_conflict.json`).
+- New codes: `actions.reason: "daemon_actions_off"`, error `409 busy`.
+- U1 `session` (both modes) gains `identity`, `can_act`, `act_reason` (U1 fixtures updated);
+  U2 `strategies/{name}.backtests` is now `{persisted: true, note_code, recent}`
+  (`note_code: "state_unavailable"` when state.db cannot be read; U2 fixture updated).

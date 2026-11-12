@@ -19,7 +19,7 @@
       "finished_at": "2026-11-12T04:33:12Z",
       "elapsed_s": 191,
       "summary": {
-        "total_return_pct": "3.42",
+        "net_return_pct": "3.42",
         "trades": "18",
         "max_drawdown_pct": "4.1"
       },
