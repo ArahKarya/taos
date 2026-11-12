@@ -150,6 +150,35 @@ Mock: cookie `taos_act=off` = session cannot act; `taos_act_fault=timeout` = the
 each key answers 504 after acting (tests the same-key resend). `POST /api/v1/__mock/reset`
 (mock only) resets the action state between e2e tests.
 
+## U4/U5: settings, keys, restart, strategy editor, promotion
+
+Contracts: `docs/specs/U4-settings-api.md`, `U4-strategy-api.md`, `U5-ui-api.md`. Code:
+`src/views/settings/`, `src/views/strategies/editor/`, `src/views/promotion/`, `src/lib/{settings,
+restart,remaining,editor,promotion}.ts`, `src/i18n/{u4settings,u4strategy,u5,codesU45}.ts`; mock
+`mock/{u45,u4settings,u4settingsModel,u4strategy,u4strategyText,u5}.ts`.
+
+- **Pengaturan** (`8`, `/pengaturan/<p>`): fields by kind with unit, range, default, direction;
+  edits stay in view memory and build the JSON patch; review = grouped diff (memperketat /
+  melonggarkan / netral), the 30-minute delay for loosening in live/live_micro, restart and
+  comments-lost warnings, typed profile name. `stale_base` keeps the edits and asks for a reload.
+  Staged rows count down from `remaining_s` (anchored to the answer time, never client clock vs
+  ISO). The last automatic rollback is a red box at the top.
+- **Kunci API**: names, set/required/features/format only. The value is a password field inside
+  the dialog, cleared as soon as it is sent and gone when the dialog closes (no storage, no
+  query cache). After an unknown outcome it must be typed again for the same-key resend.
+- **Restart daemon**: typed; then `GET settings` every 2 s until `running.started_at` changes;
+  shows the running config hash and whether `recovery` changed (= rollback).
+- **Editor strategi** (`/strategi/<p>/<name>/edit|versi`, `/strategi/<p>/_baru`): see
+  `src/views/strategies/editor/`; save sends `base_sha256`, active/watch become a staged version;
+  activation shows the exact text + sha256 + dry-run and needs the typed name.
+- **Promosi mode** (`/sistem/<p>/promosi`): checklist `[ OK ]/[FAIL]/[ ?? ]`, stage → cool-off →
+  commit window, profile AND mode typed; `restart_required` links to the restart action.
+
+Mock: profile `hl-shadow` (shadow) for the promotion flow; cookies `taos_mock_cooloff=<s>`
+(shorter cool-off), `taos_mock_unsupervised=1` (restart refused `not_supervised`). On a Mac the
+real dashboard answers `act_reason: local_peer` (every request is loopback): run the real suites
+with `TAOS_REAL_U3_REASON=local_peer`.
+
 ## CSP and hosting
 
 The page runs under `default-src 'self'; style-src 'self'` with no inline scripts or styles.
