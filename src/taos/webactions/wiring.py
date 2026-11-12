@@ -92,7 +92,8 @@ def _settings(
     settings = SettingsActions(paths, settings_store, clock=clock, running_mode=config.mode,
                                promotion_pending=promotion_pending)  # fmt: skip
     ops = SettingsOps(paths, config, settings_store, lock=settings.lock,
-                      request_restart=parts.request_restart, environ=parts.environ)  # fmt: skip
+                      request_restart=parts.request_restart, environ=parts.environ,
+                      clock=clock, delay_reason=settings.delay_reason)  # fmt: skip
     stop = threading.Event()
     stack.callback(stop.set)
     settings.serve(stop)

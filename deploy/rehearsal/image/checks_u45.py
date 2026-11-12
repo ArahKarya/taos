@@ -185,6 +185,46 @@ def _web_restart() -> tuple[bool, str]:
     )
 
 
+def _rollbacks() -> int:
+    audit = http(OPERATOR, "GET", f"{API}/{PROFILE}/audit?kind=settings_change&limit=100")
+    items = (audit.get("json") or {}).get("data", [])  # type: ignore[union-attr]
+    return sum(1 for i in items if i.get("summary_code") == "config_rolled_back")
+
+
+def _transient_failure() -> tuple[bool, str]:
+    """Review M3: pengetatan web yang VALID tidak dibatalkan oleh start yang gagal sementara.
+
+    Folder log dibuat tidak bisa ditulis user `taos` (kegagalan doctor `logs`, bukan isi berkas):
+    ExecStartPre gagal, systemd mencoba lagi (config-recover berjalan di setiap percobaan). Kode
+    lama memulihkan backup pada percobaan kedua ("start sebelumnya tidak selesai")."""
+    found = _settings()
+    old = str(_field(found, "risk.max_order_pct"))
+    new = "1.1" if old != "1.1" else "1.05"
+    body = {"base_hash": (found.get("file") or {}).get("file_hash"), "confirm": PROFILE,  # type: ignore[union-attr]
+            "changes": [{"path": "risk.max_order_pct", "value": new}]}  # fmt: skip
+    applied = data(action(OPERATOR, PROFILE, "settings-apply", body)).get("result_code")
+    before = _rollbacks()
+    logs = ROOT / "logs"
+    mode = logs.stat().st_mode & 0o7777  # setgid (2750, grup taos-ui) ikut dipulihkan
+    restarts = int(_show("NRestarts") or 0)
+    pid = _show("MainPID")
+    try:
+        logs.chmod(0o000)
+        sh(["systemctl", "restart", f"taos-run@{PROFILE}"], timeout=180)
+        retried = wait_for(lambda: int(_show("NRestarts") or 0) >= restarts + 2, 120)
+    finally:
+        logs.chmod(mode)
+    up = _back_up(pid)
+    kept = f"max_order_pct: {new}" in (ROOT / "config.yaml").read_text(encoding="utf-8")
+    after = _rollbacks()
+    ok = applied == "applied" and retried and up and kept and after == before
+    return ok, (
+        f"tightening {old} -> {new}: {applied}; logs unwritable -> start retried"
+        f" {int(_show('NRestarts') or 0) - restarts}x (>=2: {retried}); back up={up};"
+        f" tightening kept={kept}; config_rolled_back {before} -> {after}"
+    )
+
+
 BRICK = """
 import sys
 from datetime import UTC, datetime
@@ -228,4 +268,6 @@ def run() -> None:
     guarded(f"u4b: strategy-save staged + strategy-activate ({PROFILE})", _strategy_edit)
     guarded(f"u5: promotion checklist read ({PROFILE})", _promotion)
     guarded(f"u4a: daemon-restart from the web (exit 75 -> systemd) ({PROFILE})", _web_restart)
+    guarded(f"m3: a transient start failure keeps a valid web tightening ({PROFILE})",
+            _transient_failure)  # fmt: skip
     guarded(f"u4a: brick guard rolls back a bad web config at start ({PROFILE})", _brick_guard)

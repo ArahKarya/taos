@@ -14,10 +14,12 @@
       "daemon": "up",
       "config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
       "started_at": "2026-11-12T03:00:00Z",
-      "restart_required": false
+      "restart_required": false,
+      "mode": "live_micro"
     },
     "loosen_delay_s": 1800,
     "delay_applies": true,
+    "delay_reason": "file_mode_live",
     "staged_available": true,
     "sections": [
       {
