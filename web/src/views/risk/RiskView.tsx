@@ -1,7 +1,7 @@
 import { qk, useBadCursorReset, useKillHistory, useOverview, useRisk } from "../../api/queries";
 import type { KillEvent, RiskLimit } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
-import { checkName, padCheck, s } from "../../i18n";
+import { checkName, fmt, padCheck, s } from "../../i18n";
 import { fmtNum, fmtPct, isDecimal, normalize } from "../../lib/decimal";
 import { Meter } from "../../ui/Meter";
 import { ModeBadge } from "../../ui/ModeBadge";
@@ -10,7 +10,7 @@ import { Empty, ErrorState, QueryView, Skeleton } from "../../ui/States";
 import { fmtDateTime } from "../../lib/time";
 import { LoadMore } from "../../ui/LoadMore";
 import { Table, type Column } from "../../ui/Table";
-import { FeesPane } from "./FeesPane";
+import { u3 } from "../../i18n/u3";
 import { KillControls } from "./KillControls";
 
 const UNIT: Record<string, string> = { pct: "%", quote: " quote", usd: " USD", x: "x", s: " s", count: "", bool: "", value: "" };
@@ -125,7 +125,10 @@ function Risk({ profile }: { profile: string }) {
         </Pane>
       </div>
       <KillHistory profile={profile} />
-      <FeesPane profile={profile} mode={ov.data?.data.mode ?? null} />
+      <Pane title={u3.fees.pane} id="fees">
+        <p className="m-0 text-muted">{u3.fees.cliOnly}</p>
+        <pre className="m-0 overflow-x-auto text-bright">{fmt(u3.fees.cmd, { profile })}</pre>
+      </Pane>
       <Pane title={s.risk.limits} id="limits" aside={risk.data?.data.config_hash ? <span>{s.risk.configHash} {risk.data.data.config_hash}</span> : null}>
         <QueryView query={risk} lines={6} isEmpty={(r) => r.data.limits.length === 0} empty={s.risk.limitsEmpty}>
           {({ data }) => <Table caption={s.risk.limits} columns={columns} rows={data.limits} rowKey={(l) => `${l.check}-${l.key}`} />}

@@ -20,11 +20,12 @@ interface Props {
 /** Enqueue one pipeline run (neutral: proposals only, never orders). One confirm. */
 export function RunPipeline({ profile, mode, names, onQueued }: Props) {
   const actions = useActions();
-  const actor = useActor();
-  const [name, setName] = useState(names[0] ?? "");
+  const actor = useActor(profile);
+  const [picked, setName] = useState("");
+  const name = names.includes(picked) ? picked : (names[0] ?? "");
   const open = () =>
     actions.open({
-      kind: "pipeline_run",
+      kind: "pipeline-run",
       profile,
       mode,
       title: fmt(t.title, { name }),
@@ -35,9 +36,16 @@ export function RunPipeline({ profile, mode, names, onQueued }: Props) {
       ],
       confirmLabel: t.run,
       run: (a) => apiU3.pipelineRun(profile, name, a),
-      invalidate: [qk.pipeline(profile), ["u2", "audit", profile]],
-      onDone: (r) => onQueued(typeof r.data?.run_id === "string" ? r.data.run_id : null),
+      invalidate: [qk.pipeline(profile), qk.jobs(profile), ["u2", "audit", profile]],
+      onDone: (r) => onQueued(typeof r.result.run_id === "string" ? r.result.run_id : null),
     });
+  if (names.length === 0) {
+    return (
+      <p className="m-0 mb-[0.5lh] text-muted">
+        {t.none}
+      </p>
+    );
+  }
   return (
     <div className="mb-[0.5lh] flex flex-wrap items-center gap-x-2 gap-y-[0.25lh]">
       {names.length > 1 ? (

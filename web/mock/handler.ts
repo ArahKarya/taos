@@ -9,7 +9,7 @@
  */
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
-import { actionState, auditOverlay, runsOverlay, BACKTEST_LIMITS, backtestsOf, chatReply, handleAction, killOverlay, MOCK_IDENTITY, resetU3, u3State } from "./u3";
+import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
 import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
 
 export interface MockRequest {
@@ -171,8 +171,10 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       const strat = q.get("strategy");
       return page(empty ? [] : data.decisions.filter((d) => (outcome === "all" || d.outcome === outcome) && (!strat || d.strategy === strat)), q);
     }
-    case "strategies":
-      return page(empty ? [] : data.strategies, q, { load_errors: empty ? 0 : strategyErrors(data.def).length });
+    case "strategies": {
+      const list = data.strategies.map((x) => ({ ...x, status: statusOverlay(name, x.name) ?? x.status }));
+      return page(empty ? [] : list, q, { load_errors: empty ? 0 : strategyErrors(data.def).length });
+    }
     case "signals": {
       const strat = q.get("strategy");
       return page(empty ? [] : data.signals.filter((x) => !strat || x.strategy === strat), q);
@@ -184,7 +186,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "llm-costs":
       return ok(empty ? { ...data.llm, total_usd: "0", calls: 0, by_day: [], by_model: [], by_task: [] } : data.llm);
     case "kill-switch":
-      return page(empty ? [] : data.kills, q);
+      return page(empty ? [] : [...killsOverlay(name), ...data.kills], q);
     case "risk":
       return ok(data.risk);
     case "candles": {
@@ -246,8 +248,11 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
   if (scenario === "error") return fail(503, "unavailable", "journal is locked by a migration");
   const strategy = /^strategies\/([^/]+)$/.exec(rest);
   if (strategy?.[1]) {
-    const detail = strategyDetail(data.def, decodeURIComponent(strategy[1]), startedAt);
-    return detail ? ok(detail) : fail(404, "not_found", "not found");
+    const sname = decodeURIComponent(strategy[1]);
+    const detail = strategyDetail(data.def, sname, startedAt);
+    if (!detail) return fail(404, "not_found", "not found");
+    const recent = backtestsOf(name).filter((j) => j.strategy === sname).slice(0, 5).map(jobItem);
+    return ok({ ...detail, status: statusOverlay(name, sname) ?? detail.status, backtests: { persisted: true, note_code: null, recent } });
   }
   const run = /^pipeline\/runs\/([^/]+)$/.exec(rest);
   if (run?.[1]) {
@@ -272,26 +277,21 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
 function u3Read(name: string, rest: string, q: URLSearchParams, empty: boolean): MockResponse {
   const st = u3State(name);
   if (!st) return fail(404, "not_found", "not found");
-  if (rest === "actions/state") {
-    const a = actionState(name);
-    return a ? ok({ ...a, paused_strategies: [...st.paused] }) : fail(404, "not_found", "not found");
-  }
-  if (rest === "backtests/limits") return ok(BACKTEST_LIMITS);
   if (rest === "backtests") {
     const strat = q.get("strategy");
-    return page(empty ? [] : backtestsOf(name).filter((j) => !strat || j.strategy === strat), q);
+    return page(empty ? [] : backtestsOf(name).filter((j) => !strat || j.strategy === strat).map(jobItem), q);
   }
   const bt = /^backtests\/([^/]+)$/.exec(rest);
   if (bt?.[1]) {
     const job = backtestsOf(name).find((j) => j.id === decodeURIComponent(bt[1] as string));
     return job ? ok(job) : fail(404, "not_found", "not found");
   }
-  if (rest === "agent/memory/proposals") return ok(empty ? [] : st.proposals, { limit: 100, next_cursor: null });
-  if (rest === "tx-fees/unwaived") return ok(empty ? [] : st.fees, { limit: 100, next_cursor: null });
-  if (rest === "agent/chat") return page(empty ? [] : [...st.chat].reverse(), q);
-  if (rest === "agent/chat/state") {
-    const def = PROFILES.find((p) => p.name === name);
-    return ok({ busy: false, budget: { spent_today_usd: "0.42", budget_today_usd: "5.00", exhausted: false }, daemon_running: def?.daemonRunning ?? false });
+  if (rest === "agent/memory/proposals") return ok(empty ? [] : st.proposals, { limit: 50, next_cursor: null });
+  if (rest === "chat/turns") return page(empty ? [] : chatTurnsOf(name), q);
+  const turn = /^chat\/turns\/([^/]+)$/.exec(rest);
+  if (turn?.[1]) {
+    const found = chatTurnsOf(name).find((x) => x.id === decodeURIComponent(turn[1] as string));
+    return found ? ok(found) : fail(404, "not_found", "not found");
   }
   return fail(404, "not_found", "not found");
 }
@@ -320,12 +320,7 @@ export function handleMock(req: MockRequest): MockResponse {
   const names = PROFILES.map((p) => p.name).filter((n) => visible.has(n));
   if (path === "/session") {
     const auth = authModeOf(req);
-    const actOff = cookies(req.cookie).taos_act === "off";
-    const canAct = auth === "tailnet" && !actOff;
     return ok({
-      identity: auth === "tailnet" ? MOCK_IDENTITY : null,
-      can_act: canAct,
-      can_act_code: canAct ? null : auth === "token" ? "token_mode" : "not_operator",
       auth,
       login_required: auth === "token",
       peer: MOCK_PEER,
@@ -337,6 +332,7 @@ export function handleMock(req: MockRequest): MockResponse {
       tls_status: null,
       stream: { interval_s: 3, heartbeat_s: 15, max_duration_s: 900 },
       poll_interval_s: 10,
+      ...sessionU3(cookies(req.cookie), auth),
     });
   }
   if (path === "/profiles") {
@@ -345,7 +341,13 @@ export function handleMock(req: MockRequest): MockResponse {
       { limit: 50, next_cursor: null },
     );
   }
-  const act = /^\/profiles\/([^/]+)\/actions\/(.+)$/.exec(path);
+  const info = /^\/profiles\/([^/]+)\/actions$/.exec(path);
+  if (info?.[1] && req.method === "GET") {
+    const name = decodeURIComponent(info[1]);
+    if (!visible.has(name)) return fail(404, "not_found", "not found");
+    return ok(actionsInfo(name, cookies(req.cookie), authModeOf(req)));
+  }
+  const act = /^\/profiles\/([^/]+)\/actions\/([a-z-]+)$/.exec(path);
   if (act?.[1] && act[2] && req.method === "POST") {
     const name = decodeURIComponent(act[1]);
     if (!visible.has(name)) return fail(404, "not_found", "not found");
@@ -366,7 +368,13 @@ export function handleMock(req: MockRequest): MockResponse {
   return fail(404, "not_found", "not found");
 }
 
-function actionRoute(req: MockRequest, profile: string, rest: string): MockResponse {
+function actionRoute(req: MockRequest, profile: string, name: string): MockResponse {
+  const auth = authModeOf(req);
+  const json = (status: number, body: unknown): MockResponse => ({ status, headers: { "Content-Type": "application/json; charset=utf-8" }, body });
+  if (auth === "token") return json(403, { ok: false, error: { code: "token_mode", message: "write actions are disabled in token mode" } });
+  const headers = req.headers ?? {};
+  const pre = preChecks(headers);
+  if (pre) return json(pre.status, { ok: false, error: pre.error });
   if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
   let body: Record<string, unknown>;
   try {
@@ -376,39 +384,9 @@ function actionRoute(req: MockRequest, profile: string, rest: string): MockRespo
   } catch {
     return fail(400, "bad_request", "body is not JSON");
   }
-  const out = handleAction({ profile, rest, body, headers: req.headers ?? {}, cookies: cookies(req.cookie) });
+  const out = handleAction({ profile, name, body, headers, cookies: cookies(req.cookie) }, auth);
   if (out.status === 200 && out.data) return ok(out.data);
-  return { status: out.status, headers: { "Content-Type": "application/json; charset=utf-8" }, body: { ok: false, error: { code: out.code, message: out.message ?? out.code, ...(out.details ? { details: out.details } : {}) } } };
-}
-
-export const CHAT_PATH = /^\/api\/v1\/profiles\/([^/]+)\/actions\/chat$/;
-
-/**
- * POST .../actions/chat: same checks as every action, then the reply as SSE frames (the dev
- * server and MSW write them with small delays so the UI really streams).
- */
-export function chatRoute(req: MockRequest): { error: MockResponse } | { frames: string[] } {
-  const path = new URL(req.url, "http://mock.local").pathname;
-  const m = CHAT_PATH.exec(path);
-  const visible = sessionProfiles(req);
-  if (!visible) return { error: fail(401, "unauthorized", "unauthorized") };
-  const profile = decodeURIComponent(m?.[1] ?? "");
-  if (!m || !visible.has(profile)) return { error: fail(404, "not_found", "not found") };
-  const c = cookies(req.cookie);
-  if (c.taos_act === "off") return { error: fail(403, "not_operator", "not an operator") };
-  if ((req.headers ?? {})["x-taos-action"] !== "1") return { error: fail(403, "missing_action_header", "missing action header") };
-  if (!(req.contentType ?? "").includes("application/json")) return { error: fail(415, "unsupported_media_type", "expected application/json") };
-  let text: string;
-  try {
-    const body = JSON.parse(req.body ?? "") as { message?: unknown; idempotency_key?: unknown };
-    if (typeof body.message !== "string" || typeof body.idempotency_key !== "string") return { error: fail(400, "bad_request", "message and idempotency_key are required") };
-    text = body.message;
-  } catch {
-    return { error: fail(400, "bad_request", "body is not JSON") };
-  }
-  const r = chatReply(profile, text);
-  if (r.status !== 200) return { error: fail(r.status, r.code ?? "bad_request", r.code ?? "bad_request") };
-  return { frames: r.frames };
+  return json(out.status, { ok: false, error: out.error ?? { code: "internal", message: "internal" } });
 }
 
 /** Overview events for the SSE stream of one session. */

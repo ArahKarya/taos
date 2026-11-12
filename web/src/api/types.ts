@@ -21,7 +21,8 @@ export interface ApiOk<T> {
 }
 export interface ApiErrorBody {
   ok: false;
-  error: { code: string; message?: string; details?: unknown };
+  /** U3 errors decided by the daemon add `action_id` (and `result_code` for `refused`). */
+  error: { code: string; message?: string; [extra: string]: unknown };
 }
 
 export type AuthMode = "tailnet" | "token";

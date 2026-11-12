@@ -54,6 +54,8 @@ export function auditTone(e: AuditEvent): "danger" | "warn" | "info" | "ok" | "s
   if (e.summary_code === "loss_limit_trip" || e.summary_code === "panic_on" || e.summary_code === "guardian_failed") return "danger";
   if (e.kind === "kill_switch" && e.summary_code.endsWith("_on")) return "warn";
   if (e.kind === "reconciliation") return "warn";
+  if (e.summary_code === "web_action_failed") return "danger";
+  if (e.summary_code === "web_action_refused") return "warn";
   if (e.summary_code.endsWith("_off")) return "ok";
   if (e.kind === "operator_order" && e.fields.outcome === "rejected") return "warn";
   return isKnownAuditCode(e.summary_code) ? "info" : "skip";

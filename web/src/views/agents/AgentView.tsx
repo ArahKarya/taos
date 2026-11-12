@@ -216,7 +216,7 @@ export default function AgentView() {
       {current ? (
         <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-[0.25lh]">
-            <ChatPane profile={current} />
+            <ChatPane profile={current} mode={mode} />
             <Sessions profile={current} />
           </div>
           <div className="flex min-w-0 flex-col gap-[0.25lh]">

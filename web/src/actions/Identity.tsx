@@ -16,7 +16,7 @@ export function Identity({ actor, className = "" }: { actor: Actor; className?: 
   return (
     <p className={`m-0 text-muted ${className}`} data-testid="identity">
       <span aria-hidden="true">◆ </span>
-      {id ? fmt(u3.identity.actingAs, { login: id.login, device: id.device }) : u3.identity.unknown}
+      {id ? fmt(u3.identity.actingAs, { login: id.login, node: id.node ?? u3.identity.unknownNode }) : null}
     </p>
   );
 }

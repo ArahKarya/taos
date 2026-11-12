@@ -1,16 +1,16 @@
 /**
- * U3 write actions and the reads that support them. Every POST carries the action header, JSON,
- * same-origin credentials and the caller's idempotency key (one key per operator intent).
+ * U3 write actions and the reads that support them (docs/specs/U3-ui-api.md). Every POST carries
+ * `X-TAOS-Action: 1`, JSON, same-origin credentials (the browser adds `Origin`), and the
+ * caller's idempotency key (one key per operator intent). Only the keys the server schema knows
+ * are sent: unknown keys are refused.
  */
 import { get, getPage, request, type Result } from "./client";
 import type { PageArgs } from "./endpoints";
-import type { Page } from "./types";
-import type { ActionResult, ActionState, BacktestJob, BacktestLimits, ChatMessage, ChatState, FeeToWaive, KillBody, MemoryProposal } from "./typesU3";
+import type { ActionName, ActionResult, ActionsInfo, BacktestDetail, BacktestJob, ChatTurn, MemoryProposal } from "./typesU3";
 
 export const ACTION_HEADER = "X-TAOS-Action";
 
 const p = (profile: string) => `/profiles/${encodeURIComponent(profile)}`;
-const a = (profile: string) => `${p(profile)}/actions`;
 
 export interface ActionArgs {
   idempotencyKey: string;
@@ -18,37 +18,51 @@ export interface ActionArgs {
   reason?: string;
 }
 
-/** POST an action. Never retried automatically: a retry is the operator's decision (same key). */
-export function postAction(path: string, args: ActionArgs, body: Record<string, unknown> = {}): Promise<Result<ActionResult>> {
-  const payload: Record<string, unknown> = { ...body, idempotency_key: args.idempotencyKey };
-  if (args.confirm !== undefined) payload.confirm = args.confirm;
-  if (args.reason !== undefined) payload.reason = args.reason;
-  return request<ActionResult>(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", [ACTION_HEADER]: "1", "Idempotency-Key": args.idempotencyKey },
-    body: JSON.stringify(payload),
-  }, { retryBusy: false });
+/** POST one action. Never retried automatically: a resend is the operator's decision (same key). */
+export function postAction(profile: string, name: ActionName, args: ActionArgs, params: Record<string, unknown> = {}): Promise<Result<ActionResult>> {
+  const body: Record<string, unknown> = { ...params, idempotency_key: args.idempotencyKey };
+  if (args.confirm !== undefined) body.confirm = args.confirm;
+  if (args.reason !== undefined) body.reason = args.reason;
+  return request<ActionResult>(
+    `${p(profile)}/actions/${name}`,
+    { method: "POST", headers: { "Content-Type": "application/json", [ACTION_HEADER]: "1" }, body: JSON.stringify(body) },
+    { retryBusy: false },
+  );
+}
+
+/** Drops undefined values so optional keys are left out of the body entirely. */
+const defined = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== ""));
+
+export interface BacktestParams {
+  strategy: string;
+  mode: "run" | "walkforward";
+  from: string;
+  to: string;
+  fee_bps?: string;
+  slippage_bps?: string;
+  train?: string;
+  test?: string;
 }
 
 export const apiU3 = {
-  actionState: (profile: string) => get<ActionState>(`${a(profile)}/state`),
-  kill: (profile: string, body: KillBody, x: ActionArgs) => postAction(`${a(profile)}/kill`, x, { ...body }),
-  panic: (profile: string, body: KillBody, x: ActionArgs) => postAction(`${a(profile)}/panic`, x, { ...body }),
-  resume: (profile: string, body: KillBody, x: ActionArgs) => postAction(`${a(profile)}/resume`, x, { ...body }),
-  strategyPause: (profile: string, name: string, x: ActionArgs) => postAction(`${a(profile)}/strategies/${encodeURIComponent(name)}/pause`, x),
-  strategyResume: (profile: string, name: string, x: ActionArgs) => postAction(`${a(profile)}/strategies/${encodeURIComponent(name)}/resume`, x),
-  pipelineRun: (profile: string, name: string, x: ActionArgs) => postAction(`${a(profile)}/pipeline/runs`, x, { name }),
-  backtestStart: (profile: string, body: { strategy: string; from: string; to: string; timeframe?: string }, x: ActionArgs) => postAction(`${a(profile)}/backtests`, x, { ...body }),
-  backtestCancel: (profile: string, id: string, x: ActionArgs) => postAction(`${a(profile)}/backtests/${encodeURIComponent(id)}/cancel`, x),
-  memoryDecide: (profile: string, id: string, decision: "accept" | "reject", x: ActionArgs) => postAction(`${a(profile)}/memory/proposals/${encodeURIComponent(id)}/${decision}`, x),
-  feeWaive: (profile: string, txId: string, x: ActionArgs) => postAction(`${a(profile)}/tx-fees/${encodeURIComponent(txId)}/waive`, x),
+  actions: (profile: string) => get<ActionsInfo>(`${p(profile)}/actions`),
+  kill: (profile: string, venue: string | null, x: ActionArgs) => postAction(profile, "kill", x, defined({ venue: venue ?? undefined })),
+  panic: (profile: string, venue: string | null, x: ActionArgs) => postAction(profile, "panic", x, defined({ venue: venue ?? undefined })),
+  resume: (profile: string, venue: string | null, x: ActionArgs) => postAction(profile, "resume", x, defined({ venue: venue ?? undefined })),
+  strategyPause: (profile: string, strategy: string, x: ActionArgs) => postAction(profile, "strategy-pause", x, { strategy }),
+  strategyUnpause: (profile: string, strategy: string, x: ActionArgs) => postAction(profile, "strategy-unpause", x, { strategy }),
+  pipelineRun: (profile: string, pipeline: string, x: ActionArgs) => postAction(profile, "pipeline-run", x, { pipeline }),
+  backtest: (profile: string, b: BacktestParams, x: ActionArgs) => postAction(profile, "backtest", x, defined({ ...b })),
+  backtestCancel: (profile: string, jobId: string, x: ActionArgs) => postAction(profile, "backtest-cancel", x, { job_id: jobId }),
+  memoryAccept: (profile: string, proposal: MemoryProposal, x: ActionArgs) => postAction(profile, "memory-accept", x, { proposal_id: proposal.id, check: proposal.check }),
+  memoryReject: (profile: string, proposal: MemoryProposal, x: ActionArgs) => postAction(profile, "memory-reject", x, { proposal_id: proposal.id }),
+  chat: (profile: string, text: string, x: ActionArgs) => postAction(profile, "chat", x, { text }),
+  chatNew: (profile: string, x: ActionArgs) => postAction(profile, "chat-new", x),
 
-  backtests: (profile: string, args: PageArgs & { strategy?: string } = {}) => getPage<BacktestJob>(`${p(profile)}/backtests`, { ...args }),
-  backtest: (profile: string, id: string) => get<BacktestJob>(`${p(profile)}/backtests/${encodeURIComponent(id)}`),
-  backtestLimits: (profile: string) => get<BacktestLimits>(`${p(profile)}/backtests/limits`),
+  backtests: (profile: string, a: PageArgs & { strategy?: string } = {}) => getPage<BacktestJob>(`${p(profile)}/backtests`, { ...a }),
+  backtestDetail: (profile: string, id: string) => get<BacktestDetail>(`${p(profile)}/backtests/${encodeURIComponent(id)}`),
   memoryProposals: (profile: string) => get<MemoryProposal[]>(`${p(profile)}/agent/memory/proposals`),
-  feesToWaive: (profile: string) => get<FeeToWaive[]>(`${p(profile)}/tx-fees/unwaived`),
-  chatHistory: (profile: string, args: PageArgs = {}) => getPage<ChatMessage>(`${p(profile)}/agent/chat`, { ...args }) as Promise<Page<ChatMessage>>,
-  chatState: (profile: string) => get<ChatState>(`${p(profile)}/agent/chat/state`),
-  chatPath: (profile: string) => `${a(profile)}/chat`,
+  chatTurns: (profile: string, a: PageArgs = {}) => getPage<ChatTurn>(`${p(profile)}/chat/turns`, { ...a }),
+  /** Long-poll: answers when the turn finished or after `wait` seconds (0..25). */
+  chatTurn: (profile: string, id: string, wait = 25) => get<ChatTurn>(`${p(profile)}/chat/turns/${encodeURIComponent(id)}`, { wait }),
 };

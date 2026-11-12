@@ -16,8 +16,8 @@ export function OutcomeBar() {
       <span className="min-w-0 text-bright">
         {outcome.title}: {outcome.text}
       </span>
-      {outcome.audit ? (
-        <Link to={auditHref(outcome.profile, outcome.audit)} className="text-pri">
+      {outcome.auditId ? (
+        <Link to={auditHref(outcome.profile, outcome.auditId)} className="text-pri">
           {u3.dialog.audit} →
         </Link>
       ) : null}

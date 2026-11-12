@@ -1,61 +1,74 @@
-import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useActions } from "../../actions/ActionsProvider";
+import { failText } from "../../actions/ActionDialog";
 import { Identity } from "../../actions/Identity";
 import { useActor } from "../../actions/actor";
-import { CHAT_MAX, sendChat } from "../../api/chat";
+import { pollTurn } from "../../actions/chatPoll";
 import { ApiError } from "../../api/client";
 import { apiU3 } from "../../api/endpointsU3";
-import { qkU3, useChatState } from "../../api/queriesU3";
-import type { ChatMessage } from "../../api/typesU3";
+import { useOverview } from "../../api/queries";
+import { qkU3, useChatTurns } from "../../api/queriesU3";
+import type { Mode } from "../../api/types";
+import type { ChatTurn } from "../../api/typesU3";
+import { useCurrentProfile } from "../../app/profile";
 import { fmt } from "../../i18n";
-import { cannotActText, errorText, u3 } from "../../i18n/u3";
+import { cannotActText, u3 } from "../../i18n/u3";
+import { fmtDuration } from "../../lib/backtest";
 import { fmtNum } from "../../lib/decimal";
 import { keepKeyAfter, newIdempotencyKey } from "../../lib/idempotency";
 import { fmtClock } from "../../lib/time";
 import { Pane } from "../../ui/Pane";
 import { Empty, ErrorState, Skeleton } from "../../ui/States";
+import { useNow } from "../../ui/useNow";
 
 const t = u3.chat;
+export const CHAT_MAX = 4000;
 
 type Send =
   | { s: "idle" }
-  | { s: "sending" | "streaming"; text: string; key: string; reply: string }
-  | { s: "failed"; text: string; key: string; reply: string; code: string; unknown: boolean };
+  | { s: "sending"; text: string; key: string }
+  | { s: "waiting"; text: string; turnId: string; since: number }
+  | { s: "failed"; text: string; key: string; error: ApiError; unknown: boolean };
 
-function Line({ m, streaming = false }: { m: Pick<ChatMessage, "role" | "text" | "at" | "author" | "channel">; streaming?: boolean }) {
-  const who = m.role === "operator" ? (m.author ?? t.roles.operator) : (t.roles[m.role] ?? m.role);
+function Msg({ who, at, text, role, live = false }: { who: string; at: string | null; text: string; role: "operator" | "agent" | "system"; live?: boolean }) {
   return (
-    <li className="chat-msg" data-role={m.role}>
+    <li className="chat-msg" data-role={role}>
       <span className="chat-who">
-        <span className="text-muted">{fmtClock(m.at)}</span> {who}
-        {m.channel && m.channel !== "web" && m.channel !== m.author ? <span className="text-muted"> ({m.channel})</span> : null}
+        {at ? <span className="text-muted">{fmtClock(at)} </span> : null}
+        {who}
         <span aria-hidden="true"> ›</span>
       </span>{" "}
-      <span className="chat-text">{m.text}</span>
-      {streaming ? <span className="cursor-block ml-1" aria-hidden="true" /> : null}
+      <span className="chat-text">{text}</span>
+      {live ? <span className="cursor-block ml-1" aria-hidden="true" /> : null}
     </li>
   );
 }
 
-function useHistory(profile: string) {
-  return useInfiniteQuery({
-    queryKey: qkU3.chat(profile),
-    queryFn: ({ pageParam }) => apiU3.chatHistory(profile, { cursor: pageParam, limit: 50 }),
-    initialPageParam: null as string | null,
-    getNextPageParam: (last) => last.nextCursor,
-    refetchInterval: 15_000,
-  });
+function Turn({ turn }: { turn: ChatTurn }) {
+  return (
+    <>
+      <Msg role="operator" who={turn.login ?? t.you} at={turn.created_at} text={turn.prompt} />
+      {turn.status === "done" ? <Msg role="agent" who={t.agent} at={turn.finished_at} text={turn.reply ?? ""} /> : null}
+      {turn.status === "failed" ? <Msg role="system" who={t.agent} at={turn.finished_at} text={turn.reply ?? t.failed} /> : null}
+      {turn.status === "pending" ? <Msg role="agent" who={t.agent} at={null} text="…" live /> : null}
+    </>
+  );
 }
 
 /**
- * Operator chat with the agent. Web chat has the same powers as Telegram (said up front); the
- * reply streams in; Enter sends, Shift+Enter is a newline; works down to a 375 px phone.
+ * Operator chat with the agent: web chat = operator chat (said up front). The message is an
+ * action (`chat`, idempotent); the whole reply arrives by long-polling `chat/turns/{id}` (the
+ * agent loop does not stream tokens). Enter sends, Shift+Enter is a newline; works at 375 px.
  */
-export function ChatPane({ profile }: { profile: string }) {
+export function ChatPane({ profile, mode }: { profile: string; mode: Mode | null }) {
   const queryClient = useQueryClient();
-  const actor = useActor();
-  const history = useHistory(profile);
-  const state = useChatState(profile).data?.data;
+  const actions = useActions();
+  const actor = useActor(profile);
+  const { pollS } = useCurrentProfile();
+  const llm = useOverview(profile, pollS).data?.data.llm;
+  const history = useChatTurns(profile);
+  const now = useNow(1000);
   const [draft, setDraft] = useState("");
   const [send, setSend] = useState<Send>({ s: "idle" });
   const abort = useRef<AbortController | null>(null);
@@ -63,42 +76,44 @@ export function ChatPane({ profile }: { profile: string }) {
   const stick = useRef(true);
   const inputId = useId();
 
-  const messages = useMemo(() => [...(history.data?.pages.flatMap((p) => p.items) ?? [])].reverse(), [history.data]);
-  const busy = send.s === "sending" || send.s === "streaming";
-  const blocked = !actor.canAct ? cannotActText(actor.reasonCode) : state?.budget.exhausted ? t.budgetOut : state && !state.daemon_running ? t.daemonDown : null;
+  const turns = useMemo(() => [...(history.data?.pages.flatMap((p) => p.items) ?? [])].reverse(), [history.data]);
+  const busy = send.s === "sending" || send.s === "waiting";
+  const blocked = !actor.loading && !actor.chat.available ? cannotActText(actor.canAct ? (actor.chat.reason ?? "chat_unavailable") : actor.reasonCode) : null;
   const tooLong = draft.length > CHAT_MAX;
+  const inHistory = send.s === "waiting" && turns.some((x) => x.id === send.turnId && x.status !== "pending");
 
   useEffect(() => () => abort.current?.abort(), []);
   useLayoutEffect(() => {
     const el = logRef.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length, send]);
+  }, [turns.length, send]);
 
-  const run = async (text: string, key: string) => {
+  const wait = async (text: string, turnId: string) => {
     const ctrl = new AbortController();
     abort.current = ctrl;
-    stick.current = true;
-    setSend({ s: "sending", text, key, reply: "" });
+    setSend({ s: "waiting", text, turnId, since: Date.now() });
     try {
-      await sendChat(
-        profile,
-        text,
-        key,
-        (ev) => {
-          if (ev.event === "delta") setSend((cur) => (cur.s === "idle" ? cur : { ...cur, s: "streaming", reply: cur.reply + ev.data.text }));
-          if (ev.event === "error") setSend((cur) => (cur.s === "idle" ? cur : { ...cur, s: "failed", code: ev.data.code, unknown: false }));
-        },
-        ctrl.signal,
-      );
-      await queryClient.invalidateQueries({ queryKey: qkU3.chat(profile) });
-      setSend((cur) => (cur.s === "failed" ? cur : { s: "idle" }));
+      await pollTurn(async (id) => (await apiU3.chatTurn(profile, id, 25)).data, turnId, ctrl.signal);
+    } catch {
+      // Polling gave up: the turn still finishes in the daemon; the history refresh shows it.
+    }
+    await queryClient.invalidateQueries({ queryKey: qkU3.chat(profile) });
+    if (!ctrl.signal.aborted) setSend({ s: "idle" });
+  };
+
+  const run = async (text: string, key: string) => {
+    stick.current = true;
+    setSend({ s: "sending", text, key });
+    try {
+      const { data } = await apiU3.chat(profile, text, { idempotencyKey: key });
+      const turnId = typeof data.result.turn_id === "string" ? data.result.turn_id : null;
+      if (turnId) await wait(text, turnId);
+      else setSend({ s: "idle" });
     } catch (e) {
-      const err = e instanceof ApiError ? e : new ApiError(0, "network", "network");
-      const unknown = keepKeyAfter(err.status, err.code);
-      if (!unknown) setDraft(text); // Refused: nothing was sent, give the text back for editing.
-      setSend((cur) => (cur.s === "idle" ? cur : { ...cur, s: "failed", code: err.code, unknown }));
-    } finally {
-      void queryClient.invalidateQueries({ queryKey: qkU3.chatState(profile) });
+      const error = e instanceof ApiError ? e : new ApiError(0, "network", "network");
+      const unknown = keepKeyAfter(error.status, error.code);
+      if (!unknown) setDraft(text); // Definitely not sent: give the text back for editing.
+      setSend({ s: "failed", text, key, error, unknown });
     }
   };
 
@@ -115,14 +130,26 @@ export function ChatPane({ profile }: { profile: string }) {
     setSend({ s: "idle" });
   };
 
-  const budget = state ? fmt(t.budgetLeft, { spent: fmtNum(state.budget.spent_today_usd), budget: fmtNum(state.budget.budget_today_usd) }) : null;
+  const newChat = () =>
+    actions.open({
+      kind: "chat-new",
+      profile,
+      mode,
+      title: t.titleNew,
+      effect: t.effectNew,
+      facts: [{ label: u3.dialog.profile, value: profile }],
+      confirmLabel: t.newChat,
+      run: (a) => apiU3.chatNew(profile, a),
+      invalidate: [qkU3.chat(profile)],
+    });
+
+  const budget = llm && llm.budget_today_usd ? fmt(t.budget, { spent: fmtNum(llm.spent_today_usd ?? "0"), budget: fmtNum(llm.budget_today_usd) }) : null;
 
   return (
     <Pane title={t.pane} id="chat" aside={budget ? <span>{budget}</span> : null}>
       <p className="m-0 mb-[0.25lh]" role="note">
         <span className="tag tag-warn">[WARN]</span> {t.notice}
       </p>
-      {state?.busy ? <p className="m-0 text-info">{t.busy}</p> : null}
       {history.isPending ? <Skeleton lines={4} width={60} /> : null}
       {history.error && !history.data ? <ErrorState error={history.error} onRetry={() => void history.refetch()} /> : null}
       {history.hasNextPage ? (
@@ -142,37 +169,37 @@ export function ChatPane({ profile }: { profile: string }) {
           stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
         }}
       >
-        {history.data && messages.length === 0 && send.s === "idle" ? (
+        {history.data && turns.length === 0 && send.s === "idle" ? (
           <li>
             <Empty>{t.empty}</Empty>
           </li>
         ) : null}
-        {messages.map((m) => (
-          <Line key={m.id} m={m} />
-        ))}
-        {send.s !== "idle" ? (
+        {turns.map((x) => (send.s === "waiting" && x.id === send.turnId && !inHistory ? null : <Turn key={x.id} turn={x} />))}
+        {send.s === "sending" || (send.s === "waiting" && !inHistory) ? (
           <>
-            <Line m={{ role: "operator", text: send.text, at: new Date().toISOString(), author: actor.identity?.login ?? null, channel: "web" }} />
-            {send.reply || busy ? <Line m={{ role: "agent", text: send.reply || (send.s === "sending" ? `${t.sending}…` : ""), at: new Date().toISOString(), author: null, channel: "web" }} streaming={busy} /> : null}
+            <Msg role="operator" who={actor.identity?.login ?? t.you} at={null} text={send.text} />
+            <Msg role="agent" who={t.agent} at={null} text={send.s === "waiting" ? fmt(t.thinking, { t: fmtDuration((now - send.since) / 1000) }) : "…"} live />
           </>
         ) : null}
       </ol>
       {send.s === "failed" ? (
         <div className="mt-[0.25lh]" aria-live="polite">
           <p className="m-0" data-testid="chat-outcome">
-            <span className="tag tag-fail">[FAIL]</span> {errorText(send.code)}
+            <span className="tag tag-fail">[FAIL]</span> {failText(send.error)}
           </p>
-          {send.unknown ? (
-            <div className="flex flex-wrap items-center gap-1">
-              <span className="text-warn">{u3.dialog.retryNote}</span>
-              <button type="button" className="btn btn-sm" onClick={() => void run(send.text, send.key)}>
-                {u3.dialog.retry}
-              </button>
-              <button type="button" className="btn btn-sm" onClick={() => setSend({ s: "idle" })}>
-                {u3.dialog.close}
-              </button>
-            </div>
-          ) : null}
+          <div className="flex flex-wrap items-center gap-1">
+            {send.unknown ? (
+              <>
+                <span className="text-warn">{u3.dialog.retryNote}</span>
+                <button type="button" className="btn btn-sm" onClick={() => void run(send.text, send.key)}>
+                  {u3.dialog.retry}
+                </button>
+              </>
+            ) : null}
+            <button type="button" className="btn btn-sm" onClick={() => setSend({ s: "idle" })}>
+              {u3.dialog.close}
+            </button>
+          </div>
         </div>
       ) : null}
       <form
@@ -182,7 +209,7 @@ export function ChatPane({ profile }: { profile: string }) {
           submit();
         }}
       >
-        <span className="pb-[0.2lh] font-bold text-pri" aria-hidden="true">
+        <span className="font-bold text-pri" aria-hidden="true">
           &gt;
         </span>
         <label htmlFor={inputId} className="sr-only">
@@ -214,12 +241,15 @@ export function ChatPane({ profile }: { profile: string }) {
           </button>
         )}
       </form>
-      <div className="flex flex-wrap justify-between gap-x-2">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-[0.25lh]">
         <span id={`${inputId}-keys`} className={tooLong ? "text-warn" : "text-muted max-md:hidden"}>
           {tooLong ? fmt(t.tooLong, { max: CHAT_MAX }) : t.keys}
         </span>
-        <Identity actor={actor} />
+        <button type="button" className="btn btn-sm" disabled={blocked !== null || busy} onClick={newChat}>
+          {t.newChat}…
+        </button>
       </div>
+      <Identity actor={actor} />
     </Pane>
   );
 }

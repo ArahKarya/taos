@@ -1,22 +1,24 @@
 /**
- * U3 mock: write actions with the server's checks (action header, JSON, idempotency key, typed
- * confirmation, reason, resume rules) over a small in-memory state. All values invented.
+ * U3 mock (docs/specs/U3-ui-api.md, shapes from tests/fixtures/ui_api/u3 copied to
+ * mock/fixtures/u3): write actions with the server's checks in the server's order over a small
+ * in-memory state. All values invented.
  *
- * Cookies: `taos_act=off` -> session cannot act (not an operator); `taos_act_fault=timeout`
- * -> the first send of every idempotency key answers 504 rpc_timeout (outcome unknown) and a
- * resend with the same key succeeds, so the "send again with the same key" path is testable.
+ * Cookies: `taos_act=off` -> session cannot act (`not_operator`; `taos_act_reason=<code>` picks
+ * another reason); `taos_daemon_ui=off` -> the daemon has no UI socket (`actions.available`
+ * false); `taos_act_fault=timeout` -> the first send of every idempotency key acts but answers
+ * 503 daemon_unavailable (outcome unknown), so the same-key resend path is testable.
  */
 import type { AuditEvent } from "../src/api/typesU2";
-import type { ActionResult, ActionState, BacktestJob, ChatMessage, FeeToWaive, MemoryProposal, ResumeRule } from "../src/api/typesU3";
-import type { KillSwitch, PipelineRun } from "../src/api/types";
+import type { ActionResult, ActionsInfo, BacktestDetail, ChatTurn, Identity, MemoryProposal } from "../src/api/typesU3";
+import type { KillEvent, KillSwitch, PipelineRun } from "../src/api/types";
 import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
 
-export const MOCK_IDENTITY = { login: "operator@example.com", device: "mock-laptop" };
+export const MOCK_IDENTITY: Identity = { login: "operator@example.com", display_name: "Operator", node: "mock-laptop", node_id: "nMOCK1CNTRL", tags: [], source: "tailscale_whois" };
 
 export interface ActionReq {
   profile: string;
-  rest: string;
+  name: string;
   body: Record<string, unknown>;
   headers: Record<string, string>;
   cookies: Record<string, string>;
@@ -24,81 +26,88 @@ export interface ActionReq {
 
 export interface ActionOut {
   status: number;
-  code: string;
-  message?: string;
-  details?: Record<string, unknown>;
+  /** 200: the action result; else the error object (`code`, `message`, extras). */
   data?: ActionResult;
+  error?: Record<string, unknown>;
+}
+
+interface Job extends BacktestDetail {
+  /** Mock timing: when the job finishes. */
+  doneAt: number;
 }
 
 interface ProfileState {
   kill: KillSwitch;
-  /** Kill triggers per scope key, for the resume rules. */
-  triggers: Record<string, string>;
-  paused: Set<string>;
+  kills: KillEvent[];
+  status: Map<string, string>;
+  webPaused: Set<string>;
   audit: AuditEvent[];
-  backtests: BacktestJob[];
+  jobs: Job[];
   proposals: MemoryProposal[];
-  fees: FeeToWaive[];
-  chat: ChatMessage[];
+  turns: (ChatTurn & { doneAt: number })[];
   runs: PipelineRun[];
 }
 
-const MIN = 60_000;
-const BACKTEST_MS = 8000;
+const SEC = 1000;
+const MIN = 60 * SEC;
+const BACKTEST_MS = 6 * SEC;
+const CHAT_MS = 2500;
 const state = new Map<string, ProfileState>();
 const idem = new Map<string, { body: string; out: ActionOut }>();
 const faulted = new Set<string>();
 let seq = 0;
 
+/** The server schema (taos.webactions.schema.SPECS): body keys, confirm, reason, rate class. */
+const SPECS: Record<string, { keys: string[]; confirm?: boolean; reason?: boolean; klass: string }> = {
+  kill: { keys: ["venue"], confirm: true, klass: "emergency" },
+  panic: { keys: ["venue"], confirm: true, klass: "emergency" },
+  resume: { keys: ["venue"], confirm: true, reason: true, klass: "emergency" },
+  "strategy-pause": { keys: ["strategy"], klass: "control" },
+  "strategy-unpause": { keys: ["strategy"], confirm: true, klass: "control" },
+  "pipeline-run": { keys: ["pipeline"], klass: "control" },
+  backtest: { keys: ["strategy", "mode", "from", "to", "fee_bps", "slippage_bps", "train", "test", "step", "holdout", "grid"], klass: "backtest" },
+  "backtest-cancel": { keys: ["job_id"], klass: "control" },
+  "memory-accept": { keys: ["proposal_id", "check"], klass: "control" },
+  "memory-reject": { keys: ["proposal_id"], klass: "control" },
+  chat: { keys: ["text"], klass: "chat" },
+  "chat-new": { keys: [], klass: "control" },
+};
+const LIMITS: Record<string, [number, number]> = { emergency: [6, 60], control: [20, 60], chat: [10, 60], backtest: [6, 3600] };
+
 function initial(def: ProfileDef, now: number): ProfileState {
-  const triggers: Record<string, string> = {};
-  for (const v of Object.keys(def.kill.venues)) triggers[v] = "R15";
+  const s0 = def.strategies[0] ?? "momentum";
+  const job: Job = {
+    id: `bt-${(def.seed * 1048576).toString(16).padStart(8, "0")}`,
+    strategy: s0,
+    mode: "walkforward",
+    status: "done",
+    params: { from: "2026-05-01", to: "2026-11-01", train: "90d", test: "30d" },
+    requested_by: MOCK_IDENTITY.login,
+    node: MOCK_IDENTITY.node,
+    created_at: iso(now - 26 * 60 * MIN),
+    started_at: iso(now - 26 * 60 * MIN + SEC),
+    finished_at: iso(now - 26 * 60 * MIN + 191 * SEC),
+    elapsed_s: 190,
+    summary: { net_return_pct: "3.42", max_drawdown_pct: "4.1", sharpe: "1.18", trades: "18", win_rate_pct: "55.6" },
+    error: null,
+    result: { mode: "walkforward", windows: [], oos: { net_return_pct: "3.42" } },
+    doneAt: 0,
+  };
   return {
     kill: { ...def.kill, venues: { ...def.kill.venues } },
-    triggers,
-    paused: new Set(),
+    kills: [],
+    status: new Map(),
+    webPaused: new Set(),
     audit: [],
-    backtests: def.strategies[0]
-      ? [
-          {
-            id: `bt-${def.seed}1`,
-            strategy: def.strategies[0],
-            status: "done",
-            params: { from: "2026-08-01", to: "2026-10-31", symbols: def.symbols.map((x) => x.symbol), timeframe: null },
-            created_at: iso(now - 26 * 60 * MIN),
-            started_at: iso(now - 26 * 60 * MIN + 2000),
-            finished_at: iso(now - 26 * 60 * MIN + 95_000),
-            progress: "1",
-            actor: MOCK_IDENTITY.login,
-            error_code: null,
-            result: result(def, 0),
-          },
-        ]
-      : [],
+    jobs: [job],
     proposals: [
-      { id: `mp-${def.seed}a`, target: "operator_profile", entry: "operator wants no new positions on Friday after 21:00 WIB", created_at: iso(now - 50 * MIN), source_session: "s1-demo" },
-      { id: `mp-${def.seed}b`, target: "agent_notes", entry: "funding on HL flips around 07:00 WIB; avoid opening carry trades in the hour before", created_at: iso(now - 130 * MIN), source_session: null },
+      { id: 4, entry: "Operator prefers no new positions on Friday after 21:00 WIB.", check: "a1b2c3", created_at: iso(now - 50 * MIN) },
+      { id: 5, entry: "Operator wants BTC only on weekdays.", check: "0f9e8d", created_at: iso(now - 130 * MIN) },
     ],
-    fees: [{ tx_id: "4Zp9mQ", venue: "solana-main", fee: "0.000105", fee_asset: "SOL", failed_at: iso(now - 95 * MIN), error: "slippage tolerance exceeded" }],
+    turns: [
+      { id: "t-00000001", status: "done", login: MOCK_IDENTITY.login, node: MOCK_IDENTITY.node, prompt: "status singkat?", reply: "Equity naik 0,4% hari ini. 2 posisi terbuka, tidak ada alert kritis.", session_id: "s-0f1e2d3c", created_at: iso(now - 40 * MIN), finished_at: iso(now - 40 * MIN + 9 * SEC), doneAt: 0 },
+    ],
     runs: [],
-    chat: [
-      { id: "c1", role: "operator", text: "status singkat?", at: iso(now - 40 * MIN), author: "telegram", channel: "telegram" },
-      { id: "c2", role: "agent", text: "Equity naik 0.4% hari ini. 2 posisi terbuka, tidak ada alert kritis. Strategi momentum menunggu sinyal 15m berikutnya.", at: iso(now - 40 * MIN + 9000), author: null, channel: "telegram" },
-    ],
-  };
-}
-
-function result(def: ProfileDef, n: number): BacktestJob["result"] {
-  return {
-    trades: 42 + n * 3,
-    win_rate: "0.5476",
-    total_return_pct: n % 2 ? "-1.82" : "6.41",
-    max_drawdown_pct: "3.95",
-    sharpe: "1.27",
-    profit_factor: "1.48",
-    fees: "18.42",
-    final_equity: def.base === "IDR" ? "15961500" : "10641.20",
-    base_currency: def.base,
   };
 }
 
@@ -120,260 +129,274 @@ export function resetU3(): void {
   seq = 0;
 }
 
-/** Kill state overlay for overview/stream (the U1 mock builds overviews from static defs). */
-export function killOverlay(profile: string): KillSwitch | null {
-  return state.get(profile)?.kill ?? null;
-}
-
-export function runsOverlay(profile: string): PipelineRun[] {
-  return state.get(profile)?.runs ?? [];
-}
-
-export function auditOverlay(profile: string): AuditEvent[] {
-  return state.get(profile)?.audit ?? [];
-}
-
-function nextWibMidnight(now: number): string {
-  const wib = now + 7 * 60 * MIN;
-  const day = Math.floor(wib / (24 * 60 * MIN)) + 1;
-  return iso(day * 24 * 60 * MIN - 7 * 60 * MIN);
-}
-
-function resumeRule(st: ProfileState, key: string, now: number): ResumeRule {
-  const level = key === "global" ? st.kill.global : st.kill.venues[key];
-  if (!level) return { allowed: false, code: "not_killed", until: null, trigger: null };
-  const trigger = st.triggers[key] ?? "operator";
-  if (trigger === "R15" || trigger === "R16") return { allowed: false, code: "loss_limit_active", until: nextWibMidnight(now), trigger };
-  return { allowed: true, code: null, until: null, trigger };
-}
-
-export function actionState(profile: string, now = Date.now()): ActionState | null {
-  const st = u3State(profile, now);
-  const def = PROFILES.find((p) => p.name === profile);
-  if (!st || !def) return null;
-  const resume: Record<string, ResumeRule> = { global: resumeRule(st, "global", now) };
-  for (const v of def.venues) resume[v.name] = resumeRule(st, v.name, now);
-  return { resume, open_positions: 2, open_orders: 1 };
-}
-
-export function backtestsOf(profile: string, now = Date.now()): BacktestJob[] {
-  const st = u3State(profile, now);
-  const def = PROFILES.find((p) => p.name === profile);
-  if (!st || !def) return [];
-  return st.backtests.map((j) => advance(j, def, now));
-}
-
-/** Queued 1 s, then runs BACKTEST_MS with linear progress, then done with a result. */
-function advance(j: BacktestJob, def: ProfileDef, now: number): BacktestJob {
-  if (j.status === "done" || j.status === "cancelled" || j.status === "failed") return j;
-  const t0 = Date.parse(j.created_at);
-  const runAt = t0 + 1000;
-  if (now < runAt) return j;
-  const elapsed = now - runAt;
-  if (elapsed >= BACKTEST_MS) return { ...j, status: "done", started_at: iso(runAt), finished_at: iso(runAt + BACKTEST_MS), progress: "1", result: result(def, j.id.length) };
-  const pct = Math.floor((elapsed / BACKTEST_MS) * 100) / 100;
-  return { ...j, status: "running", started_at: iso(runAt), progress: String(pct) };
-}
-
-function audit(st: ProfileState, profile: string, kind: string, code: string, fields: AuditEvent["fields"], venue: string | null = null): { kind: string; id: string } {
+const hex = (n: number, w = 16) => n.toString(16).padStart(w, "0");
+const nextId = (prefix: string, width = 16) => {
   seq += 1;
-  const id = `${kind}:u3-${seq}`;
-  st.audit = [{ id, at: iso(Date.now()), kind, summary_code: code, actor: MOCK_IDENTITY.login, profile, venue, symbol: null, ref: null, fields }, ...st.audit];
-  return { kind, id };
+  return `${prefix}${hex(seq * 2654435761, width).slice(-width)}`;
+};
+
+// ---------- overlays the U1/U2 mock routes apply ----------
+
+export const killOverlay = (p: string): KillSwitch | null => state.get(p)?.kill ?? null;
+export const killsOverlay = (p: string): KillEvent[] => state.get(p)?.kills ?? [];
+export const auditOverlay = (p: string): AuditEvent[] => state.get(p)?.audit ?? [];
+export const runsOverlay = (p: string): PipelineRun[] => state.get(p)?.runs ?? [];
+export const statusOverlay = (p: string, name: string): string | null => state.get(p)?.status.get(name) ?? null;
+
+// ---------- reads ----------
+
+export function sessionU3(cookies: Record<string, string>, auth: "tailnet" | "token") {
+  if (auth === "token") return { identity: null, can_act: false, act_reason: "token_mode" };
+  if (cookies.taos_act === "off") return { identity: MOCK_IDENTITY, can_act: false, act_reason: cookies.taos_act_reason ?? "not_operator" };
+  return { identity: MOCK_IDENTITY, can_act: true, act_reason: null };
 }
 
-const okOut = (action: string, code: string, a: { kind: string; id: string } | null, data: Record<string, unknown> | null = null): ActionOut => ({
-  status: 200,
-  code: "ok",
-  data: { action, code, audit: a, replayed: false, data },
-});
-const no = (status: number, code: string, details?: Record<string, unknown>): ActionOut => ({ status, code, message: code, details });
+export function actionsInfo(profile: string, cookies: Record<string, string>, auth: "tailnet" | "token"): ActionsInfo {
+  const def = PROFILES.find((p) => p.name === profile);
+  const s = sessionU3(cookies, auth);
+  const ui = cookies.taos_daemon_ui !== "off";
+  const running = def?.daemonRunning ?? false;
+  const daemonReason = !running ? "daemon_down" : !ui ? "daemon_no_ui_socket" : null;
+  const reason = s.act_reason ?? daemonReason;
+  return {
+    available: reason === null,
+    reason,
+    identity: s.identity,
+    daemon: { ui_socket: running && ui, version: running ? "0.1.0" : null },
+    actions: Object.entries(SPECS).map(([name, spec]) => ({ name, confirm: !!spec.confirm, reason_required: !!spec.reason, rate_limit: { limit: LIMITS[spec.klass]?.[0] ?? 20, window_s: LIMITS[spec.klass]?.[1] ?? 60 } })),
+    chat: reason === null ? { available: true, reason: null } : { available: false, reason },
+  };
+}
 
-const TYPED = new Set(["kill", "panic", "resume", "strategy_resume", "fee_waive"]);
-const REASON = new Set(["resume", "strategy_resume", "fee_waive"]);
+/** Jobs with the mock timing applied (queued 1 s, running, then done with a summary). */
+export function backtestsOf(profile: string, now = Date.now()): BacktestDetail[] {
+  const st = u3State(profile, now);
+  if (!st) return [];
+  return st.jobs.map((j) => {
+    const { doneAt, ...job } = j;
+    if (job.status !== "queued" && job.status !== "running") return job;
+    const t0 = Date.parse(job.created_at);
+    if (now < t0 + SEC) return job;
+    if (now < doneAt) return { ...job, status: "running", started_at: iso(t0 + SEC) };
+    return {
+      ...job,
+      status: "done",
+      started_at: iso(t0 + SEC),
+      finished_at: iso(doneAt),
+      elapsed_s: Math.round((doneAt - t0 - SEC) / SEC),
+      summary: { net_return_pct: seq % 2 ? "-1.82" : "6.41", max_drawdown_pct: "3.95", sharpe: "1.27", trades: "42", win_rate_pct: "54.8" },
+      result: { mode: job.mode, metrics: { net_return_pct: "6.41" } },
+    };
+  });
+}
 
-function routeKind(rest: string): string | null {
-  if (rest === "kill") return "kill";
-  if (rest === "panic") return "panic";
-  if (rest === "resume") return "resume";
-  if (/^strategies\/[^/]+\/pause$/.test(rest)) return "strategy_pause";
-  if (/^strategies\/[^/]+\/resume$/.test(rest)) return "strategy_resume";
-  if (rest === "pipeline/runs") return "pipeline_run";
-  if (rest === "backtests") return "backtest_start";
-  if (/^backtests\/[^/]+\/cancel$/.test(rest)) return "backtest_cancel";
-  if (/^memory\/proposals\/[^/]+\/(accept|reject)$/.test(rest)) return rest.endsWith("accept") ? "memory_accept" : "memory_reject";
-  if (/^tx-fees\/[^/]+\/waive$/.test(rest)) return "fee_waive";
+export const jobItem = (j: BacktestDetail) => Object.fromEntries(Object.entries(j).filter(([k]) => k !== "result"));
+
+export function chatTurnsOf(profile: string, now = Date.now()): ChatTurn[] {
+  const st = u3State(profile, now);
+  if (!st) return [];
+  return st.turns.map(({ doneAt, ...t }) => (t.status === "pending" && now >= doneAt ? { ...t, status: "done", reply: replyFor(profile, t.prompt, st), finished_at: iso(doneAt) } : t)).reverse();
+}
+
+function replyFor(profile: string, prompt: string, st: ProfileState): string {
+  return `Diterima: "${prompt.slice(0, 80)}". Untuk ${profile}: 2 posisi terbuka, kill switch ${st.kill.active ? "AKTIF" : "off"}. Saya hanya bisa mengusulkan; order tetap lewat Risk Engine.`;
+}
+
+// ---------- actions ----------
+
+const err = (status: number, code: string, extra: Record<string, unknown> = {}): ActionOut => ({ status, error: { code, message: code, ...extra } });
+
+function audit(st: ProfileState, req: ActionReq, actionId: string, summary: string, resultCode: string | null, venue: string | null = null): void {
+  st.audit = [
+    {
+      id: `web_action:${actionId}`,
+      at: iso(Date.now()),
+      kind: "web_action",
+      summary_code: summary,
+      actor: `web:${MOCK_IDENTITY.login}`,
+      profile: req.profile,
+      venue,
+      symbol: null,
+      ref: { type: "ui_action", id: actionId },
+      fields: { action: req.name, result_code: resultCode, login: MOCK_IDENTITY.login, node: MOCK_IDENTITY.node, node_id: MOCK_IDENTITY.node_id, peer: "100.64.0.7", detail: null },
+    },
+    ...st.audit,
+  ];
+}
+
+/** Steps 3-4: same origin (when the client sends Origin) and the action header. */
+export function preChecks(headers: Record<string, string>): ActionOut | null {
+  const origin = headers.origin;
+  if (origin && headers.host && new URL(origin).host !== headers.host) return err(403, "forbidden");
+  if (headers["sec-fetch-site"] && headers["sec-fetch-site"] !== "same-origin") return err(403, "forbidden");
+  if (headers["x-taos-action"] !== "1") return err(403, "missing_action_header");
   return null;
 }
 
-function checks(req: ActionReq, kind: string): ActionOut | null {
-  if (req.cookies.taos_act === "off") return no(403, "not_operator");
-  if (req.headers["x-taos-action"] !== "1") return no(403, "missing_action_header");
-  const origin = req.headers.origin;
-  if (origin && req.headers.host && new URL(origin).host !== req.headers.host) return no(403, "origin_mismatch");
-  if (typeof req.body.idempotency_key !== "string" || req.body.idempotency_key.length < 8) return no(400, "bad_request");
-  if (TYPED.has(kind) && req.body.confirm !== req.profile) return no(400, "confirm_mismatch");
-  const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : "";
-  if (REASON.has(kind) && reason.length < 3) return no(400, "reason_required");
-  if (reason.length > 500) return no(400, "reason_too_long");
+/** Steps 3-8 of the contract (the U1 host/profile checks ran in the handler). */
+function checks(req: ActionReq, auth: "tailnet" | "token"): ActionOut | null {
+  if (auth === "token") return err(403, "token_mode");
+  const pre = preChecks(req.headers);
+  if (pre) return pre;
+  const spec = SPECS[req.name];
+  if (!spec) return err(404, "not_found");
+  const s = sessionU3(req.cookies, auth);
+  if (!s.can_act) return err(403, s.act_reason ?? "not_operator");
+  const allowed = new Set(["idempotency_key", ...spec.keys, ...(spec.confirm ? ["confirm"] : []), ...(spec.reason ? ["reason"] : [])]);
+  if (Object.keys(req.body).some((k) => !allowed.has(k))) return err(400, "bad_request");
+  const key = req.body.idempotency_key;
+  if (typeof key !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(key)) return err(400, "bad_request");
+  if (spec.confirm && req.body.confirm !== req.profile) return err(400, "confirm_mismatch");
+  if (spec.reason) {
+    const r = req.body.reason;
+    if (typeof r !== "string" || !r.trim() || r.length > 500) return err(400, "reason_required");
+  }
+  if (req.name === "backtest" && req.body.mode === "sweep") return err(400, "mode_not_allowed");
   return null;
 }
 
-/** One action. Idempotent per key: same key + same body = the first answer, marked replayed. */
-export function handleAction(req: ActionReq): ActionOut {
-  const kind = routeKind(req.rest);
-  if (!kind) return no(404, "not_found");
-  const failed = checks(req, kind);
-  if (failed) return failed;
+export function handleAction(req: ActionReq, auth: "tailnet" | "token"): ActionOut {
+  const failed = checks(req, auth);
+  if (failed) {
+    const st = u3State(req.profile);
+    if (st && failed.status !== 404 && auth === "tailnet") audit(st, req, nextId("a-"), "web_action_refused", String(failed.error?.code ?? ""));
+    return failed;
+  }
+  const def = PROFILES.find((p) => p.name === req.profile);
+  if (!def?.daemonRunning) return err(503, "daemon_unavailable");
+  if (req.cookies.taos_daemon_ui === "off") return err(503, "daemon_no_ui_socket");
   const key = `${req.profile}:${String(req.body.idempotency_key)}`;
-  const bodyText = JSON.stringify({ ...req.body, rest: req.rest });
+  const params = Object.fromEntries(Object.entries(req.body).filter(([k]) => k !== "idempotency_key"));
+  const bodyText = JSON.stringify({ name: req.name, params });
   const seen = idem.get(key);
   if (seen) {
-    if (seen.body !== bodyText) return no(409, "idempotency_conflict");
+    if (seen.body !== bodyText) return err(409, "idempotency_conflict", { action_id: seen.out.data?.action_id ?? seen.out.error?.action_id });
     return seen.out.data ? { ...seen.out, data: { ...seen.out.data, replayed: true } } : seen.out;
   }
+  const out = act(req, def);
+  idem.set(key, { body: bodyText, out });
   if (req.cookies.taos_act_fault === "timeout" && !faulted.has(key)) {
+    // The daemon did act; the answer was lost. The resend must get this result, not act again.
     faulted.add(key);
-    // The daemon did act, the answer was lost: the resend must return this result, not act again.
-    const out = act(req, kind);
-    if (out.status === 200) idem.set(key, { body: bodyText, out });
-    return no(504, "rpc_timeout");
+    return err(503, "daemon_unavailable");
   }
-  const out = act(req, kind);
-  if (out.status === 200) idem.set(key, { body: bodyText, out });
   return out;
 }
 
-function act(req: ActionReq, kind: string): ActionOut {
-  const now = Date.now();
-  const st = u3State(req.profile, now);
-  const def = PROFILES.find((p) => p.name === req.profile);
-  if (!st || !def) return no(404, "not_found");
-  if (!def.daemonRunning && kind !== "memory_accept" && kind !== "memory_reject" && kind !== "fee_waive" && kind !== "backtest_cancel") return no(503, "daemon_down");
-  const reason = typeof req.body.reason === "string" ? req.body.reason.trim() : null;
-  switch (kind) {
+function act(req: ActionReq, def: ProfileDef): ActionOut {
+  const st = u3State(req.profile) as ProfileState;
+  const actionId = nextId("a-");
+  const out = run(st, req, def, actionId);
+  if (out.status === 200 && out.data) audit(st, req, actionId, "web_action_done", out.data.result_code, typeof req.body.venue === "string" ? req.body.venue : null);
+  else audit(st, req, actionId, "web_action_refused", String(out.error?.result_code ?? out.error?.code ?? ""));
+  return out;
+}
+
+const done = (actionId: string, resultCode: string, result: Record<string, unknown>, status: "done" | "accepted" = "done"): ActionOut => ({ status: 200, data: { action_id: actionId, status, result_code: resultCode, replayed: false, result } });
+const refused = (actionId: string, resultCode: string): ActionOut => err(409, "refused", { action_id: actionId, result_code: resultCode });
+
+function run(st: ProfileState, req: ActionReq, def: ProfileDef, id: string): ActionOut {
+  const b = req.body;
+  switch (req.name) {
     case "kill":
     case "panic":
-      return killLike(st, req, def, kind, reason);
+      return killLike(st, def, id, req.name, typeof b.venue === "string" ? b.venue : null);
     case "resume":
-      return resume(st, req, def, now, reason);
-    case "strategy_pause":
-    case "strategy_resume": {
-      const name = decodeURIComponent(req.rest.split("/")[1] ?? "");
-      if (!def.strategies.includes(name)) return no(404, "strategy_not_found");
-      const pausing = kind === "strategy_pause";
-      if (pausing === st.paused.has(name)) return no(409, "strategy_state");
-      const next = new Set(st.paused);
-      if (pausing) next.add(name);
-      else next.delete(name);
-      st.paused = next;
-      const code = pausing ? "strategy_paused" : "strategy_resumed";
-      return okOut(kind, code, audit(st, req.profile, "strategy_control", code, { strategy: name, reason }));
+      return resume(st, def, id, typeof b.venue === "string" ? b.venue : null);
+    case "strategy-pause":
+    case "strategy-unpause":
+      return strategy(st, def, id, req.name, String(b.strategy ?? ""));
+    case "pipeline-run": {
+      const name = String(b.pipeline ?? "");
+      if (name !== "scan-brief") return refused(id, "unknown_pipeline");
+      const now = Date.now();
+      if (st.runs.some((r) => r.name === name && now - Date.parse(r.created_at) < 10 * SEC)) return refused(id, "pipeline_running");
+      const runId = nextId("p-", 8);
+      const task = (tid: string, key: string, kind: string) => ({ id: tid, key, kind, status: "pending", attempts: 0, max_attempts: 3, error: null });
+      st.runs = [{ id: runId, name, trigger: `web:${id}`, status: "pending", created_at: iso(now), counts: { pending: 3 }, tasks: [task("w1", "scan", "market_scan"), task("w2", "brief", "analyst_brief"), task("w3", "final", "synthesis")] }, ...st.runs];
+      return done(id, "queued", { run_id: runId }, "accepted");
     }
-    case "pipeline_run": {
-      const name = typeof req.body.name === "string" ? req.body.name : "";
-      if (!/^[a-z0-9-]{1,64}$/.test(name)) return no(400, "bad_request");
-      seq += 1;
-      const runId = `run-u3-${seq}`;
-      const task = (id: string, key: string, kind: string) => ({ id, key, kind, status: "pending", attempts: 0, max_attempts: 3, error: null });
-      st.runs = [{ id: runId, name, trigger: `web:${MOCK_IDENTITY.login}`, status: "pending", created_at: iso(now), counts: { pending: 3 }, tasks: [task("w1", "scan", "market_scan"), task("w2", "brief", "analyst_brief"), task("w3", "final", "synthesis")] }, ...st.runs];
-      return okOut(kind, "pipeline_enqueued", audit(st, req.profile, "pipeline_run", "pipeline_run_started", { name, trigger_kind: "web", status: "queued" }), { run_id: runId });
+    case "backtest":
+      return backtest(st, def, id, req);
+    case "backtest-cancel": {
+      const job = backtestsOf(req.profile).find((j) => j.id === b.job_id);
+      if (!job || (job.status !== "queued" && job.status !== "running")) return done(id, "not_running", {});
+      st.jobs = st.jobs.map((j) => (j.id === job.id ? { ...j, status: "cancelled", finished_at: iso(Date.now()), started_at: job.started_at } : j));
+      return done(id, "cancelled", {});
     }
-    case "backtest_start":
-      return backtestStart(st, req, def, now);
-    case "backtest_cancel": {
-      const id = decodeURIComponent(req.rest.split("/")[1] ?? "");
-      const job = backtestsOf(req.profile, now).find((j) => j.id === id);
-      if (!job) return no(404, "not_found");
-      if (job.status !== "queued" && job.status !== "running") return no(409, "backtest_finished");
-      st.backtests = st.backtests.map((j) => (j.id === id ? { ...job, status: "cancelled", finished_at: iso(now) } : j));
-      return okOut(kind, "backtest_cancelled", audit(st, req.profile, "backtest", "backtest_cancelled", { job_id: id }));
+    case "memory-accept":
+    case "memory-reject": {
+      const p = st.proposals.find((x) => x.id === b.proposal_id);
+      if (!p) return refused(id, "proposal_not_pending");
+      if (req.name === "memory-accept" && b.check !== p.check) return refused(id, "check_mismatch");
+      st.proposals = st.proposals.filter((x) => x.id !== p.id);
+      return done(id, req.name === "memory-accept" ? "accepted" : "rejected", { proposal_id: p.id });
     }
-    case "memory_accept":
-    case "memory_reject": {
-      const id = decodeURIComponent(req.rest.split("/")[2] ?? "");
-      const prop = st.proposals.find((x) => x.id === id);
-      if (!prop) return no(409, "proposal_decided");
-      st.proposals = st.proposals.filter((x) => x.id !== id);
-      const code = kind === "memory_accept" ? "memory_accepted" : "memory_rejected";
-      return okOut(kind, code, audit(st, req.profile, "memory_proposal", code === "memory_accepted" ? "memory_proposal_accepted" : "memory_proposal_rejected", { status: code === "memory_accepted" ? "accepted" : "rejected", entry: prop.entry }));
+    case "chat": {
+      const text = typeof b.text === "string" ? b.text : "";
+      if (!text.trim() || text.length > 4000) return err(400, "bad_request");
+      const now = Date.now();
+      const turnId = nextId("t-", 8);
+      st.turns = [...st.turns, { id: turnId, status: "pending", login: MOCK_IDENTITY.login, node: MOCK_IDENTITY.node, prompt: text, reply: null, session_id: "s-0f1e2d3c", created_at: iso(now), finished_at: null, doneAt: now + CHAT_MS }];
+      return done(id, "queued", { turn_id: turnId }, "accepted");
     }
-    case "fee_waive": {
-      const id = decodeURIComponent(req.rest.split("/")[1] ?? "");
-      const fee = st.fees.find((f) => f.tx_id === id);
-      if (!fee) return no(404, "fee_not_found");
-      st.fees = st.fees.filter((f) => f.tx_id !== id);
-      return okOut(kind, "fee_waived", audit(st, req.profile, "tx_fee_waiver", "tx_fee_waived", { tx_id: id, reason }, fee.venue));
-    }
+    case "chat-new":
+      return done(id, "reset", {});
     default:
-      return no(404, "not_found");
+      return err(404, "not_found");
   }
 }
 
-function scopeOf(req: ActionReq, def: ProfileDef): { key: string; venue: string | null } | null {
-  if (req.body.scope === "global") return { key: "global", venue: null };
-  if (req.body.scope === "venue" && typeof req.body.venue === "string" && def.venues.some((v) => v.name === req.body.venue)) return { key: req.body.venue, venue: req.body.venue };
-  return null;
+function killLike(st: ProfileState, def: ProfileDef, id: string, level: "kill" | "panic", venue: string | null): ActionOut {
+  if (venue !== null && !def.venues.some((v) => v.name === venue)) return refused(id, "unknown_venue");
+  st.kill = venue === null ? { ...st.kill, active: true, global: level } : { ...st.kill, active: true, venues: { ...st.kill.venues, [venue]: level } };
+  st.kills = [{ id: nextId("k-", 8), scope: venue === null ? "global" : "venue", venue, mode: level, action: "on", trigger: `web:${id}`, actor: `operator:web:${MOCK_IDENTITY.login}`, at: iso(Date.now()) }, ...st.kills];
+  const scope = venue === null ? "global" : "venue";
+  if (level === "kill") return done(id, "kill_on", { scope, venue, cancelled: 1 });
+  // A live_micro perp venue in the mock cannot close everything: shows the loud "remaining" line.
+  const remaining = def.mode === "live_micro" ? 1 : 0;
+  return done(id, "panic_on", { scope, venue, cancelled: 1, closed: 2 - remaining, remaining_positions: remaining });
 }
 
-function killLike(st: ProfileState, req: ActionReq, def: ProfileDef, kind: "kill" | "panic", reason: string | null): ActionOut {
-  const sc = scopeOf(req, def);
-  if (!sc) return no(400, "bad_request");
-  const level = kind;
-  const current = sc.venue ? st.kill.venues[sc.venue] : st.kill.global;
-  if (current === level) return okOut(kind, "kill_already_on", null);
-  const venues = sc.venue ? { ...st.kill.venues, [sc.venue]: level } : st.kill.venues;
-  st.kill = { active: true, global: sc.venue ? st.kill.global : level, venues };
-  st.triggers = { ...st.triggers, [sc.key]: "operator" };
-  const code = kind === "kill" ? "kill_on" : "panic_on";
-  return okOut(kind, code, audit(st, req.profile, "kill_switch", code, { scope: sc.venue ? "venue" : "global", mode: level, action: "on", trigger: "operator", reason }, sc.venue));
-}
-
-function resume(st: ProfileState, req: ActionReq, def: ProfileDef, now: number, reason: string | null): ActionOut {
-  const sc = scopeOf(req, def);
-  if (!sc) return no(400, "bad_request");
-  const rule = resumeRule(st, sc.key, now);
-  if (!rule.allowed) return no(409, rule.code ?? "resume_not_allowed", { until: rule.until, trigger: rule.trigger });
-  const venues = Object.fromEntries(Object.entries(st.kill.venues).filter(([v]) => v !== sc.venue));
-  const global = sc.venue ? st.kill.global : null;
+function resume(st: ProfileState, def: ProfileDef, id: string, venue: string | null): ActionOut {
+  if (venue !== null && !def.venues.some((v) => v.name === venue) && !(venue in st.kill.venues)) return refused(id, "unknown_venue");
+  const previous = { global: st.kill.global, venues: { ...st.kill.venues } };
+  const cleared = venue === null ? [...(st.kill.global ? ["global"] : []), ...Object.keys(st.kill.venues)] : venue in st.kill.venues ? [venue] : [];
+  if (cleared.length === 0) return done(id, "nothing_to_resume", { scope: venue === null ? "global" : "venue", venue, previous, loss_limit_trip: false, still_active: previous });
+  // The initial venue kills of the mock profiles were set by R15 (loss limit).
+  const lossTrip = cleared.some((c) => c !== "global" && c in def.kill.venues && !st.kills.some((k) => k.venue === c && k.action === "on"));
+  const venues = venue === null ? {} : Object.fromEntries(Object.entries(st.kill.venues).filter(([v]) => v !== venue));
+  const global = venue === null ? null : st.kill.global;
   st.kill = { active: global !== null || Object.keys(venues).length > 0, global, venues };
-  return okOut("resume", "resumed", audit(st, req.profile, "kill_switch", "kill_off", { scope: sc.venue ? "venue" : "global", mode: "kill", action: "off", trigger: "operator", reason }, sc.venue));
+  st.kills = [{ id: nextId("k-", 8), scope: venue === null ? "global" : "venue", venue, mode: "kill", action: "off", trigger: `web:${id}`, actor: `operator:web:${MOCK_IDENTITY.login}`, at: iso(Date.now()) }, ...st.kills];
+  return done(id, "resumed", { scope: venue === null ? "global" : "venue", venue, previous, loss_limit_trip: lossTrip, still_active: { global, venues } });
 }
 
-function backtestStart(st: ProfileState, req: ActionReq, def: ProfileDef, now: number): ActionOut {
-  const { strategy, from, to } = req.body as { strategy?: unknown; from?: unknown; to?: unknown };
-  if (typeof strategy !== "string" || !def.strategies.includes(strategy)) return no(404, "strategy_not_found");
-  if (typeof from !== "string" || typeof to !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return no(400, "backtest_range");
-  const days = (Date.parse(to) - Date.parse(from)) / (24 * 60 * MIN);
-  if (!(days > 0) || days > BACKTEST_LIMITS.max_days) return no(400, "backtest_range");
-  const running = backtestsOf(req.profile, now).filter((j) => j.status === "queued" || j.status === "running").length;
-  if (running >= BACKTEST_LIMITS.max_running) return no(409, "backtest_cap");
-  seq += 1;
-  const id = `bt-u3-${seq}`;
-  const tf = typeof req.body.timeframe === "string" ? req.body.timeframe : null;
-  const job: BacktestJob = { id, strategy, status: "queued", params: { from, to, symbols: def.symbols.map((x) => x.symbol), timeframe: tf }, created_at: iso(now), started_at: null, finished_at: null, progress: null, actor: MOCK_IDENTITY.login, error_code: null, result: null };
-  st.backtests = [job, ...st.backtests];
-  return okOut("backtest_start", "backtest_queued", audit(st, req.profile, "backtest", "backtest_queued", { job_id: id, strategy, from, to }), { job_id: id });
+function strategy(st: ProfileState, def: ProfileDef, id: string, name: string, s: string): ActionOut {
+  if (!def.strategies.includes(s)) return err(400, "bad_request");
+  const current = st.status.get(s) ?? (s === "mean-revert" ? "draft" : "active");
+  if (name === "strategy-pause") {
+    if (current !== "active") return refused(id, "not_active");
+    st.status = new Map(st.status).set(s, "watch");
+    st.webPaused = new Set(st.webPaused).add(s);
+    return done(id, "paused", { strategy: s, status_before: "active", status_after: "watch" });
+  }
+  if (current !== "watch" || !st.webPaused.has(s)) return refused(id, "not_paused");
+  st.status = new Map(st.status).set(s, "active");
+  st.webPaused = new Set([...st.webPaused].filter((x) => x !== s));
+  return done(id, "unpaused", { strategy: s, status_before: "watch", status_after: "active" });
 }
 
-export const BACKTEST_LIMITS = { max_days: 365, min_from: "2024-01-01", timeframes: ["5m", "15m", "1h", "4h", "1d"], max_running: 1 };
-
-/** Chat: the reply as SSE frames (start, deltas, done). */
-export function chatReply(profile: string, text: string, now = Date.now()): { frames: string[]; status: number; code?: string } {
-  const st = u3State(profile, now);
-  const def = PROFILES.find((p) => p.name === profile);
-  if (!st || !def) return { frames: [], status: 404, code: "not_found" };
-  if (!def.daemonRunning) return { frames: [], status: 503, code: "daemon_down" };
-  if (text.trim().length === 0) return { frames: [], status: 400, code: "bad_request" };
-  if (text.length > 4000) return { frames: [], status: 400, code: "message_too_long" };
-  seq += 1;
-  const mid = `c-${seq}`;
-  const rid = `c-${seq}r`;
-  const answer = `Diterima: "${text.slice(0, 80)}". Untuk ${profile}: 2 posisi terbuka, kill switch ${st.kill.active ? "AKTIF" : "off"}. Saya hanya bisa mengusulkan; order tetap lewat Risk Engine.`;
-  st.chat = [...st.chat, { id: mid, role: "operator", text, at: iso(now), author: MOCK_IDENTITY.login, channel: "web" }, { id: rid, role: "agent", text: answer, at: iso(now + 1500), author: null, channel: "web" }];
-  const words = answer.split(/(?<= )/);
-  const frames = [`event: start\ndata: ${JSON.stringify({ message_id: mid, reply_id: rid })}\n\n`];
-  for (let i = 0; i < words.length; i += 3) frames.push(`event: delta\ndata: ${JSON.stringify({ reply_id: rid, text: words.slice(i, i + 3).join("") })}\n\n`);
-  frames.push(`event: done\ndata: ${JSON.stringify({ reply_id: rid, code: "ok" })}\n\n`);
-  return { frames, status: 200 };
+function backtest(st: ProfileState, def: ProfileDef, id: string, req: ActionReq): ActionOut {
+  const b = req.body;
+  const day = /^\d{4}-\d{2}-\d{2}$/;
+  if (typeof b.strategy !== "string" || !def.strategies.includes(b.strategy)) return err(400, "bad_request");
+  if ((b.mode !== "run" && b.mode !== "walkforward") || typeof b.from !== "string" || typeof b.to !== "string" || !day.test(b.from) || !day.test(b.to) || b.from >= b.to) return err(400, "bad_request");
+  if (b.mode === "walkforward" && (typeof b.train !== "string" || typeof b.test !== "string")) return err(400, "bad_request");
+  if (backtestsOf(req.profile).some((j) => j.status === "queued" || j.status === "running")) return refused(id, "job_running");
+  const now = Date.now();
+  const jobId = nextId("bt-", 8);
+  const params = Object.fromEntries(Object.entries(b).filter(([k]) => !["idempotency_key", "strategy", "mode"].includes(k)));
+  st.jobs = [{ id: jobId, strategy: b.strategy, mode: b.mode, status: "queued", params, requested_by: MOCK_IDENTITY.login, node: MOCK_IDENTITY.node, created_at: iso(now), started_at: null, finished_at: null, elapsed_s: null, summary: null, error: null, result: null, doneAt: now + SEC + BACKTEST_MS }, ...st.jobs];
+  return done(id, "queued", { job_id: jobId }, "accepted");
 }

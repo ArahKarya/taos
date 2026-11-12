@@ -10,29 +10,128 @@
     "decision_mode": "script",
     "timeframe": "1h",
     "schedule": "*/15 * * * *",
-    "symbols": ["BTC/USDT"],
-    "venues": ["paper"],
+    "symbols": [
+      "BTC/USDT"
+    ],
+    "venues": [
+      "paper"
+    ],
     "sides": "long",
     "leverage": null,
     "signals": [
-      {"type": "ema_cross", "role": "trigger", "params": {"fast": 12, "slow": 26}},
-      {"type": "regime", "role": "filter", "params": {"trend_ema": 200, "trend_slope_bars": 5, "atr_period": 14, "vol_lookback": null, "vol_min_pct": "0", "vol_max_pct": "100", "er_period": null, "er_min": "0.3"}},
-      {"type": "event", "role": "filter", "params": {"declared_role": "filter", "sources": [{"channel": "rss", "url": "https://example.com/feed.xml"}], "topic": "BTC ETF", "min_confidence": "0.6", "ttl_minutes": 240, "refresh_minutes": 60}}
+      {
+        "type": "ema_cross",
+        "role": "trigger",
+        "params": {
+          "fast": 12,
+          "slow": 26
+        }
+      },
+      {
+        "type": "regime",
+        "role": "filter",
+        "params": {
+          "trend_ema": 200,
+          "trend_slope_bars": 5,
+          "atr_period": 14,
+          "vol_lookback": null,
+          "vol_min_pct": "0",
+          "vol_max_pct": "100",
+          "er_period": null,
+          "er_min": "0.3"
+        }
+      },
+      {
+        "type": "event",
+        "role": "filter",
+        "params": {
+          "declared_role": "filter",
+          "sources": [
+            {
+              "channel": "rss",
+              "url": "https://example.com/feed.xml"
+            }
+          ],
+          "topic": "BTC ETF",
+          "min_confidence": "0.6",
+          "ttl_minutes": 240,
+          "refresh_minutes": 60
+        }
+      }
     ],
-    "stop": {"type": "atr_stop", "params": {"period": 14, "mult": "2"}},
-    "sizing": {"type": "risk_per_trade", "params": {"pct": "0.5"}},
-    "risk_overrides": {"max_position_pct": "10"},
+    "stop": {
+      "type": "atr_stop",
+      "params": {
+        "period": 14,
+        "mult": "2"
+      }
+    },
+    "sizing": {
+      "type": "risk_per_trade",
+      "params": {
+        "pct": "0.5"
+      }
+    },
+    "risk_overrides": {
+      "max_position_pct": "10"
+    },
     "playbook": {
       "markdown": "# Momentum\n\nEnter on a fresh EMA cross only while the regime filter agrees.",
       "bytes": 64,
       "truncated": false
     },
-    "review": {"reviewed_at": "2026-11-10T20:00:00Z", "matches_file": true},
+    "review": {
+      "reviewed_at": "2026-11-10T20:00:00Z",
+      "matches_file": true
+    },
     "curation": [
-      {"evaluated_at": "2026-11-11T02:00:00Z", "verdict": "good", "status_before": "active", "status_after": "active", "detail": "expectancy positive over 30 trades"}
+      {
+        "evaluated_at": "2026-11-11T02:00:00Z",
+        "verdict": "good",
+        "status_before": "active",
+        "status_after": "active",
+        "detail": "expectancy positive over 30 trades"
+      }
     ],
-    "last_signal": {"at": "2026-11-11T04:45:00Z", "symbol": "BTC/USDT", "direction": "long", "decision": "approved"},
-    "backtests": {"persisted": false, "note_code": "not_persisted"}
+    "last_signal": {
+      "at": "2026-11-11T04:45:00Z",
+      "symbol": "BTC/USDT",
+      "direction": "long",
+      "decision": "approved"
+    },
+    "backtests": {
+      "persisted": true,
+      "note_code": null,
+      "recent": [
+        {
+          "id": "bt-7c1e9a2f",
+          "strategy": "ema-trend",
+          "mode": "walkforward",
+          "status": "done",
+          "params": {
+            "from": "2026-05-01",
+            "to": "2026-11-01",
+            "train": "90d",
+            "test": "30d"
+          },
+          "requested_by": "alice@example.com",
+          "node": "alice-phone",
+          "created_at": "2026-11-12T04:30:00Z",
+          "started_at": "2026-11-12T04:30:01Z",
+          "finished_at": "2026-11-12T04:33:12Z",
+          "elapsed_s": 191,
+          "summary": {
+            "net_return_pct": "3.42",
+            "trades": "18",
+            "max_drawdown_pct": "4.1"
+          },
+          "error": null
+        }
+      ]
+    }
   },
-  "meta": {"api_version": "1", "server_time": "2026-11-11T05:00:00Z"}
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
 }

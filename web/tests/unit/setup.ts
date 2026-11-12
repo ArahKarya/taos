@@ -3,7 +3,7 @@ import { cleanup } from "@testing-library/react";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll } from "vitest";
-import { CHAT_PATH, chatRoute, handleMock, resetMock } from "../../mock/handler";
+import { handleMock, resetMock } from "../../mock/handler";
 
 /** A one-cookie jar so the mock session behaves like the browser's HttpOnly cookie. */
 export const jar = { cookie: "" as string, scenario: "normal", auth: "tailnet" as "tailnet" | "token", extra: "" as string };
@@ -19,18 +19,6 @@ export const server = setupServer(
       contentType: request.headers.get("content-type"),
       headers: Object.fromEntries([...request.headers.entries()].map(([k, v]) => [k.toLowerCase(), v])),
     };
-    if (request.method === "POST" && CHAT_PATH.test(new URL(request.url).pathname)) {
-      const r = chatRoute(mreq);
-      if ("error" in r) return HttpResponse.json(r.error.body as Record<string, unknown>, { status: r.error.status });
-      const enc = new TextEncoder();
-      const stream = new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (const f of r.frames) controller.enqueue(enc.encode(f));
-          controller.close();
-        },
-      });
-      return new HttpResponse(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
-    }
     const out = handleMock(mreq);
     const setCookie = out.headers["Set-Cookie"];
     if (setCookie) {

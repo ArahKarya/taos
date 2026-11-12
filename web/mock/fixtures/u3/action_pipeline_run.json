@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "accepted",
+    "result_code": "queued",
+    "replayed": false,
+    "result": {
+      "run_id": "p-1a2b3c4d"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

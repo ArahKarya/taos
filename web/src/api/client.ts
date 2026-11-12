@@ -56,6 +56,12 @@ function retryAfter(res: Response): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+/** Extra keys of an error body (U3: `action_id`, `result_code`), or null when there are none. */
+function errorExtras(error: Record<string, unknown>): Record<string, unknown> | null {
+  const extras = Object.fromEntries(Object.entries(error).filter(([k]) => k !== "code" && k !== "message"));
+  return Object.keys(extras).length > 0 ? extras : null;
+}
+
 function isEnvelope(body: unknown): body is ApiOk<unknown> | ApiErrorBody {
   return typeof body === "object" && body !== null && "ok" in body;
 }
@@ -122,8 +128,7 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
   }
   const code = isEnvelope(body) && !body.ok ? body.error.code : res.status === 421 ? "host" : "internal";
   const message = isEnvelope(body) && !body.ok ? (body.error.message ?? code) : res.statusText;
-  const rawDetails = isEnvelope(body) && !body.ok ? body.error.details : undefined;
-  const details = typeof rawDetails === "object" && rawDetails !== null ? (rawDetails as Record<string, unknown>) : null;
+  const details = isEnvelope(body) && !body.ok ? errorExtras(body.error) : null;
   const error = new ApiError(res.status, code, message, retryAfter(res), details);
   if (error.isUnauthorized) emitUnauthorized();
   // A refused action (403 from the action rules) is an outcome to show, not "device not allowed".

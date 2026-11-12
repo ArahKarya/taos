@@ -20,14 +20,14 @@ export interface ActionSpec {
   title: string;
   effect: string;
   facts: readonly Fact[];
-  /** What the server's rules say right now (e.g. resume blocked until ...). */
+  /** What the server's rules say for this action right now. */
   rules?: ReactNode;
-  /** A server rule refuses the action now: the button stays disabled with this text. */
-  blockedBy?: string | null;
   confirmLabel: string;
   run: (args: ActionArgs) => Promise<Result<ActionResult>>;
   /** Query keys whose data the action changes (refreshed after the answer). */
   invalidate: readonly QueryKey[];
+  /** Extra outcome lines from `result` (e.g. positions panic could not close). */
+  describe?: (result: ActionResult) => ReactNode;
   onDone?: (result: ActionResult) => void;
 }
 
@@ -36,7 +36,9 @@ export interface Outcome {
   profile: string;
   title: string;
   text: string;
-  code: string;
-  audit: { kind: string; id: string } | null;
+  /** Audit row id (`web_action:<action_id>`), when the server recorded one. */
+  auditId: string | null;
   at: number;
 }
+
+export const auditIdOf = (actionId: unknown): string | null => (typeof actionId === "string" && actionId ? `web_action:${actionId}` : null);

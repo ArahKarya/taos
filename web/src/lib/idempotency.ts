@@ -1,7 +1,8 @@
 /**
- * Idempotency keys for write actions. One key belongs to one operator intent (one opened
- * confirmation): a double click, a retry after a dropped connection, or a resubmit while the
- * first answer is still unknown all reuse it, so the server acts at most once.
+ * Idempotency keys for write actions (server: `[A-Za-z0-9_-]{16,64}`). One key belongs to one
+ * operator intent (one opened confirmation): a double click, a resend after a dropped
+ * connection, or a resend while the first is still running all reuse it, so the daemon acts at
+ * most once and answers the stored outcome with `replayed: true`.
  */
 
 function randomHex(bytes: number): string {
@@ -18,14 +19,13 @@ export function newIdempotencyKey(): string {
 }
 
 /**
- * Whether the same key may be sent again after this failure. Only when the outcome is unknown
- * (no answer, a gateway error, or the server saying the first request is still running): then
- * the server must see the same key so it can return the first result instead of acting twice.
- * A definitive refusal (4xx) means nothing happened; a changed request needs a fresh key, or
- * the server would rightly answer "same key, different body".
+ * Whether the same key may be sent again after this failure: only when the outcome is unknown
+ * or nothing ran yet for a reason that passes (no answer, 5xx, the first request still running,
+ * another action in flight). A definitive answer (refused, bad input, not allowed) rotates the
+ * key: a changed request with the old key would be `idempotency_conflict`.
  */
 export function keepKeyAfter(status: number, code: string): boolean {
   if (status === 0) return true;
   if (status >= 500) return true;
-  return code === "action_in_progress" || code === "idempotency_in_progress";
+  return code === "in_progress" || code === "busy";
 }

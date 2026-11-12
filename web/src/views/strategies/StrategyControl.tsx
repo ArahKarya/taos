@@ -5,12 +5,10 @@ import type { Fact } from "../../actions/spec";
 import { apiU3 } from "../../api/endpointsU3";
 import { qk } from "../../api/keys";
 import { qkU2 } from "../../api/queriesU2";
-import { useActionState } from "../../api/queriesU3";
 import type { Mode } from "../../api/types";
 import { fmt } from "../../i18n";
 import { u3 } from "../../i18n/u3";
 import { Pane } from "../../ui/Pane";
-import { Tag } from "../../ui/Tag";
 
 const t = u3.strategy;
 
@@ -21,36 +19,37 @@ interface Props {
   mode: Mode | null;
 }
 
-/** Pause (risk-reducing, one confirm) / continue (risk-increasing: typed name + reason). */
+/**
+ * Pause = status `watch` (risk-reducing, one confirm); continue = back to `active` (risk-
+ * increasing, typed name), only for a pause made from the web (the daemon checks).
+ */
 export function StrategyControl({ profile, name, status, mode }: Props) {
   const actions = useActions();
-  const actor = useActor();
-  const st = useActionState(profile);
-  const paused = st.data?.data.paused_strategies?.includes(name) ?? false;
-  const invalidate = [qkU2.strategy(profile, name), qk.strategies(profile), ["u3", "action-state", profile], ["u2", "audit", profile]] as const;
+  const actor = useActor(profile);
+  const invalidate = [qkU2.strategy(profile, name), qk.strategies(profile), ["u2", "audit", profile]] as const;
   const facts: Fact[] = [
     { label: u3.dialog.profile, value: profile },
     { label: u3.dialog.mode, value: (mode ?? "?").toUpperCase(), tone: mode === "live" ? "danger" : mode === "live_micro" ? "warn" : undefined },
     { label: u3.dialog.strategy, value: `${name} · ${status}` },
   ];
   const pause = () =>
-    actions.open({ kind: "strategy_pause", profile, mode, title: fmt(t.titlePause, { name }), effect: fmt(t.effectPause, { name }), facts, confirmLabel: t.pause, run: (a) => apiU3.strategyPause(profile, name, a), invalidate });
-  const resume = () =>
-    actions.open({ kind: "strategy_resume", profile, mode, title: fmt(t.titleResume, { name }), effect: fmt(t.effectResume, { name }), facts, confirmLabel: t.resume, run: (a) => apiU3.strategyResume(profile, name, a), invalidate });
-  const disabled = !actor.canAct || st.isPending;
+    actions.open({ kind: "strategy-pause", profile, mode, title: fmt(t.titlePause, { name }), effect: fmt(t.effectPause, { name }), facts, confirmLabel: t.pause, run: (a) => apiU3.strategyPause(profile, name, a), invalidate });
+  const unpause = () =>
+    actions.open({ kind: "strategy-unpause", profile, mode, title: fmt(t.titleUnpause, { name }), effect: fmt(t.effectUnpause, { name }), facts, confirmLabel: t.unpause, run: (a) => apiU3.strategyUnpause(profile, name, a), invalidate });
   return (
-    <Pane title={t.control} id="strategy-control" aside={paused ? <Tag kind="warn" label={t.paused.toUpperCase()} /> : null}>
+    <Pane title={t.control} id="strategy-control">
       <div className="flex flex-wrap items-center gap-x-2 gap-y-[0.25lh]">
-        {paused ? (
-          <button type="button" className="btn" disabled={disabled} onClick={resume}>
-            {t.resume}…
-          </button>
-        ) : (
-          <button type="button" className="btn btn-outline-danger" disabled={disabled} onClick={pause}>
+        {status === "active" ? (
+          <button type="button" className="btn btn-outline-danger" disabled={!actor.canAct} onClick={pause}>
             {t.pause}…
           </button>
-        )}
-        <span className="text-muted">{paused ? t.pausedNote : t.runningNote}</span>
+        ) : null}
+        {status === "watch" ? (
+          <button type="button" className="btn" disabled={!actor.canAct} onClick={unpause}>
+            {t.unpause}…
+          </button>
+        ) : null}
+        <span className="text-muted">{status === "active" ? t.activeNote : status === "watch" ? t.watchNote : fmt(t.otherNote, { status })}</span>
       </div>
       <Identity actor={actor} className="mt-[0.25lh]" />
     </Pane>

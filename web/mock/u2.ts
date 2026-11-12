@@ -152,7 +152,7 @@ export function audit(def: ProfileDef, now: number): AuditEvent[] {
   return [...rows, ...older].map(({ minsAgo, ...e }) => ({ ...e, profile: def.name, at: iso(now - minsAgo * MIN) }));
 }
 
-export const AUDIT_KINDS = ["guardian", "kill_switch", "memory_proposal", "operator_order", "pipeline_run", "reconciliation", "risk_config", "strategy_curation", "strategy_review", "tx_fee_waiver", "webhook_session"];
+export const AUDIT_KINDS = ["guardian", "kill_switch", "memory_proposal", "operator_order", "pipeline_run", "reconciliation", "risk_config", "strategy_curation", "strategy_review", "tx_fee_waiver", "web_action", "webhook_session"];
 
 const PLAYBOOK = `# {name}
 

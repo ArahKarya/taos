@@ -1,6 +1,6 @@
 import { useSearchParams } from "react-router";
 import { ApiError } from "../../api/client";
-import { useLlmCosts, useOverview, usePipeline } from "../../api/queries";
+import { useJobs, useLlmCosts, useOverview, usePipeline } from "../../api/queries";
 import { useCurrentProfile } from "../../app/profile";
 import { RunPipeline } from "./RunPipeline";
 import { usePipelineRun } from "../../api/queriesU2";
@@ -162,6 +162,9 @@ function Selected({ profile, id }: { profile: string; id: string }) {
 
 export function PipelinePane({ profile }: { profile: string }) {
   const q = usePipeline(profile);
+  // Only pipelines scheduled in config can be run from the web (scheduler jobs named pipeline-<name>).
+  const jobs = useJobs(profile).data?.items ?? [];
+  const scheduled = [...new Set(jobs.filter((j) => j.name.startsWith("pipeline-")).map((j) => j.name.slice("pipeline-".length)))];
   const { pollS } = useCurrentProfile();
   const mode = useOverview(profile, pollS).data?.data.mode ?? null;
   const [params, setParams] = useSearchParams();
@@ -176,7 +179,7 @@ export function PipelinePane({ profile }: { profile: string }) {
     <Pane title={t.board} id="pipeline">
       {q.isPending ? <Skeleton lines={5} /> : null}
       {q.error ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
-      {board?.available ? <RunPipeline profile={profile} mode={mode} names={[...new Set(board.runs.map((r) => r.name))]} onQueued={(id) => (id ? select(id) : undefined)} /> : null}
+      {board?.available ? <RunPipeline profile={profile} mode={mode} names={scheduled} onQueued={(id) => (id ? select(id) : undefined)} /> : null}
       {board && !board.available ? <NotAvailable>{board.note ?? t.runsEmpty}</NotAvailable> : null}
       {board?.available && board.runs.length === 0 ? <Empty>{t.runsEmpty}</Empty> : null}
       {board?.available && board.runs.length > 0 ? (
