@@ -1246,8 +1246,19 @@ profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.so
 koneksi). Skrip provisi tidak pernah membaca/mengubah isi `.env` atau kunci (hanya
 `chmod go-rwx`), tidak memberi grup hak tulis apa pun, dan membiarkan `market.duckdb`/`rpc.sock`
 privat. Mode token: `dashboard.token` menjadi milik `taos-dash` (600). Kunci TLS
-(`dashboard.tls_key`) harus milik `taos-dash` (600): `sudo chown taos-dash: /var/lib/taos/tls/*`
-dan sesuaikan hook `deploy/acme/deploy.sh` bila memakai certbot.
+(`dashboard.tls_key`) harus milik `taos-dash` (600) dan foldernya harus bisa dimasuki `taos-dash`
+(folder `/var/lib/taos/tls` dari langkah TLS di atas berizin 700 milik `taos`: dashboard gagal
+start dengan "cannot read TLS certificate ... Permission denied"):
+
+```bash
+sudo chown taos-dash: /var/lib/taos/tls/fullchain.pem /var/lib/taos/tls/privkey.pem
+sudo chmod 755 /var/lib/taos/tls            # kunci tetap 600; sertifikat publik 644
+```
+
+`taos doctor` (sebagai `taos`) lalu menilai kunci untuk `taos-dash` tanpa membacanya; masalah
+TLS dashboard hanya `warn` dan tidak menghentikan `taos-run@`. Bila memakai certbot, jalankan
+hook `deploy/acme/deploy.sh` dengan `TAOS_TLS_OWNER=taos-dash` (mis. `Environment=` di unit
+certbot atau baris `export` di skrip pembungkus hook).
 
 Kenapa SQLite tetap jalan tanpa hak tulis: `-wal`/`-shm` mewarisi izin DB (0640) dan SQLite
 membaca indeks WAL yang hanya-baca di memori; saat daemon berhenti (tanpa `-wal`) dashboard
