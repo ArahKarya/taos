@@ -32,7 +32,15 @@ def test_tailnet_mode_refuses_non_tailscale_bind_even_with_flags(bind: str) -> N
 
 
 @pytest.mark.parametrize("bind", ["127.0.0.1", "100.101.1.2", "::1"])
-def test_tailnet_mode_allows_loopback_and_tailscale_bind(bind: str) -> None:
+def test_tailnet_mode_allows_loopback_and_tailscale_bind(
+    bind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gladi Linux: di Linux pemeriksaan antarmuka benar-benar berjalan (netif), dan 100.101.1.2
+    # tidak ada di mesin test -> DashboardError. Antarmuka Tailscale ditiru; aturannya sendiri
+    # diuji di tests/unit/dashboard/test_netif.py.
+    monkeypatch.setattr(
+        "taos.dashboard.netif.list_ipv4_interfaces", lambda: {"tailscale0": "100.101.1.2"}
+    )
     make_profile("demo", token=None, config=TAILNET)
 
     assert prepare(DashboardOptions(profiles=("demo",), bind=bind)).host == bind
