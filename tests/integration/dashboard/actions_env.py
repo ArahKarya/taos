@@ -27,7 +27,7 @@ from taos.llm.types import NormalizedResponse, Usage
 from taos.run import serve_ui_rpc
 from taos.runtime import TradingRuntime, build_paper_runtime
 from taos.tailnet.whois import WhoisCache, socket_lookup
-from taos.webactions.chat import WebChannel
+from taos.webactions.chat import WebChannel, web_factory_for
 from taos.webactions.wiring import WebActions, WebParts, build_web_actions
 from tests.fake_localapi import FakeLocalApi, fake_localapi, whois_body
 from tests.integration.dashboard.test_server import serving
@@ -157,7 +157,7 @@ def _model() -> ScriptedModelClient:
 
 
 @contextmanager
-def rig(config: str = CONFIG, *, with_desk: bool = True) -> Iterator[Rig]:
+def rig(config: str = CONFIG, *, with_desk: bool = True, web_desk: bool = True) -> Iterator[Rig]:
     with short_home(), ExitStack() as stack:
         paths = _profile(config)
         runtime = build_paper_runtime(PROFILE, source=FakeSource(), with_cache=False)
@@ -167,8 +167,11 @@ def rig(config: str = CONFIG, *, with_desk: bool = True) -> Iterator[Rig]:
         channel = WebChannel(paths.state_db)
         desk = None
         if with_desk:
-            desk = AgentDesk(build_agent_factory(runtime, loaded, model), channel.send,
-                             runtime=runtime, config=loaded, placeholder=channel)  # fmt: skip
+            desk = AgentDesk(
+                build_agent_factory(runtime, loaded, model), channel.send, runtime=runtime,
+                config=loaded, placeholder=channel,
+                factory_for=web_factory_for(runtime, loaded, model) if web_desk else None,
+            )  # fmt: skip
             channel.session_of = desk.session_of
             desk.start()
             stack.callback(desk.stop)

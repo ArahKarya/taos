@@ -60,7 +60,7 @@ from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_ind
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
-from taos.webactions.chat import WebChannel
+from taos.webactions.chat import WebChannel, web_factory_for
 from taos.webactions.wiring import WebParts, build_web_actions, web_enabled
 from taos.webhook.wiring import serve_webhook
 
@@ -414,11 +414,16 @@ def _agent_desk(
     reviewer = _reviewer(paths, config, runtime, model)
     # Giliran dari webhook (B54): agent hanya-baca terpisah, tidak pernah toolset trade.
     restricted = build_agent_factory(runtime, config, model, toolsets=restricted_toolsets(config))
+    # Review M2: chat web memakai toolset sendiri (tanpa trade/delegate/skill secara bawaan).
+    factory_for = (
+        web_factory_for(runtime, config, model) if isinstance(adapter, WebChannel) else None
+    )
     desk = AgentDesk(
         factory, adapter.send, runtime=runtime, config=config,
         after_turn=reviewer.on_turn if reviewer is not None else None,
         restricted_factory=restricted,
         placeholder=adapter,  # "Thinking..." diedit menjadi jawaban (FR-GW-01)
+        factory_for=factory_for,
     )  # fmt: skip
     if isinstance(adapter, WebChannel):
         adapter.session_of = desk.session_of

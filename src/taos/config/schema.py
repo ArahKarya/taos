@@ -632,6 +632,15 @@ class DashboardConfig(BaseModel):
         default=Path("/var/run/tailscale/tailscaled.sock"),
         description="socket LocalAPI tailscaled untuk `whois` (path absolut)",
     )
+    # U3 review M2: chat web punya toolset sendiri (irisan dengan toolset Telegram), tanpa
+    # trade kecuali diizinkan eksplisit; delegate/skill tidak pernah untuk web.
+    chat_toolsets: tuple[GatewayToolset, ...] = Field(
+        default=("market", "account", "journal", "memory"),
+        description="toolset chat operator dari web (irisan dengan gateway.telegram.toolsets)",
+    )
+    chat_allow_trade: bool = Field(
+        default=False, description="izinkan toolset 'trade' di chat web (usulan tetap lewat Risk)"
+    )
 
     @model_validator(mode="after")
     def _operators_valid(self) -> Self:
@@ -643,6 +652,15 @@ class DashboardConfig(BaseModel):
                 raise ValueError(f"dashboard.operator_nodes: {node!r} is not a node StableID")
         if not self.tailscale_socket.is_absolute():
             raise ValueError("dashboard.tailscale_socket must be an absolute path")
+        banned = sorted(set(self.chat_toolsets) & {"delegate", "skill"})
+        if banned:
+            raise ValueError(
+                f"dashboard.chat_toolsets: {', '.join(banned)} are not allowed for web chat"
+            )
+        if "trade" in self.chat_toolsets and not self.chat_allow_trade:
+            raise ValueError(
+                "dashboard.chat_toolsets: 'trade' needs dashboard.chat_allow_trade: true"
+            )
         return self
 
     @model_validator(mode="after")

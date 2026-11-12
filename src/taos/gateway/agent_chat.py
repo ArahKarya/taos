@@ -158,8 +158,11 @@ class AgentDesk:
         after_turn: Callable[[], object] | None = None,
         placeholder: MessageChannel | None = None,
         restricted_factory: AgentFactory | None = None,
+        factory_for: Callable[[int], AgentFactory | None] | None = None,
     ) -> None:
         self._factory = factory
+        # U3 review M2: chat tertentu (web) memakai factory dengan toolset sendiri.
+        self._factory_for = factory_for
         self._restricted_factory = restricted_factory
         # Jalur webhook terpisah, satu slot: tidak pernah mengambil tempat pesan operator.
         self._restricted: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=1)
@@ -365,7 +368,8 @@ class AgentDesk:
                     old.end_session()  # `/new`: + hook memori on_session_end
             agent = self._agents.get(chat)
         if agent is None:
-            agent = self._factory(store)
+            special = self._factory_for(chat) if self._factory_for is not None else None
+            agent = (special or self._factory)(store)
             with self._lock:
                 self._agents[chat] = agent
         return agent

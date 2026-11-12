@@ -10,7 +10,7 @@ from taos.config.schema import TaosConfig
 from taos.runtime import TradingRuntime
 from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
 from taos.webactions.board_memory import BoardMemoryActions
-from taos.webactions.chat import ChatActions, Desk, WebChannel
+from taos.webactions.chat import ChatActions, Desk, WebChannel, web_toolsets
 from taos.webactions.emergency import EmergencyActions
 from taos.webactions.service import ActionService, Handler
 from taos.webactions.store import ActionStore
@@ -62,7 +62,8 @@ def build_web_actions(
     jobs.recover()
     stack.callback(jobs.close)
     channel = parts.channel or WebChannel(paths.state_db)
-    chat = ChatActions(channel, parts.desk)
+    chat = ChatActions(channel, parts.desk, toolsets=web_toolsets(config),
+                       allow_trade=config.dashboard.chat_allow_trade)  # fmt: skip
     executors = {
         **EmergencyActions(runtime, config, interrupt=parts.interrupt).executors(),
         **StrategyStatusActions(paths, store, on_change=parts.on_status_change).executors(),
