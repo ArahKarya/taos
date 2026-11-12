@@ -81,20 +81,18 @@ def build_argv(profile: str, params: dict[str, object]) -> list[str]:
     return argv
 
 
-def _limits() -> None:  # pragma: no cover - berjalan di proses anak sebelum exec
-    import resource  # noqa: PLC0415
-
-    os.nice(NICE)
-    with contextlib.suppress(ValueError, OSError):
-        resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_S, CPU_LIMIT_S + 10))
-    with contextlib.suppress(ValueError, OSError):
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+def limited_argv(argv: Sequence[str]) -> list[str]:
+    """Review M5: tanpa `preexec_fn` (kode Python antara fork dan exec di daemon multithread).
+    Batas dipasang oleh interpreter baru (`child_limits`), yang lalu exec perintah aslinya."""
+    limits = [str(CPU_LIMIT_S), str(MEMORY_LIMIT), str(NICE)]
+    return [sys.executable, "-m", "taos.webactions.child_limits", *limits, "--", *argv]
 
 
 def spawn_child(argv: Sequence[str], env: dict[str, str]) -> Child:
+    # start_new_session = setsid() di C setelah fork: grup proses sendiri untuk killpg.
     return subprocess.Popen(  # noqa: S603 - argv dari parameter tervalidasi, tanpa shell
-        list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        env=env, start_new_session=True, preexec_fn=_limits,  # noqa: PLW1509
+        limited_argv(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env, start_new_session=True, close_fds=True,
     )  # fmt: skip
 
 
