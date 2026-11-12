@@ -8,7 +8,7 @@
  */
 import type { AuditEvent } from "../src/api/typesU2";
 import type { ActionResult, ActionState, BacktestJob, ChatMessage, FeeToWaive, MemoryProposal, ResumeRule } from "../src/api/typesU3";
-import type { KillSwitch } from "../src/api/types";
+import type { KillSwitch, PipelineRun } from "../src/api/types";
 import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
 
@@ -40,6 +40,7 @@ interface ProfileState {
   proposals: MemoryProposal[];
   fees: FeeToWaive[];
   chat: ChatMessage[];
+  runs: PipelineRun[];
 }
 
 const MIN = 60_000;
@@ -79,6 +80,7 @@ function initial(def: ProfileDef, now: number): ProfileState {
       { id: `mp-${def.seed}b`, target: "agent_notes", entry: "funding on HL flips around 07:00 WIB; avoid opening carry trades in the hour before", created_at: iso(now - 130 * MIN), source_session: null },
     ],
     fees: [{ tx_id: "4Zp9mQ", venue: "solana-main", fee: "0.000105", fee_asset: "SOL", failed_at: iso(now - 95 * MIN), error: "slippage tolerance exceeded" }],
+    runs: [],
     chat: [
       { id: "c1", role: "operator", text: "status singkat?", at: iso(now - 40 * MIN), author: "telegram", channel: "telegram" },
       { id: "c2", role: "agent", text: "Equity naik 0.4% hari ini. 2 posisi terbuka, tidak ada alert kritis. Strategi momentum menunggu sinyal 15m berikutnya.", at: iso(now - 40 * MIN + 9000), author: null, channel: "telegram" },
@@ -121,6 +123,10 @@ export function resetU3(): void {
 /** Kill state overlay for overview/stream (the U1 mock builds overviews from static defs). */
 export function killOverlay(profile: string): KillSwitch | null {
   return state.get(profile)?.kill ?? null;
+}
+
+export function runsOverlay(profile: string): PipelineRun[] {
+  return state.get(profile)?.runs ?? [];
 }
 
 export function auditOverlay(profile: string): AuditEvent[] {
@@ -269,6 +275,8 @@ function act(req: ActionReq, kind: string): ActionOut {
       if (!/^[a-z0-9-]{1,64}$/.test(name)) return no(400, "bad_request");
       seq += 1;
       const runId = `run-u3-${seq}`;
+      const task = (id: string, key: string, kind: string) => ({ id, key, kind, status: "pending", attempts: 0, max_attempts: 3, error: null });
+      st.runs = [{ id: runId, name, trigger: `web:${MOCK_IDENTITY.login}`, status: "pending", created_at: iso(now), counts: { pending: 3 }, tasks: [task("w1", "scan", "market_scan"), task("w2", "brief", "analyst_brief"), task("w3", "final", "synthesis")] }, ...st.runs];
       return okOut(kind, "pipeline_enqueued", audit(st, req.profile, "pipeline_run", "pipeline_run_started", { name, trigger_kind: "web", status: "queued" }), { run_id: runId });
     }
     case "backtest_start":

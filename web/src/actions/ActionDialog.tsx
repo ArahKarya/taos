@@ -158,7 +158,9 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
           <h2 id={ids.title} className="title-text m-0 text-[1em]">
             {d.title} · {spec.title}
           </h2>
-          <span className="title-aside">{d.esc}</span>
+          <button type="button" className="title-aside focus-inset cursor-pointer border-0 bg-transparent font-[inherit] hover:text-bright" onClick={onClose} aria-label={d.cancel}>
+            <span className="max-md:hidden">{d.esc} </span>[×]
+          </button>
         </div>
         <LiveBand mode={spec.mode} />
         <dl className="kv m-0 mb-[0.5lh] [&_dd]:text-left">
@@ -178,7 +180,39 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
           </>
         ) : null}
         <Identity actor={actor} className="mb-[0.5lh]" />
-        {policy.reason !== "none" ? (
+        {policy.typed && phase.s !== "ok" ? (
+          <div className="mb-[0.5lh]">
+            <label htmlFor={ids.typed} className="block text-muted">
+              {d.typePrompt}: <span className="font-bold whitespace-nowrap text-bright">{spec.profile}</span>
+            </label>
+            <div className="prompt-field" data-ok={typedOk ? "true" : undefined}>
+              <span className="text-pri font-bold" aria-hidden="true">
+                &gt;
+              </span>
+              <input
+                id={ids.typed}
+                data-autofocus={focusTyped ? "" : undefined}
+                className="prompt-input"
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                readOnly={phase.s === "pending"}
+                aria-invalid={typed.length > 0 && !typedOk}
+                aria-describedby={`${ids.typed}-hint`}
+              />
+              <span aria-hidden="true" className={typedOk ? "text-profit" : "text-muted"}>
+                {typedOk ? "✓" : " "}
+              </span>
+            </div>
+            <p id={`${ids.typed}-hint`} className={`m-0 ${typed.length > 0 && !typedOk ? "text-warn" : "text-muted"}`}>
+              {typed.length > 0 && !typedOk ? d.typeMismatch : typedOk ? "" : fmt(d.typeHint, { profile: spec.profile })}
+            </p>
+          </div>
+        ) : null}
+        {policy.reason !== "none" && phase.s !== "ok" ? (
           <div className="mb-[0.5lh]">
             <label htmlFor={ids.reason} className="block text-muted">
               {policy.reason === "required" ? d.reason : d.reasonOptional}
@@ -195,44 +229,12 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
                 maxLength={REASON_MAX}
                 onChange={(e) => setReason(e.target.value)}
                 autoComplete="off"
-                disabled={phase.s === "ok"}
+                readOnly={phase.s === "pending"}
                 aria-describedby={`${ids.reason}-hint`}
               />
             </div>
             <p id={`${ids.reason}-hint`} className="m-0 text-muted">
               {policy.reason === "required" ? fmt(d.reasonHint, { min: REASON_MIN }) : d.reasonHintOptional}
-            </p>
-          </div>
-        ) : null}
-        {policy.typed ? (
-          <div className="mb-[0.5lh]">
-            <label htmlFor={ids.typed} className="block text-muted">
-              {d.typePrompt}: <span className="font-bold text-bright">{spec.profile}</span>
-            </label>
-            <div className="prompt-field" data-ok={typedOk ? "true" : undefined}>
-              <span className="text-pri font-bold" aria-hidden="true">
-                &gt;
-              </span>
-              <input
-                id={ids.typed}
-                data-autofocus={focusTyped ? "" : undefined}
-                className="prompt-input"
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                autoComplete="off"
-                autoCapitalize="none"
-                autoCorrect="off"
-                spellCheck={false}
-                disabled={phase.s === "ok"}
-                aria-invalid={typed.length > 0 && !typedOk}
-                aria-describedby={`${ids.typed}-hint`}
-              />
-              <span aria-hidden="true" className={typedOk ? "text-profit" : "text-muted"}>
-                {typedOk ? "✓" : " "}
-              </span>
-            </div>
-            <p id={`${ids.typed}-hint`} className="m-0 text-muted">
-              {typed.length > 0 && !typedOk ? d.typeMismatch : fmt(d.typeHint, { profile: spec.profile })}
             </p>
           </div>
         ) : null}
@@ -246,7 +248,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
             </span>
           ) : null}
           <button ref={phase.s === "ok" ? closeBtn : undefined} type="button" className="btn" onClick={onClose}>
-            {phase.s === "ok" ? d.close : d.cancel} <span className="text-muted">esc</span>
+            {phase.s === "ok" ? d.close : d.cancel} <span className="text-muted max-md:hidden">esc</span>
           </button>
           {phase.s !== "ok" ? (
             <button

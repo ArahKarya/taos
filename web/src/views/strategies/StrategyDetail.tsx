@@ -1,7 +1,10 @@
 import { Fragment } from "react";
 import { Link } from "react-router";
 import { ApiError } from "../../api/client";
-import { useRisk } from "../../api/queries";
+import { useOverview, useRisk } from "../../api/queries";
+import { useCurrentProfile } from "../../app/profile";
+import { BacktestPane } from "./BacktestPane";
+import { StrategyControl } from "./StrategyControl";
 import { useStrategyDecisions, useStrategyDetail, useStrategySignals, useStrategyTrades } from "../../api/queriesU2";
 import type { Signal, Trade } from "../../api/types";
 import type { StrategyDetail, StrategyRule, StrategySignalRule } from "../../api/typesU2";
@@ -286,6 +289,8 @@ function Recent({ profile, name }: { profile: string; name: string }) {
 
 export function StrategyDetailView({ profile, name }: { profile: string; name: string }) {
   const q = useStrategyDetail(profile, name);
+  const { pollS } = useCurrentProfile();
+  const mode = useOverview(profile, pollS).data?.data.mode ?? null;
   if (q.isPending) return <Skeleton lines={10} width={70} />;
   if (q.error instanceof ApiError && q.error.status === 404) return <NotAvailable>{t.notFound}</NotAvailable>;
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
@@ -295,6 +300,7 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
       <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Spec d={d} />
         <div className="flex min-w-0 flex-col gap-[0.25lh]">
+          <StrategyControl profile={profile} name={d.name} status={d.status} mode={mode} />
           <Rules d={d} />
           <Overrides profile={profile} d={d} />
         </div>
@@ -303,11 +309,9 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
         <Playbook d={d} />
         <div className="flex min-w-0 flex-col gap-[0.25lh]">
           <CurationPane d={d} />
-          <Pane title={t.backtest} id="backtest">
-            <NotAvailable>{fmt(t.backtestNa, { name: d.name, profile })}</NotAvailable>
-          </Pane>
         </div>
       </div>
+      <BacktestPane profile={profile} name={d.name} mode={mode} />
       <Recent profile={profile} name={name} />
     </>
   );

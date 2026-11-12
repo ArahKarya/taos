@@ -75,7 +75,7 @@ dialog.action-dialog .pane-title {
   align-items: center;
   gap: 1ch;
   border-bottom: 1px solid var(--line-strong);
-  min-height: 2lh;
+  min-height: 1.6lh;
 }
 .prompt-field:focus-within {
   border-bottom-color: var(--pri);

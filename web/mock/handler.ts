@@ -9,7 +9,7 @@
  */
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
-import { actionState, auditOverlay, BACKTEST_LIMITS, backtestsOf, chatReply, handleAction, killOverlay, MOCK_IDENTITY, resetU3, u3State } from "./u3";
+import { actionState, auditOverlay, runsOverlay, BACKTEST_LIMITS, backtestsOf, chatReply, handleAction, killOverlay, MOCK_IDENTITY, resetU3, u3State } from "./u3";
 import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
 
 export interface MockRequest {
@@ -180,7 +180,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "jobs":
       return empty ? fail(503, "unavailable", "state.db does not exist yet") : page(data.jobs, q);
     case "pipeline":
-      return ok(empty ? { available: false, note: "board not created yet", runs: [], breakers: [], proposal: null } : data.pipeline, { limit: 10, next_cursor: null });
+      return ok(empty ? { available: false, note: "board not created yet", runs: [], breakers: [], proposal: null } : { ...data.pipeline, runs: [...runsOverlay(name), ...data.pipeline.runs].slice(0, 10) }, { limit: 10, next_cursor: null });
     case "llm-costs":
       return ok(empty ? { ...data.llm, total_usd: "0", calls: 0, by_day: [], by_model: [], by_task: [] } : data.llm);
     case "kill-switch":
@@ -218,7 +218,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "research":
       return ok(empty ? { channels: [], budget: { max_calls: 20, window_minutes: 15, web_search: false }, state_available: false, event_feeds: [] } : research(data.def, startedAt));
     default:
-      return fail(404, "not_found", "not found");
+      return u3Read(name, rest, q, empty);
   }
 }
 
@@ -252,7 +252,7 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
   const run = /^pipeline\/runs\/([^/]+)$/.exec(rest);
   if (run?.[1]) {
     if (empty) return fail(503, "unavailable", "state.db does not exist yet");
-    const found = data.pipeline.runs.find((r) => r.id === decodeURIComponent(run[1] as string));
+    const found = [...runsOverlay(name), ...data.pipeline.runs].find((r) => r.id === decodeURIComponent(run[1] as string));
     return found ? ok(pipelineRun(found)) : fail(404, "not_found", "not found");
   }
   if (rest === "agent/sessions") {
