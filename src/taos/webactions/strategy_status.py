@@ -56,8 +56,12 @@ class StrategyStatusActions:
             and (resumed is None or resumed[0] < paused[0])
             and not self._curated_since(name, paused[0])
         )
-        if not still:
+        if not still or paused is None:
             raise Refused("not_paused", f"strategy {name} is not paused from the web")
+        # Review L5: hanya file yang persis sama dengan hasil pause web (sha256) yang dibalik.
+        current = hashlib.sha256(strategy.path.read_bytes()).hexdigest()
+        if paused[1].get("sha256") != current:
+            raise Refused("file_changed", f"{name} changed after the web pause; edit it by hand")
         return self._apply(strategy, "active", "unpaused")
 
     def _find(self, name: str) -> Strategy:
@@ -91,6 +95,7 @@ class StrategyStatusActions:
             self._on_change(strategy.spec.name, status)
         result: dict[str, object] = {
             "strategy": strategy.spec.name, "status_before": before, "status_after": status,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         }  # fmt: skip
         return Outcome("done", code, result)
 

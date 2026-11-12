@@ -135,16 +135,19 @@ class ActionStore:
             )  # fmt: skip
         return action_id
 
-    def latest(self, action: str, strategy: str) -> tuple[str, str] | None:
-        """(created_at, result_code) aksi `action` terakhir yang berhasil untuk strategi ini."""
+    def latest(self, action: str, strategy: str) -> tuple[str, dict[str, object]] | None:
+        """(created_at, result) aksi `action` terakhir yang berhasil untuk strategi ini."""
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT created_at, result_code FROM ui_actions WHERE action = ?"
+                "SELECT created_at, result FROM ui_actions WHERE action = ?"
                 " AND status = 'done' AND json_extract(result, '$.strategy') = ?"
                 " ORDER BY created_at DESC LIMIT 1",
                 (action, strategy),
             ).fetchone()
-        return (str(row[0]), str(row[1])) if row else None
+        if row is None:
+            return None
+        loaded: object = json.loads(row[1]) if row[1] else {}
+        return str(row[0]), cast("dict[str, object]", loaded) if isinstance(loaded, dict) else {}
 
 
 def _suppress(conn: sqlite3.Connection, key: tuple[str, str, str], who: Who, now: datetime) -> str:
