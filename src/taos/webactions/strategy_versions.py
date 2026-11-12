@@ -1,7 +1,8 @@
 """Tabel `strategy_versions` (state.db, U4b, B62): riwayat terbatas SKILL.md dari web.
 
-Ditulis daemon saja; dashboard membaca `mode=ro` untuk daftar versi, diff, dan pulihkan. Maksimal
-`KEEP` baris per strategi: yang tertua dipangkas di tiap tulisan.
+Ditulis daemon saja; dashboard membaca `mode=ro` untuk daftar versi, diff, dan pulihkan. Per
+strategi: `KEEP` baris `staged` dan `KEEP` baris created/saved/restored (yang tertua dipangkas di
+tiap tulisan); `activated`/`baseline`/`archived` tidak pernah dipangkas (review L5).
 """
 
 import hashlib
@@ -23,6 +24,23 @@ Kind = Literal["baseline", "created", "saved", "staged", "activated", "archived"
 _COLUMNS = (
     "id, name, sha256, kind, status, bytes, content, login, action_id, base_sha256, created_at"
 )
+
+
+# Review L5: jejak yang tidak pernah dipangkas (apa yang benar-benar aktif, isi sebelum web, dan
+# arsip); `staged` punya kuota sendiri agar banjir draf tidak menggeser versi tersimpan.
+PROTECTED = ("activated", "baseline", "archived")
+_BUCKETS = ("kind = 'staged'",
+            f"kind NOT IN ('staged', {', '.join(repr(k) for k in PROTECTED)})")  # fmt: skip
+
+
+def _prune(conn: sqlite3.Connection, name: str) -> None:
+    for clause in _BUCKETS:
+        conn.execute(
+            f"DELETE FROM strategy_versions WHERE name = ? AND {clause} AND id NOT IN"  # noqa: S608
+            f" (SELECT id FROM strategy_versions WHERE name = ? AND {clause}"
+            " ORDER BY id DESC LIMIT ?)",
+            (name, name, KEEP),
+        )
 
 
 @dataclass(frozen=True)
@@ -79,11 +97,7 @@ class VersionStore:
                  content, author.login, author.action_id, base_sha256,
                  self._clock().isoformat()),
             )  # fmt: skip
-            conn.execute(
-                "DELETE FROM strategy_versions WHERE name = ? AND id NOT IN (SELECT id FROM"
-                " strategy_versions WHERE name = ? ORDER BY id DESC LIMIT ?)",
-                (name, name, KEEP),
-            )
+            _prune(conn, name)
             return int(cursor.lastrowid or 0)
 
     def ensure_baseline(self, name: str, content: str, author: Author) -> None:
