@@ -119,8 +119,13 @@ def test_app_respects_host_allowlist(url: str) -> None:
     assert response.status_code == 421
 
 
-def test_classic_page_is_unchanged(url: str) -> None:
-    response = httpx.get(url + "/")
+def test_classic_page_moves_to_legacy_when_a_build_exists(url: str) -> None:
+    # Keputusan operator (B58): dengan build SPA, `/` mengalihkan ke /app/; halaman lama di /legacy
+    # dengan auth dan CSP yang sama seperti dulu.
+    root = httpx.get(url + "/", follow_redirects=False)
+    legacy = httpx.get(url + "/legacy")
 
-    assert response.status_code == 401
-    assert "default-src 'none'" in response.headers["content-security-policy"]
+    assert root.status_code == 302
+    assert root.headers["location"] == "/app/"
+    assert legacy.status_code == 401
+    assert "default-src 'none'" in legacy.headers["content-security-policy"]

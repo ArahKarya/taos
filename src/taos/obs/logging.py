@@ -29,7 +29,16 @@ _PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Hex 64 (private key) sudah tercakup pola alfanumerik, tetapi dicantumkan agar niatnya jelas.
     (re.compile(r"\b[0-9a-fA-F]{64}\b"), REDACTED),
     (re.compile(r"\b[A-Za-z0-9]{32,}\b"), REDACTED),
-)
+    # B58: token Telegram di path (`/bot123:ABC.../`) dan nilai rahasia di query URL.
+    (re.compile(r"(?i)/bot\d+:[A-Za-z0-9_\-]+"), f"/bot{REDACTED}"),
+    (re.compile(r"(?i)([?&](?:token|key|secret|signature|password|api_?key)=)[^&\s\"']+"),
+     rf"\1{REDACTED}"),
+    # Token dengan `_`/`-` (mis. token_urlsafe): >= 32 karakter, memuat huruf dan angka.
+    # UUID kanonik (id sesi/order) bukan rahasia dan tidak disensor.
+    (re.compile(r"(?<![A-Za-z0-9_\-])(?![0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}"
+                r"-[0-9a-fA-F]{12}(?![A-Za-z0-9_\-]))(?=[A-Za-z0-9_\-]*\d)(?=[A-Za-z0-9_\-]*[A-Za-z])"
+                r"[A-Za-z0-9_\-]{32,}(?![A-Za-z0-9_\-])"), REDACTED),
+)  # fmt: skip
 
 _session_id: ContextVar[str] = ContextVar("taos_session_id", default=NO_SESSION)
 _secrets_lock = threading.Lock()

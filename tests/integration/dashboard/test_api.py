@@ -176,9 +176,11 @@ def test_unknown_route_and_bad_params_are_json_errors(url: str) -> None:
     bad_state = httpx.get(f"{url}/api/v1/profiles/demo/orders?state=x", headers=_auth())
 
     assert missing.status_code == 404
-    for response in (bad_limit, bad_cursor, bad_state):
+    for response in (bad_limit, bad_state):
         assert response.status_code == 400
         assert response.json()["error"]["code"] == "bad_request"
+    assert bad_cursor.status_code == 400
+    assert bad_cursor.json()["error"]["code"] == "bad_cursor"
 
 
 def test_cursor_pages_through_fills_without_overlap(url: str) -> None:

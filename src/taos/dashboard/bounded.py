@@ -33,6 +33,7 @@ from taos.dashboard.auth import client_key
 _log = logging.getLogger("taos.dashboard")
 HANDSHAKE_TIMEOUT_S = 10.0
 type ContextSource = Callable[[], ssl.SSLContext]
+type PeerFilter = Callable[[str, str], bool]  # (peer, alamat lokal socket) -> terima?
 
 
 def _cut(state: "_Conn") -> None:
@@ -83,7 +84,9 @@ class BoundedServer(ThreadingHTTPServer):
         stream_deadline_s: float | None = None,
         tls: ContextSource | None = None,
         handshake_timeout_s: float = HANDSHAKE_TIMEOUT_S,
+        peer_filter: PeerFilter | None = None,
     ) -> None:
+        self._peer_filter = peer_filter
         self._slots = threading.BoundedSemaphore(max_connections)
         self._max_per_ip = max_per_ip or max_connections
         self._deadline_s = deadline_s
@@ -116,7 +119,12 @@ class BoundedServer(ThreadingHTTPServer):
 
     def process_request(self, request: object, client_address: object) -> None:
         conn = cast("socket.socket", request)
-        key = client_key(str(cast("tuple[str, int]", client_address)[0]))
+        peer = str(cast("tuple[str, int]", client_address)[0])
+        if self._peer_filter is not None and not self._admit_peer(conn, peer):
+            # Ditolak di jalur accept: tanpa thread, tanpa parse, tanpa jawaban.
+            self.shutdown_request(conn)
+            return
+        key = client_key(peer)
         if not self._slots.acquire(blocking=False):
             self.shutdown_request(conn)
             return
@@ -130,6 +138,14 @@ class BoundedServer(ThreadingHTTPServer):
             self._leave(key)
             self._slots.release()
             raise
+
+    def _admit_peer(self, conn: socket.socket, peer: str) -> bool:
+        assert self._peer_filter is not None  # noqa: S101
+        try:
+            local = str(cast("tuple[str, int]", conn.getsockname())[0])
+        except OSError:
+            return False
+        return self._peer_filter(peer, local)
 
     def process_request_thread(self, request: object, client_address: object) -> None:
         raw = cast("socket.socket", request)
@@ -227,6 +243,7 @@ def bounded_server(  # noqa: PLR0913 - batas keamanan, keyword-only
     deadline_s: float | None = None,
     streams: StreamLimits | None = None,
     tls: ContextSource | None = None,
+    peer_filter: PeerFilter | None = None,
 ) -> BoundedServer:
     server_class = BoundedServer6 if ":" in host else BoundedServer
     limits = streams or StreamLimits()
@@ -234,5 +251,5 @@ def bounded_server(  # noqa: PLR0913 - batas keamanan, keyword-only
         (host, port), handler, max_connections=max_connections, max_per_ip=max_per_ip,
         deadline_s=deadline_s, max_streams=limits.max_streams,
         max_streams_per_ip=limits.max_streams_per_ip, stream_deadline_s=limits.deadline_s,
-        tls=tls,
+        tls=tls, peer_filter=peer_filter,
     )  # fmt: skip

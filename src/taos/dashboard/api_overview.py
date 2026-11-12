@@ -14,7 +14,7 @@ from taos.dashboard import api_journal
 from taos.dashboard.api_alerts import AlertInputs, Equity, LlmToday, alerts
 from taos.dashboard.api_journal import Json, count_open_orders, open_position_rows
 from taos.dashboard.apictx import ProfileContext
-from taos.dashboard.apijson import age_s, dec, iso
+from taos.dashboard.apijson import age_s, dec, iso, safe_text
 from taos.dashboard.daemon import DaemonReader, DaemonReadError
 from taos.journal.decimal_codec import from_db
 from taos.oms.journal import WIB, OmsJournal
@@ -110,7 +110,7 @@ def market_data(ctx: ProfileContext, reader: DaemonReader, running: bool) -> Jso
     try:
         result = reader.read(ctx.paths, "market")
     except DaemonReadError as exc:
-        return {**empty, "reason": str(exc)}
+        return {**empty, "reason": safe_text(exc)}
     return {
         "available": True,
         "reason": None,

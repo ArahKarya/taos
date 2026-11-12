@@ -6,6 +6,7 @@ yang sama dengan `?token=`/Bearer. Token tidak pernah masuk log atau jawaban.
 """
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.message import Message
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from taos.dashboard.app import DashboardApp
 
 MAX_BODY = 4096
-_SAME_SITE = {"same-origin", "none"}
+_LENGTH = re.compile(r"[0-9]{1,9}")
 
 
 @dataclass(frozen=True)
@@ -36,17 +37,25 @@ class PostRequest:
     read_body: Callable[[int], bytes]
 
 
-def same_origin(headers: Message, scheme: str) -> bool:
-    """Browser selalu mengirim salah satunya pada POST `fetch`; klien non-browser (curl) tidak
-    punya cookie korban, jadi tanpa keduanya diterima."""
+def same_origin(headers: Message, scheme: str, *, script_ok: bool = False) -> bool:
+    """POST hanya dari origin dashboard ini sendiri (dasar aksi tulis tahap berikutnya, B58).
+
+    `Origin` WAJIB dan harus persis scheme + Host (termasuk port) permintaan ini; `same-site`
+    tidak cukup. Tanpa `Origin` hanya skrip yang membawa `Authorization: Bearer` (mode token)
+    yang diterima: browser korban tidak pernah mengirim header itu ke situs lain.
+    """
     site = (headers.get("Sec-Fetch-Site") or "").strip().lower()
-    if site and site not in _SAME_SITE:
+    if site and site != "same-origin":
         return False
     origin = headers.get("Origin")
     if origin is None:
-        return True
+        return script_ok and (headers.get("Authorization") or "").lower().startswith("bearer ")
     host = (headers.get("Host") or "").strip().lower()
     return bool(host) and origin.strip().lower() == f"{scheme}://{host}"
+
+
+def _json_type(headers: Message) -> bool:
+    return (headers.get("Content-Type") or "").split(";")[0].strip().lower() == "application/json"
 
 
 def _forbidden() -> ApiError:
@@ -57,7 +66,7 @@ def _body(request: PostRequest) -> bytes:
     if request.headers.get("Transfer-Encoding"):
         raise ApiError(400, "bad_request", "chunked bodies are not accepted")
     raw = request.headers.get("Content-Length")
-    if raw is None or not raw.strip().isdigit():
+    if raw is None or not _LENGTH.fullmatch(raw.strip()):
         raise ApiError(400, "bad_request", "Content-Length is required")
     length = int(raw.strip())
     if length > MAX_BODY:
@@ -80,7 +89,7 @@ def _token(raw: bytes) -> str:
 
 
 def login(app: "DashboardApp", request: PostRequest) -> Response:
-    if not same_origin(request.headers, request.scheme):
+    if not same_origin(request.headers, request.scheme, script_ok=not app.tailnet):
         return api_error(_forbidden())
     if app.tailnet:
         return api_error(ApiError(409, "login_not_used", "login is not used in tailnet mode"))
@@ -107,8 +116,12 @@ def login(app: "DashboardApp", request: PostRequest) -> Response:
 
 
 def logout(app: "DashboardApp", request: PostRequest) -> Response:
-    if not same_origin(request.headers, request.scheme):
+    if not same_origin(request.headers, request.scheme, script_ok=not app.tailnet):
         return api_error(_forbidden())
+    if not _json_type(request.headers):
+        return api_error(
+            ApiError(415, "unsupported_media_type", "send Content-Type: application/json")
+        )
     if request.cookie_session:
         app.auth.drop_session(request.cookie_session)
     body = ok_body({"logged_out": True}, now=app.clock())

@@ -78,3 +78,38 @@ def test_cli_prints_no_login_warning_in_tailnet_mode(monkeypatch: pytest.MonkeyP
     assert result.exit_code == 0, result.output
     assert "NO login" in result.output
     assert "Tailscale" in result.output
+
+
+def test_profiles_with_differing_dashboard_settings_refuse_to_start() -> None:
+    make_profile("aaa", token=None, config=TAILNET)
+    make_profile("bbb", config="equity_allocation: 1000\n")  # auth token (bawaan)
+
+    with pytest.raises(DashboardError) as caught:
+        prepare(DashboardOptions(profiles=("aaa", "bbb")))
+
+    message = str(caught.value)
+    assert "aaa" in message
+    assert "bbb" in message
+    assert "auth" in message
+
+
+def test_unset_equals_default_when_comparing_profiles() -> None:
+    make_profile("aaa", config="equity_allocation: 1000\ndashboard:\n  port: 8787\n")
+    make_profile(
+        "bbb", config="equity_allocation: 1000\n", token="bbb-token-0123456789-abcdefghijk"
+    )
+
+    plan = prepare(DashboardOptions(profiles=("aaa", "bbb")))
+
+    assert plan.port == 8787
+
+
+def test_banner_prints_effective_settings() -> None:
+    make_profile("demo", token=None, config=TAILNET + "  trust_loopback: true\n")
+
+    lines = "\n".join(prepare(DashboardOptions(profiles=("demo",))).banner())
+
+    assert "auth=tailnet" in lines
+    assert "trust_loopback=true" in lines
+    assert "bind=127.0.0.1:8787" in lines
+    assert "tls=off" in lines

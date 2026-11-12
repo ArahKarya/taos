@@ -49,6 +49,7 @@ class DashboardApp:
     # B58: `token` (bawaan, per-profil) atau `tailnet` (identitas = alamat peer Tailscale).
     auth_mode: AuthMode = "token"
     allowed_peers: tuple[str, ...] = ()
+    trust_loopback: bool = False
 
     @property
     def tailnet(self) -> bool:
@@ -74,6 +75,7 @@ class DashboardApp:
         tls: TlsProvider | None = None,
         auth_mode: AuthMode = "token",
         allowed_peers: Sequence[str] = (),
+        trust_loopback: bool = False,
     ) -> "DashboardApp":
         """Mode token: memuat `dashboard.token` tiap profil (tanpa token = start ditolak). Mode
         tailnet: berkas token tidak dibaca sama sekali."""
@@ -95,6 +97,7 @@ class DashboardApp:
             tls=tls,
             auth_mode=auth_mode,
             allowed_peers=tuple(allowed_peers),
+            trust_loopback=trust_loopback,
         )
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:

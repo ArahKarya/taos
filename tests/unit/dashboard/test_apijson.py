@@ -75,3 +75,19 @@ def test_page_next_cursor_only_when_more_rows() -> None:
     assert decode_cursor("k", full.next_cursor) == ["b", 2]
     last = paginate("k", rows, limit=3, key=lambda r: r)
     assert last.next_cursor is None
+
+
+def test_cursor_shape_is_enforced_as_bad_cursor() -> None:
+    wrong_arity = encode_cursor("fills", ("2026-11-11T05:00:00+00:00",))
+    wrong_type = encode_cursor("fills", (7, "x"))
+    for cursor in (wrong_arity, wrong_type):
+        with pytest.raises(ApiError) as caught:
+            decode_cursor("fills", cursor, shape="si")
+        assert (caught.value.status, caught.value.code) == (400, "bad_cursor")
+    assert decode_cursor("fills", encode_cursor("fills", ("a", 1)), shape="si") == ["a", 1]
+
+
+@pytest.mark.parametrize("raw", ["\u00b2", "\u0661", "1\n", " 5", "+5"])
+def test_limit_accepts_only_ascii_digits(raw: str) -> None:
+    with pytest.raises(ApiError):
+        parse_limit(raw)

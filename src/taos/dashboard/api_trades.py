@@ -53,7 +53,7 @@ def _rows(ctx: ProfileContext, state: str, scope: str) -> tuple[list[Row], int]:
     cursor = ctx.query.get("cursor")
     symbol, strategy = ctx.query.text("symbol"), ctx.query.text("strategy")
     filters = tuple(v for v in (symbol, strategy) if v)
-    params = tuple(decode_cursor(scope, cursor)) if cursor is not None else ()
+    params = tuple(decode_cursor(scope, cursor, shape="si")) if cursor is not None else ()
     sql = trades_sql(state, cursor=cursor is not None, symbol=bool(symbol), strategy=bool(strategy))
     return ctx.conn.execute(sql, (*filters, *params, limit + 1)).fetchall(), limit
 

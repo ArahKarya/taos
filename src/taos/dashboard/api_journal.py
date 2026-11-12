@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from typing import cast
 
 from taos.dashboard.apictx import ProfileContext
-from taos.dashboard.apijson import dec, iso
+from taos.dashboard.apijson import dec, iso, safe_text
 from taos.dashboard.paging import Key, decode_cursor, paginate
 from taos.journal.decimal_codec import from_db
 
@@ -45,7 +45,7 @@ def keyset(  # noqa: PLR0913 - satu query keyset, semua bagian eksplisit
     where = ""
     if cursor is not None:
         where = clause
-        extra = list(decode_cursor(scope, cursor))
+        extra = list(decode_cursor(scope, cursor, shape="si"))
     sql = template.format(cursor=where, **fields)
     return ctx.conn.execute(sql, (*params, *extra, limit + 1)).fetchall(), limit
 
@@ -104,7 +104,7 @@ def positions(ctx: ProfileContext) -> Result:
     rows = open_position_rows(ctx)
     cursor = ctx.query.get("cursor")
     if cursor is not None:
-        after = tuple(decode_cursor("positions", cursor))
+        after = tuple(decode_cursor("positions", cursor, shape="ss"))
         rows = [r for r in rows if (str(r[0]), str(r[1])) > after]
     limit = ctx.query.limit()
     page = paginate("positions", rows, limit=limit, key=lambda r: (str(r[0]), str(r[1])))
@@ -234,7 +234,7 @@ def failure_reason(details: object, failed: object) -> str | None:
     if failed is None:
         return None
     found = (str(d.get("detail") or "") for d in check_details(details) if d.get("check") == failed)
-    return next(found, "")
+    return safe_text(next(found, ""))
 
 
 def signal_json(row: Row) -> Json:
@@ -249,7 +249,7 @@ def signal_json(row: Row) -> Json:
         "direction": str(direction),
         "strength": num(strength),
         "source": str(source),
-        "rationale": str(rationale),
+        "rationale": safe_text(rationale),
         "decision": text(decision),
         "failed_check": text(failed),
         "reason": failure_reason(details, failed),
@@ -304,7 +304,7 @@ def checks_json(details: object, failed: object) -> list[Json]:
             "category": text(d.get("category")),
             "value": str(d.get("value") or ""),
             "limit": str(d.get("limit") or ""),
-            "detail": str(d.get("detail") or ""),
+            "detail": safe_text(d.get("detail") or ""),
         }
         for d in check_details(details)
     ]
@@ -324,7 +324,7 @@ def _intent_json(row: Row) -> Json:
         "reduce_only": bool(reduce_only),
         "leverage": num(lev),
         "origin": str(row[19]),
-        "rationale": str(row[20]),
+        "rationale": safe_text(row[20]),
         "created_at": iso(str(row[21])),
     }
 

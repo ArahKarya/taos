@@ -130,7 +130,7 @@ def test_forbidden_peer_gets_403_page_for_browser_navigation(
 ) -> None:
     make_profile("demo", token=None)
     webapp = WebApp.load(_bundle(tmp_path / "webapp"))
-    monkeypatch.setattr("taos.dashboard.server.peer_allowed", lambda _p, _a: False)
+    monkeypatch.setattr("taos.dashboard.server.tailnet_verdict", lambda *_a, **_k: "exclude")
     html = {"Accept": "text/html,application/xhtml+xml"}
     with serving(("demo",), auth_mode="tailnet", webapp=webapp) as base:
         page = httpx.get(base + "/app/positions", headers=html)
