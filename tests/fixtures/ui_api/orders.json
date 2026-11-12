@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "7f3c2a",
+      "client_order_id": "taos-7f3c2a",
+      "venue_order_id": null,
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "role": "protective_stop",
+      "side": "sell",
+      "type": "stop_market",
+      "status": "SUBMITTED",
+      "qty": "0.01",
+      "filled_qty": "0",
+      "avg_price": null,
+      "limit_price": null,
+      "trigger_price": "95",
+      "reduce_only": true,
+      "origin": "agent",
+      "strategy": null,
+      "parent_order_id": null,
+      "created_at": "2026-11-11T04:56:00Z",
+      "updated_at": "2026-11-11T04:56:00Z"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}
