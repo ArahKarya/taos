@@ -48,11 +48,16 @@ def _serve(path: Path, calls: list[str], **kwargs: object) -> RpcServer:
 
 
 def _raw(path: Path) -> bytes:
+    """b"" = ditutup tanpa jawaban. Server menutup tepat setelah accept, jadi kirim bisa kalah
+    balapan dengan penutupan itu (EPIPE/ECONNRESET, sering di bawah -n auto): sama-sama ditutup."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
         conn.settimeout(3)
         conn.connect(str(path / "ui.sock"))
-        conn.sendall(b'{"method": "ping", "params": {}}\n')
-        return conn.recv(4096)
+        try:
+            conn.sendall(b'{"method": "ping", "params": {}}\n')
+            return conn.recv(4096)
+        except (BrokenPipeError, ConnectionResetError):
+            return b""
 
 
 @NEEDS_PEERCRED
@@ -151,7 +156,9 @@ def test_serve_ui_rpc_wires_the_uid_allowlist(
     try:
         with ExitStack() as stack:
             assert serve_ui_rpc(paths, built, stack, lambda _line: None) is not None
-            with pytest.raises(DaemonUnavailableError, match="without a reply"):
+            # Ditutup tanpa jawaban; bila penutupan menang balapan dengan kirim = BrokenPipe.
+            pattern = "without a reply|BrokenPipeError|ConnectionResetError"
+            with pytest.raises(DaemonUnavailableError, match=pattern):
                 call(ui_socket_path(paths), "hello", {})
     finally:
         built.close()
