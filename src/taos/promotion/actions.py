@@ -45,6 +45,7 @@ from taos.promotion.view import (
 )
 from taos.runtime import TradingRuntime
 from taos.settings.files import SettingsWriteError
+from taos.settings.store import SettingsStore
 from taos.shutdown import open_positions
 from taos.webactions.service import Context, Executor
 from taos.webactions.store import Outcome
@@ -271,7 +272,8 @@ class PromotionActions:
             if outcome.status == "done":
                 cancelled = self._cancel_open_stage(ctx)
                 outcome = Outcome("done", "demoted", {**outcome.result,
-                                                      "cancelled_stage": cancelled})  # fmt: skip
+                                                      "cancelled_stage": cancelled,
+                                                      **self._pending_settings()})  # fmt: skip
         self._forget()
         return outcome
 
@@ -286,6 +288,20 @@ class PromotionActions:
                                     " first (panic); native stops stay at the venue", current,
                                     target)  # fmt: skip
         return None
+
+    def _pending_settings(self) -> dict[str, object]:
+        """Review M2: demosi tidak membatalkan dan tidak mempercepat pelonggaran tertunda; hasil
+        menyebutnya agar operator tidak mengira demosi = pelonggaran langsung."""
+        try:
+            ids = [row.id for row in SettingsStore(self._paths.state_db).pending()]
+        except sqlite3.Error as exc:
+            _log.warning("could not read staged settings: %s", type(exc).__name__)
+            return {"pending_settings": None, "warning": "staged settings could not be read"}
+        warning = None
+        if ids:
+            warning = (f"{len(ids)} staged loosening(s) stay pending and keep their due time;"
+                       " demoting does not apply or cancel them")  # fmt: skip
+        return {"pending_settings": ids, "warning": warning}
 
     def _cancel_open_stage(self, ctx: Context) -> str | None:
         stage = self._journal.open_stage()

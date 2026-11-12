@@ -54,14 +54,30 @@ class _Written:
 
 
 class SettingsActions:
-    def __init__(self, paths: ProfilePaths, store: SettingsStore, *,
+    def __init__(self, paths: ProfilePaths, store: SettingsStore, *,  # noqa: PLR0913
                  clock: Callable[[], datetime] = lambda: datetime.now(UTC),
-                 delay_s: int = LOOSEN_DELAY_S) -> None:  # fmt: skip
+                 delay_s: int = LOOSEN_DELAY_S, running_mode: str | None = None,
+                 promotion_pending: Callable[[], bool] = lambda: False) -> None:  # fmt: skip
         self._paths = paths
         self._store = store
         self._clock = clock
         self._delay_s = delay_s
+        # Review M2: mode daemon yang BERJALAN dan stage promosi ke live ikut menentukan delay.
+        self._running_mode = running_mode
+        self._promotion_pending = promotion_pending
         self.lock = threading.Lock()  # satu penulis config/.env per profil
+
+    def delays_loosening(self, file_mode: str) -> bool:
+        """Review M2: tunda bila mode BERKAS atau mode BERJALAN live/live_micro, atau ada stage
+        promosi ke sana. Demosi (berkas langsung `shadow`) tidak pernah memperpendek tunda selama
+        daemon live masih berjalan atau promosi berikutnya sedang menunggu cool-off."""
+        if file_mode in DELAY_MODES or self._running_mode in DELAY_MODES:
+            return True
+        try:
+            return self._promotion_pending()
+        except Exception:
+            _log.exception("could not read the promotion stage; delaying the loosening")
+            return True  # fail-closed
 
     def executors(self) -> dict[str, Executor]:
         return {"settings-apply": self.apply, "settings-cancel": self.cancel}
@@ -101,7 +117,7 @@ class SettingsActions:
                 raise Refused(
                     "stale_base", "config.yaml changed since you loaded it; reload settings"
                 )
-            delay = current.config.mode in DELAY_MODES
+            delay = self.delays_loosening(current.config.mode)
             try:
                 found = plan(current.raw, current.config, changes, delay=delay)
             except PlanError as exc:

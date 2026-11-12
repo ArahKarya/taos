@@ -155,9 +155,12 @@ Daemon, under one lock per profile:
    that is applied now; **both** must pass `TaosConfig` + `validate_combinations` + the `taos run`
    mode rule, else refused **`config_invalid`** with the issues in `message` (nothing written,
    nothing staged).
-5. Applies now: tightening, neutral, and — when the mode is **not** `live`/`live_micro` — loosening.
-   In `live`/`live_micro` every loosening part (`limit_kind` `risk` or `budget`) is **staged**
-   (§3.2) instead.
+5. Applies now: tightening, neutral, and — when no delay applies — loosening. The delay applies
+   (review M2) when the file's mode **or the daemon's running mode** is `live`/`live_micro`, or a
+   U5 promotion stage to `live_micro`/`live` is open; then every loosening part (any
+   `limit_kind` except `none`) is **staged** (§3.2) instead. A demotion to shadow therefore never
+   shortens the delay while the live daemon still runs, and U5's `no_recent_loosening` gate blocks
+   promotion for 24 h after a loosening made in shadow.
 6. Writes (when something is applied now): backup of the current file (§3.3), then atomic write
    (§3.3), pending marker for the brick guard (§5), audit row in `settings_changes` with old/new
    file hash, old/new config hash and the diff.
@@ -186,7 +189,8 @@ removed; the previous file is kept as backup …"). No ruamel dependency was add
 
 ### 3.2 Loosening delay (B61) and `settings-cancel` (fixture `action_settings_cancel.json`)
 
-In `live` / `live_micro` (the file's mode at the time of the request) a loosening part of a
+When the delay applies (§3.1 step 5: file mode or running mode `live`/`live_micro`, or an open
+promotion stage to one of them) a loosening part of a
 change is not written; it is stored as a **staged** row (`settings_staged`, state.db) with
 `due_at = now + 1800 s`. Rules that make it impossible to bypass:
 
