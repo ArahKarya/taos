@@ -53,7 +53,9 @@ test("log: live tail appends, pause holds lines, the jump marker appears when sc
   await jump.click();
   await expect(jump).toBeHidden();
   // Level toggle: ERROR off hides error lines.
-  await page.getByRole("button", { name: "[x] ERROR" }).click();
+  const errorToggle = page.getByRole("group", { name: "Level" }).getByRole("button", { name: "ERROR", exact: true });
+  await errorToggle.click();
+  await expect(errorToggle).toHaveAttribute("aria-pressed", "false");
   await expect(log.locator('.logline[data-level="ERROR"]')).toHaveCount(0);
   expect(problems).toEqual([]);
 });
