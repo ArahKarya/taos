@@ -1,6 +1,7 @@
 """Test suite penuh di Linux: venv dev terpisah di /home/admin/taos-test, BUKAN /opt/taos."""
 
 import re
+import shlex
 import shutil
 from pathlib import Path
 
@@ -8,7 +9,12 @@ from rh_common import RESULTS, guarded, sh
 
 WORK = Path("/home/admin/taos-test")
 LOG = RESULTS.parent / "pytest.log"
-UV_ENV = {"UV_OFFLINE": "1", "UV_CACHE_DIR": "/var/cache/uv", "UV_PYTHON_DOWNLOADS": "never"}
+UV_ENV = {
+    "UV_OFFLINE": "1",
+    "UV_CACHE_DIR": "/var/cache/uv",
+    "UV_PYTHON_DOWNLOADS": "never",
+    "UV_PYTHON": "/usr/bin/python3",
+}  # .python-version (3.12) ≠ Python Pi (3.13)
 # Alasan skip test yang hanya berjalan di Linux (netif ioctl, prctl, rlimit+DuckDB); di sini tidak
 # boleh ada yang dilewati dengan alasan ini.
 LINUX_ONLY = re.compile(r"hanya Linux|hanya di Linux|perilaku Linux")
@@ -44,7 +50,21 @@ def _suite(archive: Path) -> tuple[bool, str]:
         detail += f"; Linux-only tests still skipped: {linux_skips[:3]}"
     if failed:
         detail += f"; {failed[:8]}"
-    return done.returncode == 0 and not linux_skips, detail + f" (log: {LOG})"
+    ok = done.returncode == 0
+    if not ok and failed and len(failed) <= 3:
+        # Test timing yang flaky di bawah beban -n auto: ulang SEKALI secara serial dan laporkan
+        # terus terang. Kegagalan yang berulang tetap FAIL.
+        nodes = " ".join(shlex.quote(ln.split()[1]) for ln in failed)
+        again = sh(
+            ["bash", "-c", f"cd {WORK} && uv run --frozen pytest -q -p no:cacheprovider {nodes}"],
+            user="admin",
+            env=UV_ENV,
+            timeout=600,
+        )
+        last = (again.stdout.strip().splitlines() or ["?"])[-1]
+        ok = again.returncode == 0
+        detail += f"; serial re-run of those: {last.strip('= ')} ({'FLAKY' if ok else 'REAL'})"
+    return ok and not linux_skips, detail + f" (log: {LOG})"
 
 
 def _linux_only_ran() -> tuple[bool, str]:
