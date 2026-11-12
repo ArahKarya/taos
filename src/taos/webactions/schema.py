@@ -11,6 +11,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
 IDEM_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
@@ -78,9 +79,33 @@ def _backtest(body: Body, _profile: str) -> Params:
         params["grid"] = _grid(body.get("grid"))
     elif any(k in body for k in ("train", "test", "step", "holdout", "grid")):
         raise _bad("train/test/step/holdout/grid are walk-forward options")
-    if str(params["from"]) >= str(params["to"]):
-        raise _bad("from must be before to")
+    _check_span(str(params["from"]), str(params["to"]))
     return params
+
+
+# Review M4: job web dibatasi agar riwayat yang diambil dari API publik tetap kecil.
+MAX_SPAN_DAYS = 365
+MAX_AGE_DAYS = 3 * 365 + 1
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+def _check_span(start: str, end: str) -> None:
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise _bad("from/to must be real dates") from None
+    if first >= last:
+        raise _bad("from must be before to")
+    if (last - first).days > MAX_SPAN_DAYS:
+        raise ValidationError("span_too_large", f"at most {MAX_SPAN_DAYS} days per web backtest")
+    today = _today()
+    if first < today - timedelta(days=MAX_AGE_DAYS):
+        raise ValidationError("span_too_large", "from must be within the last 3 years")
+    if last > today + timedelta(days=1):
+        raise _bad("to must not be in the future")
 
 
 def _grid(value: object) -> list[str]:

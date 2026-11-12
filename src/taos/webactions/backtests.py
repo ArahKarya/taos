@@ -1,8 +1,11 @@
 """Job backtest di latar dari web (U3): CLI `taos backtest run|walkforward --json` sebagai anak.
 
-- Kode yang sama dengan CLI (proses anak `python -m taos backtest ...`), jadi aturannya identik;
-  daemon memegang cache candle, sehingga anak memakai cache di memori: tidak ada tulisan ke data
-  live. `sweep` (in-sample) tidak ditawarkan.
+- Kode yang sama dengan CLI (proses anak `python -m taos backtest ...`), jadi aturannya identik.
+  Anak tidak pernah menulis journal/OMS; paling jauh ia mengisi cache candle tertutup (selagi daemon
+  memegang `market.duckdb`, cache di memori saja). `sweep` (in-sample) tidak ditawarkan.
+- Review M4: rentang <= 365 hari dan <= 3 tahun ke belakang (skema), jumlah candle dibatasi per
+  timeframe strategi, dan halaman API publik di anak diberi tempo (`TAOS_BACKTEST_PAGES_PER_S`)
+  serta batas halaman (`TAOS_BACKTEST_MAX_PAGES`) agar IP Pi tidak kena batas laju bursa.
 - Paling banyak SATU job per profil; `nice 10`, batas CPU 900 s, wall-clock 1200 s, ruang alamat
   1,5 GiB, keluaran 256 KiB. Bisa dibatalkan (SIGTERM ke grup proses, SIGKILL setelah 5 s).
 - Hasil (JSON CLI) disimpan di `backtest_jobs` (state.db) agar UI bisa menampilkannya.
@@ -20,14 +23,17 @@ import threading
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol, cast
 
+from taos.backtest.data import MAX_PAGES_ENV, PACE_ENV
+from taos.backtest.market import ATR_TIMEFRAME
 from taos.config.profile import ProfilePaths, taos_home
 from taos.journal import db
 from taos.journal.db import transaction
+from taos.marketdata.source import timeframe_delta
 from taos.obs.redaction import redact_log
-from taos.skills.loader import load_strategies
+from taos.skills.loader import Strategy, load_strategies
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome, new_id
 
@@ -92,10 +98,27 @@ def spawn_child(argv: Sequence[str], env: dict[str, str]) -> Child:
     )  # fmt: skip
 
 
+PAGES_PER_S = 2
+MAX_PAGES = 300
+MAX_CANDLES = 60_000
+
+
 def child_env() -> dict[str, str]:
-    """Lingkungan minimal: tanpa variabel rahasia daemon."""
+    """Lingkungan minimal: tanpa variabel rahasia daemon; halaman API publik diberi tempo."""
     keep = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "HOME") if k in os.environ}
-    return {**keep, "TAOS_HOME": str(taos_home()), "PYTHONUNBUFFERED": "1"}
+    return {
+        **keep, "TAOS_HOME": str(taos_home()), "PYTHONUNBUFFERED": "1",
+        PACE_ENV: str(PAGES_PER_S), MAX_PAGES_ENV: str(MAX_PAGES),
+    }  # fmt: skip
+
+
+def candle_count(strategy: Strategy, params: dict[str, object]) -> int:
+    """Perkiraan candle yang diambil (seri strategi + seri ATR 1 jam, per simbol)."""
+    span = date.fromisoformat(str(params["to"])) - date.fromisoformat(str(params["from"]))
+    period = timedelta(days=span.days)
+    series = {strategy.spec.timeframe, ATR_TIMEFRAME}
+    per_symbol = sum(period // timeframe_delta(tf) for tf in series)
+    return per_symbol * len(strategy.spec.symbols)
 
 
 @dataclass
@@ -139,8 +162,11 @@ class BacktestJobs:
 
     def start(self, params: dict[str, object], ctx: Context) -> Outcome:
         name = str(params["strategy"])
-        if all(s.spec.name != name for s in load_strategies(self._paths.skills).strategies):
+        found = [s for s in load_strategies(self._paths.skills).strategies if s.spec.name == name]
+        if not found:
             raise Refused("unknown_strategy", f"strategy {name} does not load")
+        if candle_count(found[0], params) > MAX_CANDLES:
+            raise Refused("span_too_large", f"more than {MAX_CANDLES} candles; shorten the period")
         with self._lock:
             if self._running is not None:
                 raise Refused("job_running", "a backtest job is already running")
