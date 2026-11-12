@@ -47,7 +47,7 @@ ProtectSystem=strict
 ProtectHome=yes
 ReadOnlyPaths=/var/lib/taos
 # Lapis kedua di atas bit izin: rahasia, socket penuh, dan cache pasar tidak ada di namespace ini.
-InaccessiblePaths=-/var/lib/taos/%i/.env -/var/lib/taos/%i/rpc.sock -/var/lib/taos/%i/market.duckdb
+InaccessiblePaths=-/var/lib/taos/profiles/%i/.env -/var/lib/taos/profiles/%i/rpc.sock -/var/lib/taos/profiles/%i/market.duckdb
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectKernelTunables=yes
