@@ -236,7 +236,10 @@ Open positions (qty ≠ 0), ordered by `venue, symbol`. Paginated. Fixture: `pos
 Items: `id, venue, symbol, side (long|short), qty (absolute), avg_entry, stop_price, stop_mode
 (native|guardian|null), protected (bool: stop_price present), leverage, liquidation_price,
 margin (isolated initial margin = |qty| × avg_entry / leverage; null for spot), realized_pnl,
-unrealized_pnl, strategy (name or null), opened_at (from the open trade row, or null), updated_at`.
+unrealized_pnl, strategy (name or null), opened_at (from the open trade row, or null), updated_at,
+mark_price, mark_age_s`. `mark_price` is the `last` price of the running daemon's quote for that
+symbol, only when the quote comes from the same venue as the position and is not older than
+`risk.max_price_age_s` (R4); otherwise both are `null` (never estimated). `mark_age_s` is an int.
 
 ### 3.6 `GET /profiles/{p}/orders?state=open|all`
 
@@ -246,7 +249,9 @@ role (entry|protective_stop|take_profit|close), side, type, status, qty, filled_
 limit_price, trigger_price, reduce_only (bool), origin (agent|operator|guardian), strategy,
 parent_order_id, created_at, updated_at`.
 
-### 3.7 `GET /profiles/{p}/trades?state=closed|open|all`
+### 3.7 `GET /profiles/{p}/trades?state=closed|open|all&symbol=&strategy=`
+
+Optional exact-match filters `symbol` (e.g. `BTC/USDT`) and `strategy` (strategy name).
 
 Default `closed`. Trade cycles from the `trades` ledger (open → flat). Newest first (by
 `closed_at` for closed, `opened_at` otherwise). Paginated. Fixture: `trades.json`.
@@ -343,6 +348,13 @@ current stop of the open position (`{kind: "stop", at: null, price, qty, side, o
 
 Timeframes accepted: `1m 5m 15m 1h 4h 1d` (the daemon's timeframes).
 
+### 3.16b `GET /profiles/{p}/kill-switch`
+
+Kill switch history from `kill_switch_events`, newest first. Paginated. Fixture:
+`kill_switch.json`. Items: `id, scope (global|venue), venue (null for global), mode (kill|panic),
+action (on|off), trigger (operator|R15|R16|breaker|stop_failure|...), actor, at`. The current
+state is in `overview.kill_switch`.
+
 ### 3.17 `GET /stream` (Server-Sent Events)
 
 `text/event-stream`. Same authentication as other routes (cookie for `EventSource`). Events:
@@ -370,8 +382,17 @@ requests keep their 30 s total deadline.
 | path | response |
 |---|---|
 | `/app`, `/app/`, `/app/<anything not under assets>` | `index.html` of the built SPA (client-side routing), `Cache-Control: no-cache` |
-| `/app/assets/<file>` | the hashed asset, `Cache-Control: public, max-age=31536000, immutable`, MIME by extension (`.js .css .woff2 .woff .svg .png .ico .json .map .txt`); unknown extension = 404 |
+| `/app/assets/<file>` | the hashed asset, `Cache-Control: public, max-age=31536000, immutable`, MIME by extension (`.js .css .woff2 .woff .svg .png .ico .webp .json .map .txt .html`); unknown extension = 404 |
 | no build present | `/app` answers 200 with a short plain "UI not built" page |
+| `/` | with a build present: `302` to `/app/` (after the Host / cross-site / peer checks, no auth
+  needed); without a build: the old server-rendered page as before |
+| `/legacy` | the old server-rendered page (same auth as before) |
+| `webapp/403.html` | optional. In tailnet mode a refused peer navigating to `/`, `/legacy` or
+  `/app*` with `Accept: text/html` gets this file as the 403 body. Requirements: no `<script>`,
+  exactly one plain `<style>` block (no attributes). The server hashes that block at startup and
+  sends `Content-Security-Policy: default-src 'none'; style-src 'sha256-<hash>'; img-src 'none';
+  base-uri 'none'; form-action 'none'; frame-ancestors 'none'`. Otherwise (missing file, no or
+  several style blocks, a script): plain-text 403. API paths always get the JSON 403 |
 
 The SPA lives in the package directory `src/taos/dashboard/webapp/` (`index.html`, `assets/*`)
 and is shipped in the wheel. Build the SPA with base path `/app/` (Vite: `base: "/app/"`), asset
@@ -389,7 +410,9 @@ Referrer-Policy: no-referrer
 X-Frame-Options: DENY
 ```
 
-No inline scripts and **no inline styles** (`style-src 'self'` only): put every style in the
+Compared with a bare `default-src 'self'`, this CSP additionally allows `data:` images and is
+otherwise the same or stricter (explicit `object-src 'none'`, `base-uri 'none'`,
+`frame-ancestors 'none'`). No inline scripts and **no inline styles** (`style-src 'self'` only): put every style in the
 bundled CSS. (Libraries that inject `<style>` tags at runtime are not allowed; style attributes
 set from JS via CSSOM, `el.style.x = ...`, are allowed by CSP.) Paths containing `..`, encoded
 slashes, backslashes or NUL are refused (404).
@@ -409,3 +432,12 @@ only, 600) using only these read-only methods (enforced by an allowlist in
 At most one RPC call per profile is in flight from the dashboard at a time and results are cached,
 so the dashboard never occupies more than one of the daemon's RPC slots (`taos kill` stays
 reachable).
+
+## 6. Contract changes after the first version (commit ade0142)
+
+- be0222e: `session.auth`, `session.login_required`, `session.peer`; tailnet mode; `POST /login`
+  answers 409 `login_not_used` in tailnet mode; timeframes are `1m 5m 15m 1h 4h 1d`; strategies
+  lists every loadable strategy.
+- later: positions `mark_price` + `mark_age_s`; trades `symbol`/`strategy` filters; new
+  `GET /profiles/{p}/kill-switch`; `/` redirects to `/app/` when a build exists, old page at
+  `/legacy`; optional `webapp/403.html` for refused peers; `.html`/`.webp` assets.

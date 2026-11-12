@@ -18,7 +18,9 @@
       "unrealized_pnl": "0",
       "strategy": null,
       "opened_at": null,
-      "updated_at": "2026-11-11T05:00:00Z"
+      "updated_at": "2026-11-11T05:00:00Z",
+      "mark_price": null,
+      "mark_age_s": null
     },
     {
       "id": "paper:BTC/USDT",
@@ -37,7 +39,9 @@
       "unrealized_pnl": "0",
       "strategy": "momentum",
       "opened_at": "2026-11-11T04:55:00Z",
-      "updated_at": "2026-11-11T05:00:00Z"
+      "updated_at": "2026-11-11T05:00:00Z",
+      "mark_price": "101.25",
+      "mark_age_s": 2
     }
   ],
   "meta": {
