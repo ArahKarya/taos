@@ -14,7 +14,7 @@ from taos.marketdata.source import TIMEFRAMES, timeframe_delta
 from taos.runtime import TradingRuntime
 
 MAX_CANDLES = 1000
-CACHE_LOCK_TIMEOUT_S = 1.0
+CACHE_LOCK_TIMEOUT_S = 1  # detik
 DEFAULT_CANDLES = 200
 _MAX_SYMBOL = 64
 
