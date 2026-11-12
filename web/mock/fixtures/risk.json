@@ -8,7 +8,8 @@
         "value": "3",
         "unit": "pct",
         "used": "0",
-        "note": null
+        "note": null,
+        "note_code": null
       },
       {
         "key": "max_drawdown_pct",
@@ -16,7 +17,8 @@
         "value": "10",
         "unit": "pct",
         "used": "4.95",
-        "note": null
+        "note": null,
+        "note_code": null
       },
       {
         "key": "max_gross_exposure_pct",
@@ -24,7 +26,8 @@
         "value": "100",
         "unit": "pct",
         "used": null,
-        "note": "needs live prices; enforced by the daemon"
+        "note": "Needs live prices; the daemon enforces this limit.",
+        "note_code": "needs_live_prices"
       },
       {
         "key": "max_orders_per_day",
@@ -32,7 +35,8 @@
         "value": "20",
         "unit": "count",
         "used": "1",
-        "note": null
+        "note": null,
+        "note_code": null
       },
       {
         "key": "require_stop_loss",
@@ -40,7 +44,8 @@
         "value": "true",
         "unit": "bool",
         "used": null,
-        "note": null
+        "note": null,
+        "note_code": null
       }
     ],
     "allowlist": {

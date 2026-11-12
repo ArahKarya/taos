@@ -66,10 +66,10 @@ export function serverAlerts(session: Session | undefined): Alert[] {
   if (!tls) return [];
   const out: Alert[] = [];
   if (tls.last_reload_error) {
-    out.push({ code: "tls_reload_error", severity: "critical", message: fmt(strings.system.tlsBroken, { msg: tls.last_reload_error }), venue: null, symbol: null });
+    out.push({ code: "tls_reload_error", severity: "critical", message: fmt(strings.system.tlsBroken, { msg: tls.last_reload_error }), venue: null, symbol: null, age_s: null, count: null, value: null, limit: null, mode: null });
   }
   if (tls.days_left !== null && tls.days_left < TLS_WARN_DAYS) {
-    out.push({ code: "tls_expiring", severity: tls.days_left < 3 ? "critical" : "warning", message: fmt(strings.system.tlsExpiring, { days: tls.days_left }), venue: null, symbol: null });
+    out.push({ code: "tls_expiring", severity: tls.days_left < 3 ? "critical" : "warning", message: fmt(strings.system.tlsExpiring, { days: tls.days_left }), venue: null, symbol: null, age_s: null, count: null, value: null, limit: null, mode: null });
   }
   return out;
 }

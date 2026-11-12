@@ -2,6 +2,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import type { Result } from "../../api/client";
 import type { Alert, Overview } from "../../api/types";
 import { s } from "../../i18n";
+import { alertText } from "../../lib/alerts";
 import { severityRank, severityTag } from "../../lib/health";
 import { Pane } from "../../ui/Pane";
 import { Empty, ErrorState, Skeleton } from "../../ui/States";
@@ -44,7 +45,7 @@ export function Attention({ profiles, results, server = [] }: { profiles: readon
               <Tag kind={severityTag(alert.severity)} />
               <span className="flex flex-wrap gap-x-1">
                 <span className="text-pri">{profile}</span>
-                <span className="min-w-0 flex-1 text-bright">{alert.message}</span>
+                <span className="min-w-0 flex-1 text-bright">{alertText(alert)}</span>
                 <span className="text-muted max-sm:hidden">{alert.code}</span>
               </span>
             </li>

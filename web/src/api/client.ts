@@ -76,7 +76,27 @@ export interface Result<T> {
   meta: Meta;
 }
 
+/** 503 `busy` (connection cap): retry quietly, honouring Retry-After, at most this often. */
+export const BUSY_RETRIES = 4;
+const BUSY_MAX_WAIT_S = 5;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export async function request<T>(path: string, init: RequestInit = {}): Promise<Result<T>> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await requestOnce<T>(path, init);
+    } catch (error) {
+      const busy = error instanceof ApiError && error.status === 503 && error.code === "busy";
+      if (!busy || attempt >= BUSY_RETRIES) throw error;
+      // Retry-After (1 s from the server) doubled per attempt, capped: no error flashes meanwhile.
+      const waitS = Math.min((error.retryAfterS ?? 1) * 2 ** attempt, BUSY_MAX_WAIT_S);
+      await sleep(waitS * 1000);
+    }
+  }
+}
+
+async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T>> {
   let res: Response;
   try {
     res = await fetch(apiUrl(path), {

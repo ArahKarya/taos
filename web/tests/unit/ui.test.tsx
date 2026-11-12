@@ -79,7 +79,9 @@ describe("helpers", () => {
   });
   it("time is shown in WIB", () => {
     expect(fmtClock("2026-11-11T04:55:00Z")).toBe("11:55:00");
-    expect(fmtAgeSeconds(5400)).toBe("1h 30m");
+    expect(fmtAgeSeconds(5400)).toBe("1j 30m");
+    expect(fmtAgeSeconds(84509)).toBe("23j 28m");
+    expect(fmtAgeSeconds(2 * 86400 + 3 * 3600)).toBe("2h 3j");
     expect(fmtAgeSeconds(-5)).toBe("0s");
   });
   it("derives PnL % and health from the fixture shapes", () => {

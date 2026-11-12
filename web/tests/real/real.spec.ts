@@ -14,12 +14,8 @@ interface Watch {
 }
 
 /** Console errors, CSP violations (DOM event), failed requests and HTTP >= 400 responses. */
-// The server caps streams at 2 per client address and only notices a closed stream on its next
-// write, so back-to-back test pages can get 503 stream_busy: the designed polling fallback.
-const STREAM_BUSY = [/503 .*\/api\/v1\/stream$/, /status of 503/];
-
 async function watch(page: Page, extra: RegExp[] = []): Promise<Watch> {
-  const allow = [...STREAM_BUSY, ...extra];
+  const allow = [...extra];
   const w: Watch = { problems: [] };
   await page.addInitScript(() => {
     document.addEventListener("securitypolicyviolation", (e) => {
@@ -124,8 +120,6 @@ test.describe("tailnet mode", () => {
   });
 
   test("SSE stream goes live and pushes overview events", async ({ page }) => {
-    // Let streams from earlier tests be noticed as closed (server writes every 5 s).
-    await page.waitForTimeout(12_000);
     const w = await watch(page);
     const stream = page.waitForResponse((r) => r.url().endsWith("/api/v1/stream"));
     await page.goto("/app/");
@@ -134,6 +128,21 @@ test.describe("tailnet mode", () => {
     expect(res.headers()["content-type"]).toContain("text/event-stream");
     await expect(page.locator("header.statusline")).toContainText("LIVE", { timeout: 20_000 });
     expect(w.problems).toEqual([]);
+  });
+
+  test("quick reloads and a second tab stay LIVE (no empty responses, no POLL)", async ({ page, context }) => {
+    const w = await watch(page);
+    await page.goto("/app/trading/demo");
+    for (let i = 0; i < 3; i += 1) await page.reload();
+    await expect(page.locator("header.statusline")).toContainText("LIVE", { timeout: 15_000 });
+    const second = await context.newPage();
+    const w2 = await watch(second);
+    await second.goto("/app/");
+    await expect(second.locator("header.statusline")).toContainText("LIVE", { timeout: 15_000 });
+    await expect(page.locator("header.statusline")).toContainText("LIVE");
+    await expect(page.locator("header.statusline")).not.toContainText("POLL");
+    expect([...w.problems, ...w2.problems]).toEqual([]);
+    await second.close();
   });
 
   test("polling fallback when the stream is refused", async ({ page }) => {

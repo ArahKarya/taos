@@ -23,10 +23,16 @@ export function limitText(value: string | null, unit: string): string {
   return `${fmtNum(shown)}${UNIT[unit] ?? ` ${unit}`}`;
 }
 
+/** Translated by `note_code`; an unknown code falls back to the server's text. */
+export function limitNote(l: RiskLimit): string | null {
+  return (l.note_code ? s.risk.noteCodes[l.note_code] : undefined) ?? l.note;
+}
+
 function Usage({ l }: { l: RiskLimit }) {
   if (l.value === null) return <span className="text-muted">{s.risk.notSet}</span>;
   if (l.used === null || l.unit === "bool") {
-    return <span className="text-muted">{l.note ?? (l.unit === "bool" ? "" : s.risk.notComputable)}</span>;
+    const note = limitNote(l);
+    return <span className="text-muted">{note ?? (l.unit === "bool" ? "" : s.risk.notComputable)}</span>;
   }
   return <Meter used={l.used} limit={l.value} label={`${l.check} ${l.key}`} cells={20} caption={`${limitText(l.used, l.unit)} / ${limitText(l.value, l.unit)}`} />;
 }

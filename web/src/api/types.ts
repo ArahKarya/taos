@@ -124,9 +124,15 @@ export type Severity = "info" | "warning" | "critical";
 export interface Alert {
   code: string;
   severity: Severity;
+  /** English fallback sentence without numbers; the UI renders from `code` + fields. */
   message: string;
   venue: string | null;
   symbol: string | null;
+  age_s: number | null;
+  count: number | null;
+  value: Dec | null;
+  limit: Dec | null;
+  mode: string | null;
 }
 
 export interface Overview {
@@ -384,6 +390,7 @@ export interface RiskLimit {
   unit: LimitUnit | string;
   used: string | null;
   note: string | null;
+  note_code: string | null;
 }
 export interface RiskView {
   limits: RiskLimit[];

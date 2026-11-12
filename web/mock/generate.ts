@@ -383,18 +383,18 @@ function risk(def: ProfileDef, dailyUsed: string, ddUsed: string, ordersToday: n
   const perp = def.venues[0]?.market === "perp";
   return {
     limits: [
-      { key: "daily_loss_pct", check: "R15", value: def.dailyLossLimit, unit: "pct", used: dailyUsed, note: null },
-      { key: "max_drawdown_pct", check: "R16", value: def.ddLimit, unit: "pct", used: ddUsed, note: null },
-      { key: "max_asset_exposure_pct", check: "R9", value: "40", unit: "pct", used: null, note: "needs live prices; enforced by the daemon" },
-      { key: "max_gross_exposure_pct", check: "R10", value: "100", unit: "pct", used: null, note: "needs live prices; enforced by the daemon" },
-      { key: "max_order_notional", check: "R8", value: "500", unit: "quote", used: null, note: "checked per order" },
-      { key: "max_leverage", check: "R11", value: perp ? "3" : "1", unit: "x", used: null, note: "needs live prices; enforced by the daemon" },
-      { key: "max_price_age_s", check: "R4", value: "10", unit: "s", used: null, note: "checked per order" },
-      { key: "max_orders_per_day", check: "R14", value: "20", unit: "count", used: String(ordersToday), note: null },
-      { key: "max_orders_per_minute", check: "R14", value: "3", unit: "count", used: "0", note: null },
-      { key: "llm_budget_usd", check: "R17", value: "5", unit: "usd", used: "0.4120", note: null },
-      { key: "risk_per_trade_pct", check: "R19", value: "1", unit: "pct", used: null, note: "checked per order" },
-      { key: "require_stop_loss", check: "R18", value: "true", unit: "bool", used: null, note: null },
+      { key: "daily_loss_pct", check: "R15", value: def.dailyLossLimit, unit: "pct", used: dailyUsed, note: null, note_code: null },
+      { key: "max_drawdown_pct", check: "R16", value: def.ddLimit, unit: "pct", used: ddUsed, note: null, note_code: null },
+      { key: "max_asset_exposure_pct", check: "R9", value: "40", unit: "pct", used: null, note: "Needs live prices; the daemon enforces this limit.", note_code: "needs_live_prices" },
+      { key: "max_gross_exposure_pct", check: "R10", value: "100", unit: "pct", used: null, note: "Needs live prices; the daemon enforces this limit.", note_code: "needs_live_prices" },
+      { key: "max_order_notional", check: "R8", value: "500", unit: "quote", used: null, note: "Checked per order by the Risk Engine.", note_code: null },
+      { key: "max_leverage", check: "R11", value: perp ? "3" : "1", unit: "x", used: null, note: "Needs live prices; the daemon enforces this limit.", note_code: "needs_live_prices" },
+      { key: "max_price_age_s", check: "R4", value: "10", unit: "s", used: null, note: "Checked per order by the Risk Engine.", note_code: null },
+      { key: "max_orders_per_day", check: "R14", value: "20", unit: "count", used: String(ordersToday), note: null, note_code: null },
+      { key: "max_orders_per_minute", check: "R14", value: "3", unit: "count", used: "0", note: null, note_code: null },
+      { key: "llm_budget_usd", check: "R17", value: "5", unit: "usd", used: "0.4120", note: null, note_code: null },
+      { key: "risk_per_trade_pct", check: "R19", value: "1", unit: "pct", used: null, note: "Checked per order by the Risk Engine.", note_code: null },
+      { key: "require_stop_loss", check: "R18", value: "true", unit: "bool", used: null, note: null, note_code: null },
     ],
     allowlist: Object.fromEntries(def.venues.map((v) => [v.name, def.symbols.filter((s) => s.venue === v.name).map((s) => s.symbol)])),
     config_hash: "3f9c1e7a",
@@ -463,17 +463,36 @@ export function buildOverview(data: ProfileData, now: number, wobble: number): O
   const value = new Big(last.equity).plus(jitter(r, dec(new Big(def.equityStart).div(2000)), 2));
   const peak = data.equity.reduce((m, p) => (new Big(p.equity).gt(m) ? new Big(p.equity) : m), new Big(0));
   const unrealized = data.positions.reduce((acc, p) => acc.plus(p.unrealized_pnl ?? "0"), new Big(0));
+  const alert = (code: string, severity: Alert["severity"], message: string, f: Partial<Alert> = {}): Alert => ({
+    code,
+    severity,
+    message,
+    venue: null,
+    symbol: null,
+    age_s: null,
+    count: null,
+    value: null,
+    limit: null,
+    mode: null,
+    ...f,
+  });
   const alerts: Alert[] = [];
   if (def.kill.active) {
     for (const [v, level] of Object.entries(def.kill.venues)) {
-      alerts.push({ code: "kill_switch_active", severity: "critical", message: `kill switch ${level} is on for venue ${v}`, venue: v, symbol: null });
+      alerts.push(alert("kill_switch_active", "critical", "The kill switch is on for this venue.", { venue: v, mode: level }));
     }
   }
   for (const p of data.positions.filter((x) => !x.protected)) {
-    alerts.push({ code: "unprotected_position", severity: "critical", message: `open position ${p.symbol} on ${p.venue} has no stop price`, venue: p.venue, symbol: p.symbol });
+    alerts.push(alert("unprotected_position", "critical", "An open position has no stop price.", { venue: p.venue, symbol: p.symbol }));
   }
-  if (!def.daemonRunning) alerts.push({ code: "daemon_down", severity: "warning", message: "no process holds the profile lock", venue: null, symbol: null });
-  if (def.name === "hl-micro") alerts.push({ code: "daily_loss_near_limit", severity: "warning", message: "daily loss 1.71% is 86% of the 2% limit", venue: null, symbol: null });
+  if (!def.daemonRunning) {
+    alerts.push(alert("daemon_down", "warning", "No process holds the profile lock.", {}));
+    alerts.push(alert("reconciliation_stale", "warning", "The latest reconciliation is older than the limit.", { venue: def.venues[0]?.name ?? null, age_s: 7200, limit: "300" }));
+  }
+  if (def.name === "hl-micro") {
+    alerts.push(alert("daily_loss_near_limit", "warning", "The daily loss is close to its limit.", { value: "1.71", limit: def.dailyLossLimit }));
+    alerts.push(alert("stale_quote", "warning", "A daemon quote is older than the limit.", { symbol: "BTC/USDC:USDC", age_s: 42, limit: "10" }));
+  }
   const md = def.daemonRunning
     ? { available: true, reason: null, venue: def.venues[0]?.name ?? null, transport: { agent: "websocket", guardian: def.name === "hl-micro" ? "rest" : "websocket" }, quotes: quotesFor(def, now, wobble) }
     : { available: false, reason: "daemon is not running", venue: null, transport: null, quotes: [] };

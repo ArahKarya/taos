@@ -39,7 +39,7 @@ export function fmtDateTime(iso: string | null | undefined, seconds = false): st
   return `${p.y}-${p.mo}-${p.d} ${p.h}:${p.mi}${seconds ? `:${p.s}` : ""}`;
 }
 
-/** Compact age: "<1m", "42m", "1h 30m", "2d 3h". Future times count as zero. */
+/** Compact age in Indonesian units: "42s", "12m" (menit), "23j 28m" (jam), "2h 3j" (hari). Future = 0. */
 export function fmtAgeSeconds(totalSeconds: number | null | undefined): string {
   if (totalSeconds == null || !Number.isFinite(totalSeconds)) return "-";
   const s = Math.max(Math.floor(totalSeconds), 0);
@@ -47,8 +47,8 @@ export function fmtAgeSeconds(totalSeconds: number | null | undefined): string {
   const minutes = Math.floor(s / 60);
   if (minutes < 60) return `${minutes}m`;
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h ${minutes % 60}m`;
-  return `${Math.floor(hours / 24)}d ${hours % 24}h`;
+  if (hours < 24) return `${hours}j ${minutes % 60}m`;
+  return `${Math.floor(hours / 24)}h ${hours % 24}j`;
 }
 
 export function ageSeconds(iso: string | null | undefined, now: number = Date.now()): number | null {
