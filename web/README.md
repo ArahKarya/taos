@@ -18,6 +18,21 @@ pnpm screenshots     # regenerate web/screenshots/ (dark/light, desktop/phone)
 pnpm exec playwright install chromium   # once, for e2e
 ```
 
+### Against a real dashboard (no mocks)
+
+`tests/real/` drives the built SPA against a running `taos dashboard`; it also writes
+`screenshots/real/` (375, 768, 1440, 1920 px). The dashboard loads the build into memory at
+start, so **restart it after every `pnpm build`**.
+
+```bash
+# throwaway profile; keep TAOS_HOME short (AF_UNIX socket paths max ~104 bytes on macOS)
+export TAOS_HOME=/tmp/tu && uv run taos init demo
+# config: dashboard.auth: tailnet, dashboard.port: 18787; optional `uv run taos run --profile demo`
+uv run taos dashboard --profile demo
+cd web && TAOS_REAL_URL=http://127.0.0.1:18787 pnpm exec playwright test -c playwright.real.config.ts
+# daemon stopped: TAOS_REAL_DAEMON=down; token mode: TAOS_REAL_AUTH=token TAOS_REAL_TOKEN=$(cat …/dashboard.token)
+```
+
 Auth (contract §2): the app always starts with `GET /api/v1/session`. In `tailnet` mode there is
 no login at all (the status line and Sistem show `auth tailnet <peer>`, logout is hidden); in
 `token` mode a 401 shows the token login. A 403 shows the "device not allowed" screen (retry
