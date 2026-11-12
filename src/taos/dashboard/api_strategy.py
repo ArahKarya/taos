@@ -16,7 +16,8 @@ from taos.dashboard.api_journal import Json, Result, text
 from taos.dashboard.api_state import last_signal
 from taos.dashboard.apictx import ProfileContext, open_db
 from taos.dashboard.apijson import ApiError, dec, iso, safe_clip, safe_text
-from taos.skills.loader import SKILL_FILE, Strategy, load_strategies
+from taos.dashboard.skills_ro import load_strategies
+from taos.skills.loader import SKILL_FILE, Strategy
 from taos.skills.schema import EventSignal, is_filter
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")

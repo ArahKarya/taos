@@ -13,10 +13,10 @@ from taos.dashboard.apictx import ProfileContext, open_db, unavailable
 from taos.dashboard.apijson import dec, iso, safe_text
 from taos.dashboard.board import NOT_CREATED, NOT_MIGRATED, PROPOSAL_MAX
 from taos.dashboard.paging import decode_cursor, paginate
+from taos.dashboard.skills_ro import load_strategies
 from taos.pipeline.codec import loads
 from taos.pipeline.model import PROPOSAL_LABEL
 from taos.pipeline.queries import breakers, run_tasks
-from taos.skills.loader import load_strategies
 
 _JOBS = (
     "SELECT j.name, j.schedule, j.next_run_at, j.updated_at, r.status, r.slot, r.attempts,"
