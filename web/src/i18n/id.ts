@@ -53,6 +53,7 @@ export const id = {
     help: "bantuan",
     palette: "perintah",
     rail: "rail",
+    kill: "kill",
   },
   banner: {
     stale: "Stream diam lebih dari {s} detik. Angka di layar bisa sudah basi; menyambung ulang.",

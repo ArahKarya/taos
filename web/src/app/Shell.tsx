@@ -184,6 +184,9 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
           onTheme={toggleTheme}
           onProfile={() => openPalette(`${s.palette.profile} `)}
           onFilter={focusFilter}
+          onKill={() => {
+            if (current) actions.kill(current);
+          }}
         />
         <MobileTabs onMore={() => openPalette()} />
       </div>
