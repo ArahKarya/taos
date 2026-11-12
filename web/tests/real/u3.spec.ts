@@ -19,6 +19,7 @@ const REASON_TEXT: Record<string, RegExp> = {
   not_privilege_separated: /belum dipisah haknya dari daemon/,
   identity_unavailable: /identitas Tailscale perangkat ini tidak terbaca/,
   not_operator: /tidak terdaftar sebagai operator/,
+  local_peer: /mesin dashboard itu sendiri \(loopback\)/,
 };
 
 function watch(page: Page): string[] {
@@ -60,7 +61,9 @@ test.describe("U3 on the real server", () => {
   test("session states identity and why acting is off; actions info agrees", async ({ request }) => {
     const s = (await (await request.get("/api/v1/session")).json()) as { data: Record<string, unknown> };
     expect(s.data).toMatchObject({ can_act: false, act_reason: REASON });
-    expect(s.data.identity).toMatchObject({ source: "tailscale_whois" });
+    // A loopback peer (any request from the Mac itself) is refused before whois is asked.
+    if (REASON === "local_peer") expect(s.data.identity).toBeNull();
+    else expect(s.data.identity).toMatchObject({ source: "tailscale_whois" });
     const a = (await (await request.get("/api/v1/profiles/demo/actions")).json()) as { data: { available: boolean; reason: string; actions: { name: string }[]; daemon: { ui_socket: boolean } } };
     expect(a.data.available).toBe(false);
     expect(a.data.reason).toBe(REASON);
@@ -84,11 +87,17 @@ test.describe("U3 on the real server", () => {
   });
 
   test("U3 reads answer with the contract shapes", async ({ request }) => {
-    for (const path of ["backtests", "agent/memory/proposals", "chat/turns"]) {
+    // Web chat history is per login: without an identity (local_peer) it is refused, not empty.
+    for (const path of ["backtests", "agent/memory/proposals", ...(REASON === "local_peer" ? [] : ["chat/turns"])]) {
       const r = await request.get(`/api/v1/profiles/demo/${path}`);
       expect(r.status(), path).toBe(200);
       expect(Array.isArray(((await r.json()) as { data: unknown }).data), path).toBe(true);
     }
+  });
+
+  test("chat history without an identity is refused", async ({ request }) => {
+    test.skip(REASON !== "local_peer", "only for a loopback peer");
+    expect((await request.get("/api/v1/profiles/demo/chat/turns")).status()).toBe(403);
   });
 
   test("UI: every action visible but disabled with the translated reason; kill dialog refuses to send", async ({ page }) => {
@@ -131,7 +140,8 @@ test.describe("U3 on the real server", () => {
     else await expect(page.getByText(/Tidak ada pipeline terjadwal|board not created|belum/).first()).toBeVisible();
 
     await page.goto("/app/audit/demo");
-    await expect(page.getByText(/Aksi web kill oleh operator@example\.com ditolak/).first()).toBeVisible();
+    // A loopback peer has no whois login, so the refusal row names no operator.
+    await expect(page.getByText(REASON === "local_peer" ? /Aksi web kill oleh .* ditolak/ : /Aksi web kill oleh operator@example\.com ditolak/).first()).toBeVisible();
     await shoot(page, "43-u3-audit-refusals");
     expect(problems).toEqual([]);
   });

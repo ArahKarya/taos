@@ -49,6 +49,9 @@ export function onForbidden(listener: (error: ApiError) => void): () => void {
 
 const AUTH_ROUTES = ["/login", "/logout"];
 
+/** U3 §2.1 `act_reason` codes: refusals of acting, never "this device is not allowed". */
+const ACT_REASONS = new Set(["token_mode", "local_peer", "not_privilege_separated", "identity_unavailable", "tagged_node", "no_operators_configured", "not_operator", "node_not_allowed"]);
+
 function retryAfter(res: Response): number | null {
   const raw = res.headers.get("Retry-After");
   if (!raw) return null;
@@ -135,7 +138,9 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
   // A refused action (403 from the action rules) is an outcome to show, not "device not allowed".
   // `strategies/validate` follows the action rules too (token mode answers 403 token_mode).
   const isAction = path.includes("/actions/") || path.endsWith("/strategies/validate");
-  if (error.status === 403 && !AUTH_ROUTES.includes(path) && !isAction) for (const l of forbiddenListeners) l(error);
+  // A 403 carrying an act reason (e.g. chat history without identity) is "cannot act", not a
+  // device that is off the tailnet.
+  if (error.status === 403 && !AUTH_ROUTES.includes(path) && !isAction && !ACT_REASONS.has(error.code)) for (const l of forbiddenListeners) l(error);
   throw error;
 }
 

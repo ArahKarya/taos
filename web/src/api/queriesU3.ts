@@ -27,8 +27,10 @@ export function useMemoryProposals(profile: string) {
   return useQuery({ queryKey: qkU3.proposals(profile), queryFn: () => apiU3.memoryProposals(profile), refetchInterval: 60_000, retry });
 }
 
-export function useChatTurns(profile: string) {
+/** Web chat history is per login: without an identity the server refuses it (403), so don't ask. */
+export function useChatTurns(profile: string, enabled = true) {
   return useInfiniteQuery({
+    enabled,
     queryKey: qkU3.chat(profile),
     queryFn: ({ pageParam }) => apiU3.chatTurns(profile, { cursor: pageParam, limit: 30 }),
     initialPageParam: null as string | null,

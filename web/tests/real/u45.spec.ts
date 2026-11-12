@@ -17,6 +17,7 @@ const REASON_TEXT: Record<string, RegExp> = {
   not_privilege_separated: /belum dipisah haknya dari daemon/,
   identity_unavailable: /identitas Tailscale perangkat ini tidak terbaca/,
   not_operator: /tidak terdaftar sebagai operator/,
+  local_peer: /mesin dashboard itu sendiri \(loopback\)/,
 };
 
 function watch(page: Page): string[] {
@@ -103,7 +104,7 @@ test.describe("U4/U5 on the real server", () => {
       "secret-set": { confirm: "demo", name: "BRAVE_API_KEY", value: "x".repeat(24) },
       "secret-unset": { confirm: "demo", name: "BRAVE_API_KEY" },
       "daemon-restart": { confirm: "demo" },
-      "strategy-archive": { confirm: "demo", strategy: "ema-trend" },
+      "strategy-archive": { confirm: "demo", strategy: "ema-trend-4h" },
       promote: { confirm: "demo", target: "shadow", confirm_mode: "shadow" },
       demote: { confirm: "demo", target: "shadow" },
     };
@@ -127,10 +128,10 @@ test.describe("U4/U5 on the real server", () => {
     await expect(page.getByRole("button", { name: /Tinjau perubahan/ })).toBeDisabled();
     await shoot(page, "50-u4-settings-cannot-act");
 
-    await page.goto("/app/strategi/demo");
-    const first = page.getByRole("link").filter({ hasText: /ema-trend/ }).first();
-    if (await first.count()) {
-      await page.goto("/app/strategi/demo/ema-trend/edit");
+    const list = (await (await page.request.get("/api/v1/profiles/demo/strategies")).json()) as { data: { name: string }[] };
+    const first = list.data[0]?.name;
+    if (first) {
+      await page.goto(`/app/strategi/demo/${first}/edit`);
       await expect(page.getByRole("textbox", { name: /SKILL\.md/ })).toBeVisible();
       await shoot(page, "51-u4-editor-cannot-act");
     }

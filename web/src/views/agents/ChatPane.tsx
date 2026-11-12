@@ -67,7 +67,8 @@ export function ChatPane({ profile, mode }: { profile: string; mode: Mode | null
   const actor = useActor(profile);
   const { pollS } = useCurrentProfile();
   const llm = useOverview(profile, pollS).data?.data.llm;
-  const history = useChatTurns(profile);
+  const hasIdentity = !actor.loading && actor.identity !== null;
+  const history = useChatTurns(profile, hasIdentity);
   const now = useNow(1000);
   const [draft, setDraft] = useState("");
   const [send, setSend] = useState<Send>({ s: "idle" });
@@ -150,7 +151,7 @@ export function ChatPane({ profile, mode }: { profile: string; mode: Mode | null
       <p className="m-0 mb-[0.25lh]" role="note">
         <span className="tag tag-warn">[WARN]</span> {t.notice}
       </p>
-      {history.isPending ? <Skeleton lines={4} width={60} /> : null}
+      {history.isPending && hasIdentity ? <Skeleton lines={4} width={60} /> : null}
       {history.error && !history.data ? <ErrorState error={history.error} onRetry={() => void history.refetch()} /> : null}
       {history.hasNextPage ? (
         <button type="button" className="btn btn-sm mb-[0.25lh]" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
