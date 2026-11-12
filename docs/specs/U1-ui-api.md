@@ -37,7 +37,8 @@ Every JSON response (success or error) is `application/json; charset=utf-8` and 
 |---|---|---|
 | 400 | `bad_request` | invalid query parameter / body (message says which) |
 | 401 | `unauthorized` | no or invalid credentials, or the session expired. Never a redirect. |
-| 403 | `forbidden` | cross-site request (`Sec-Fetch-Site: cross-site`, or a foreign `Origin` on POST) |
+| 403 | `forbidden` | cross-site request (`Sec-Fetch-Site: cross-site`, or a foreign `Origin` on POST), or (tailnet mode) a peer address that is not accepted |
+| 409 | `login_not_used` | `POST /login` in tailnet mode |
 | 404 | `not_found` | unknown route, **unknown profile, or a profile this session may not see** (indistinguishable on purpose) |
 | 405 | `method_not_allowed` | method not allowed on this route (`Allow` header lists the allowed ones) |
 | 413 | `payload_too_large` | login body larger than 4096 bytes |
@@ -85,6 +86,29 @@ sense: they are bounded by the server and documented individually.
 
 ## 2. Authentication
 
+The server runs in one of two modes, chosen by `dashboard.auth` in the config (B58). The SPA must
+always start with `GET /api/v1/session` and branch on `data.auth`:
+
+- `200` with `auth: "tailnet"` → no login screen at all; go straight to the dashboard.
+- `200` with `auth: "token"` → already logged in (valid cookie).
+- `401 unauthorized` → token mode without a session: show the token login screen.
+- `403 forbidden` → this device is not allowed (tailnet mode, peer not accepted): show the message.
+
+### 2.1 `tailnet` mode (`dashboard.auth: tailnet`)
+
+No token, cookie or login. A request is authenticated **only by its TCP peer address** (the socket
+peer; `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP` and similar headers are
+ignored). Accepted peers: loopback and Tailscale addresses (100.64.0.0/10, and fd7a:115c:a1e0::/48
+when the server binds IPv6). If `dashboard.allowed_peers` is set, only those addresses (plus
+loopback) are accepted. Every other peer gets `403 forbidden` on every route (API, stream, `/app`,
+`/`) before anything else is processed. All profiles the dashboard was started with are visible.
+The Host allowlist (421) and the cross-site rejection (`Sec-Fetch-Site: cross-site` → 403) apply
+to every route in both modes; they are what stops a malicious web page in the operator's browser
+(DNS rebinding / cross-site fetch) from driving the dashboard. State-changing routes in later
+stages will additionally require a same-origin `Origin`.
+
+### 2.2 `token` mode (default, `dashboard.auth: token`)
+
 The existing model is unchanged: one token per profile in `<profile>/dashboard.token`; a session
 cookie `taos_dash` (random id, HttpOnly, SameSite=Strict, Path=/, 12 h, in memory — gone after a
 dashboard restart; with TLS also `Secure`). Credentials accepted on every API route, in order:
@@ -102,7 +126,10 @@ session cookie does not count as a failure.
 
 ### `POST /api/v1/login`
 
-Request: `Content-Type: application/json`, body ≤ 4096 bytes:
+**tailnet mode:** always `409` with `{"ok": false, "error": {"code": "login_not_used", "message":
+"login is not used in tailnet mode"}}` (no cookie is set). The SPA never needs to call it.
+
+**token mode:** request: `Content-Type: application/json`, body ≤ 4096 bytes:
 
 ```json
 { "token": "<contents of dashboard.token>" }
@@ -126,7 +153,9 @@ Errors: 400 (not JSON / no string `token`), 401 (wrong token, counted), 403, 413
 ### `POST /api/v1/logout`
 
 No body needed. Same-origin rule as login. Deletes the server-side session (if any) and clears the
-cookie. Always `200` with `data: {"logged_out": true}` (also when not logged in).
+cookie. Always `200` with `data: {"logged_out": true}` (also when not logged in). In tailnet mode
+it is a no-op that also answers `200` with `data: {"logged_out": true}`; hide the logout button
+when `session.auth` is `"tailnet"`.
 
 ## 3. Endpoints
 
@@ -138,7 +167,10 @@ Which profiles this session may see and server facts. Fixture: `session.json`.
 
 | key | type | notes |
 |---|---|---|
-| `profiles` | string[] | visible profiles, in server order |
+| `profiles` | string[] | visible profiles, in server order (tailnet mode: all served profiles) |
+| `auth` | string | `"token"` or `"tailnet"` |
+| `login_required` | bool | `true` in token mode, `false` in tailnet mode |
+| `peer` | string | the client address as the server sees it (socket peer, e.g. `100.101.102.103`) |
 | `server_version` | string | TAOS package version |
 | `api_version` | string | `"1"` |
 | `server_time` | timestamp | |
@@ -248,7 +280,7 @@ Risk Engine decisions on order intents, newest first. Default `all`. Paginated. 
 
 ### 3.10 `GET /profiles/{p}/strategies`
 
-Strategies loadable from `<profile>/skills/` (same loader as the daemon), ordered by name.
+Every strategy that loads from `<profile>/skills/` (same loader as the daemon, any status incl. draft), ordered by name.
 Paginated. Fixture: `strategies.json`. `meta.load_errors` (int) = strategy files that failed to
 load (names/details only in the CLI: `taos strategy validate`). Items: `name, version, status
 (draft|active|watch|archived), decision_mode, timeframe, schedule, symbols, venues, sides,
@@ -309,7 +341,7 @@ symbol inside the candle window (`{kind: "entry"|"exit", at, price, qty, side, o
 = fill of an `entry` order, exit = fill of `close`/`protective_stop`/`take_profit`), plus the
 current stop of the open position (`{kind: "stop", at: null, price, qty, side, order_id}`).
 
-Timeframes accepted: `1m 3m 5m 15m 30m 1h 2h 4h 6h 12h 1d`.
+Timeframes accepted: `1m 5m 15m 1h 4h 1d` (the daemon's timeframes).
 
 ### 3.17 `GET /stream` (Server-Sent Events)
 
