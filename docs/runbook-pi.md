@@ -1083,6 +1083,8 @@ Dashboard menjadi control room bertahap. **U1 hanya-baca**: API JSON berversi `/
 (kontrak: `docs/specs/U1-ui-api.md`), stream SSE `/api/v1/stream`, dan SPA di `/app`. Bila build
 SPA ada di `src/taos/dashboard/webapp/` (ikut terpasang lewat `uv sync`), `/` mengalihkan ke
 `/app/`; halaman lama tetap di `/legacy`. Tidak ada tombol order/kill: aksi tetap lewat CLI/Telegram.
+Build SPA dimuat ke memori saat start: setelah memasang build baru jalankan
+`sudo systemctl restart taos-dashboard@<profil>`.
 
 **Akses hanya lewat Tailscale** (atau SSH tunnel). Jangan pernah membuka port dashboard ke
 internet/Wi-Fi umum. Unit systemd sudah membatasi sumber ke loopback + `100.64.0.0/10`

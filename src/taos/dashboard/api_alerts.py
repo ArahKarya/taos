@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from taos.dashboard.apictx import ProfileContext
-from taos.dashboard.apijson import age_s, safe_text
+from taos.dashboard.apijson import age_s, dec, safe_text
 from taos.risk.killswitch import KillState
 
 type Json = dict[str, object]
@@ -68,15 +68,32 @@ class AlertInputs:
     strategy_errors: int
 
 
-def _alert(
-    code: str, severity: str, message: str, venue: str | None = None, symbol: str | None = None
+def _alert(  # noqa: PLR0913 - satu bidang per data terstruktur, semua keyword-only
+    code: str,
+    severity: str,
+    message: str,
+    *,
+    venue: str | None = None,
+    symbol: str | None = None,
+    age_s: int | None = None,
+    count: int | None = None,
+    value: str | None = None,
+    limit: str | None = None,
+    mode: str | None = None,
 ) -> Json:
+    """Peringatan: `code` stabil (UI menerjemahkan lewat kode ini), pesan Inggris lengkap tanpa
+    angka mentah; angka ada di bidang terstruktur (`age_s`, `count`, `value`, `limit`)."""
     return {
         "code": code,
         "severity": severity,
         "message": safe_text(message),
         "venue": venue,
         "symbol": symbol,
+        "age_s": age_s,
+        "count": count,
+        "value": value,
+        "limit": limit,
+        "mode": mode,
     }
 
 
@@ -87,7 +104,8 @@ def _kill(kill: KillState) -> list[Json]:
             _alert(
                 "kill_switch_active",
                 "critical",
-                f"kill switch {kill.global_mode} is on for the whole profile",
+                "The kill switch is on for the whole profile.",
+                mode=kill.global_mode,
             )
         )
     for venue, mode in sorted(kill.venues.items()):
@@ -95,8 +113,9 @@ def _kill(kill: KillState) -> list[Json]:
             _alert(
                 "kill_switch_active",
                 "critical",
-                f"kill switch {mode} is on for venue {venue}",
-                venue,
+                "The kill switch is on for this venue.",
+                venue=venue,
+                mode=mode,
             )
         )
     return found
@@ -107,9 +126,9 @@ def _positions(rows: Sequence[Row]) -> list[Json]:
         _alert(
             "unprotected_position",
             "critical",
-            f"{r[1]} on {r[0]} has no stop price",
-            str(r[0]),
-            str(r[1]),
+            "This open position has no stop price.",
+            venue=str(r[0]),
+            symbol=str(r[1]),
         )
         for r in rows
         if r[5] is None
@@ -121,9 +140,10 @@ def _fees(pending: dict[str, int]) -> list[Json]:
         _alert(
             "unbooked_tx_fee",
             "warning",
-            f"{n} transaction fee(s) not booked yet on {venue}; opening orders there are"
-            " refused (R5) until they are",
-            venue,
+            "Transaction fees are not booked yet on this venue; opening orders there are"
+            " refused (R5) until the fees are booked or waived.",
+            venue=venue,
+            count=n,
         )
         for venue, n in sorted(pending.items())
     ]
@@ -134,13 +154,16 @@ def _recon(ctx: ProfileContext, rows: Sequence[Json], has_positions: bool) -> li
     max_age = ctx.config.risk.reconcile_kill_after_s
     for r in rows:
         venue = str(r["venue"])
+        diffs = r["diffs"] if isinstance(r["diffs"], int) else None
         if r["status"] in {"mismatch", "error"}:
             found.append(
                 _alert(
                     "reconciliation_mismatch",
                     "critical",
-                    f"latest reconciliation of {venue} is {r['status']} ({r['diffs']} diffs)",
-                    venue,
+                    "The latest reconciliation of this venue did not match.",
+                    venue=venue,
+                    count=diffs,
+                    mode=str(r["status"]),
                 )
             )
         age = r["age_s"]
@@ -149,16 +172,18 @@ def _recon(ctx: ProfileContext, rows: Sequence[Json], has_positions: bool) -> li
                 _alert(
                     "reconciliation_stale",
                     "warning",
-                    f"latest reconciliation of {venue} is {age}s old",
-                    venue,
+                    "The latest reconciliation of this venue is stale.",
+                    venue=venue,
+                    age_s=age,
+                    limit=str(max_age),
                 )
             )
     if not rows and has_positions:
         found.append(
             _alert(
-                "reconciliation_stale",
+                "reconciliation_missing",
                 "warning",
-                "positions exist but no reconciliation was recorded",
+                "Positions exist but no reconciliation was recorded.",
             )
         )
     return found
@@ -167,17 +192,31 @@ def _recon(ctx: ProfileContext, rows: Sequence[Json], has_positions: bool) -> li
 def _staleness(inputs: AlertInputs, ctx: ProfileContext) -> list[Json]:
     found: list[Json] = []
     if inputs.pid is None:
-        found.append(_alert("daemon_down", "warning", "taos run is not running for this profile"))
+        found.append(_alert("daemon_down", "warning", "taos run is not running for this profile."))
     elif inputs.equity.at is not None:
         age = age_s(inputs.equity.at, ctx.now) or 0
         if age > STALE_PNL.total_seconds():
-            found.append(_alert("stale_pnl", "warning", f"latest PnL snapshot is {age}s old"))
+            found.append(
+                _alert(
+                    "stale_pnl",
+                    "warning",
+                    "The latest PnL snapshot is stale.",
+                    age_s=age,
+                    limit=str(int(STALE_PNL.total_seconds())),
+                )
+            )
     for quote in _quotes(inputs.market):
         age = quote.get("age_s")
         if isinstance(age, int) and age > ctx.config.risk.max_price_age_s:
-            symbol = str(quote.get("symbol"))
             found.append(
-                _alert("stale_quote", "warning", f"quote for {symbol} is {age}s old", None, symbol)
+                _alert(
+                    "stale_quote",
+                    "warning",
+                    "The latest quote for this symbol is stale.",
+                    symbol=str(quote.get("symbol")),
+                    age_s=age,
+                    limit=str(ctx.config.risk.max_price_age_s),
+                )
             )
     return found
 
@@ -195,7 +234,9 @@ def _limits(inputs: AlertInputs, ctx: ProfileContext) -> list[Json]:
             _alert(
                 "llm_budget_exhausted",
                 "warning",
-                "LLM budget for today is used up; agents are not woken",
+                "Today's LLM budget is used up; agents are not woken.",
+                value=dec(llm.spent),
+                limit=dec(llm.budget),
             )
         )
     loss, limit = inputs.equity.loss_today_pct, ctx.config.risk.daily_loss_pct
@@ -204,7 +245,9 @@ def _limits(inputs: AlertInputs, ctx: ProfileContext) -> list[Json]:
             _alert(
                 "daily_loss_near_limit",
                 "warning",
-                f"daily loss {loss:.2f}% is close to the {limit}% limit (R15)",
+                "Today's loss is close to the daily loss limit (R15).",
+                value=dec(loss),
+                limit=dec(limit),
             )
         )
     if inputs.strategy_errors:
@@ -212,8 +255,8 @@ def _limits(inputs: AlertInputs, ctx: ProfileContext) -> list[Json]:
             _alert(
                 "strategy_load_errors",
                 "warning",
-                f"{inputs.strategy_errors} strategy file(s) fail to load; run"
-                " `taos strategy validate`",
+                "Some strategy files fail to load; run `taos strategy validate`.",
+                count=inputs.strategy_errors,
             )
         )
     return found

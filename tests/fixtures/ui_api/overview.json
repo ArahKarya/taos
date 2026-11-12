@@ -87,16 +87,38 @@
       {
         "code": "kill_switch_active",
         "severity": "critical",
-        "message": "kill switch kill is on for venue hl",
+        "message": "The kill switch is on for this venue.",
         "venue": "hl",
-        "symbol": null
+        "symbol": null,
+        "age_s": null,
+        "count": null,
+        "value": null,
+        "limit": null,
+        "mode": "kill"
       },
       {
         "code": "reconciliation_mismatch",
         "severity": "critical",
-        "message": "latest reconciliation of paper is mismatch (1 diffs)",
+        "message": "The latest reconciliation of this venue did not match.",
         "venue": "paper",
-        "symbol": null
+        "symbol": null,
+        "age_s": null,
+        "count": 1,
+        "value": null,
+        "limit": null,
+        "mode": "mismatch"
+      },
+      {
+        "code": "stale_pnl",
+        "severity": "warning",
+        "message": "The latest PnL snapshot is stale.",
+        "venue": null,
+        "symbol": null,
+        "age_s": 84509,
+        "count": null,
+        "value": null,
+        "limit": "600",
+        "mode": null
       }
     ]
   },

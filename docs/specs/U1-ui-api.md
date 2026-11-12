@@ -48,6 +48,7 @@ Every JSON response (success or error) is `application/json; charset=utf-8` and 
 | 429 | `rate_limited` | too many failed token attempts from this client; `Retry-After: 300` |
 | 503 | `unavailable` | the data source is not readable right now (journal locked/missing/not migrated, daemon down for daemon-only data). The message says which; **nothing is ever fabricated** |
 | 503 | `stream_busy` | the stream cap is reached; `Retry-After` given; fall back to polling |
+| 503 | `busy` | too many ordinary connections from this address or in total; `Retry-After: 1`, retry |
 | 500 | `internal` | unexpected bug; details only in the server log |
 
 Error messages never contain tokens, secrets, or absolute filesystem paths.
@@ -211,8 +212,11 @@ One profile's control-room summary. Fixture: `overview.json`. Cached server-side
 | `counts` | object | `open_positions`, `open_orders`, `strategies` (ints) |
 | `alerts` | object[] | see below |
 
-Alerts (`code`, `severity` = `info|warning|critical`, `message`, `venue` and `symbol` — both
-always present, `null` when not applicable). The UI should treat unknown codes as generic alerts:
+Alerts: `code` (stable; **translate by code**), `severity` = `info|warning|critical`, `message`
+(a complete English sentence without raw numbers — fallback text only), and the structured fields
+`venue`, `symbol`, `age_s` (int seconds), `count` (int), `value` and `limit` (decimal strings), `mode`
+(e.g. `kill`/`panic`, reconciliation status). Every field is always present, `null` when not
+applicable. The UI should treat unknown codes as generic alerts:
 
 | code | severity | condition |
 |---|---|---|
@@ -221,7 +225,8 @@ always present, `null` when not applicable). The UI should treat unknown codes a
 | `unprotected_position` | critical | an open position without a stop price |
 | `unbooked_tx_fee` | warning | `tx_fees` rows with `booked_at IS NULL` (B56: opening orders on that venue are refused by R5) |
 | `reconciliation_mismatch` | critical | latest reconciliation of a venue is `mismatch` or `error` |
-| `reconciliation_stale` | warning | latest reconciliation older than `risk.reconcile_kill_after_s` (or no reconciliation while positions exist) |
+| `reconciliation_stale` | warning | latest reconciliation older than `risk.reconcile_kill_after_s` (`age_s`, `limit`) |
+| `reconciliation_missing` | warning | positions exist but no reconciliation was recorded |
 | `stale_pnl` | warning | latest PnL snapshot older than 10 minutes while the daemon runs |
 | `stale_quote` | warning | a daemon quote older than `risk.max_price_age_s` |
 | `llm_budget_exhausted` | warning | spent today ≥ budget today |
@@ -330,9 +335,10 @@ input_tokens, output_tokens}]), by_task ([{task, cost_usd, calls}])`.
 
 Every configured risk limit with current usage where the dashboard can compute it from the
 journal (no secrets; no live prices). Fixture: `risk.json`. `data`: `limits` (`[{key, check,
-value, unit, used, note}]`), `allowlist` (`{venue: [symbols]}`), `config_hash` (of the latest
+value, unit, used, note, note_code}]`), `allowlist` (`{venue: [symbols]}`), `config_hash` (of the latest
 decision, or null). `used` is `null` when not computable from the journal alone (e.g. exposure
-needs live prices) and `note` says why. Units: `pct`, `quote`, `usd`, `x`, `s`, `count`, `bool`.
+needs live prices) and `note` says why. `note_code` is the stable code for `note` (currently only
+`needs_live_prices`, or `null`); translate by `key` and `note_code`. Units: `pct`, `quote`, `usd`, `x`, `s`, `count`, `bool`.
 
 ### 3.16 `GET /profiles/{p}/candles?symbol=&timeframe=&limit=`
 
@@ -382,8 +388,8 @@ server ends each stream after `max_duration_s` (the browser's `EventSource` reco
 and on shutdown. If the session expires the stream sends `bye` with `unauthorized` and closes: go
 to the login screen.
 
-Limits: at most 4 concurrent streams per server and 2 per client address, separate from the
-normal connection cap. Over the cap: `503 stream_busy` JSON with `Retry-After: 30` — the UI then
+Limits: at most 8 concurrent streams per server and 4 per client address, separate from the
+normal connection cap. A stream whose client disconnects frees its slot within about 0.25 s. Over the cap: `503 stream_busy` JSON with `Retry-After: 30` — the UI then
 polls `/overview` every `poll_interval_s`. A client that stops reading is disconnected after the
 write timeout (10 s). Streams do not hold a slot of the normal connection pool, and normal
 requests keep their 30 s total deadline.
@@ -449,6 +455,10 @@ reachable).
 - be0222e: `session.auth`, `session.login_required`, `session.peer`; tailnet mode; `POST /login`
   answers 409 `login_not_used` in tailnet mode; timeframes are `1m 5m 15m 1h 4h 1d`; strategies
   lists every loadable strategy.
+- real-server test: alerts gain `age_s`, `count`, `value`, `limit`, `mode` and complete messages
+  without raw numbers; new alert code `reconciliation_missing`; risk rows gain `note_code`; stream
+  caps 8/4; ordinary connections over the cap (48 total, 24 per address) get `503` with
+  `Retry-After: 1` and body `{"ok":false,"error":{"code":"busy",...}}` instead of an empty reply.
 - security review: `session.tls_status`; error code `bad_cursor`; strict `Origin` on POST and JSON
   content type on logout; tailnet mode refuses loopback/own-address peers (silent close) unless
   `trust_loopback`; candles validates `symbol`/`venue`; free text fields are redacted
