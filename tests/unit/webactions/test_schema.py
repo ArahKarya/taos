@@ -138,3 +138,16 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
     out, _err = child.communicate(timeout=30)
 
     assert out.decode().split() == [str(CPU_LIMIT_S), str(NICE), "False", "True"]
+
+
+ARABIC = "\u0662\u0660\u0662\u0666"  # "2026" dalam angka Arab-Indik: `\\d` Unicode menerimanya
+
+
+def test_digit_patterns_are_ascii_only() -> None:
+    """Review L4: tanggal/bps/span dengan angka non-ASCII ditolak skema, bukan diteruskan ke CLI."""
+    base = {"idempotency_key": KEY, "strategy": "ema", "from": "2026-01-01", "to": "2026-02-01"}
+
+    assert _code("backtest", {**base, "mode": "run", "from": f"{ARABIC}-01-01"}) == "bad_request"
+    assert _code("backtest", {**base, "mode": "run", "fee_bps": "\u0661\u0660"}) == "bad_request"
+    wf = {**base, "mode": "walkforward", "train": "\u0663\u0660d", "test": "7d"}
+    assert _code("backtest", wf) == "bad_request"
