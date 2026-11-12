@@ -16,7 +16,7 @@ from taos.run import RUN_MODES, _load  # pyright: ignore[reportPrivateUsage]
 from taos.settings import guard
 from taos.settings.files import BACKUP_DIR, backup, file_hash
 from taos.webactions.settings_ops import RESTART_EXIT_CODE
-from tests.integration.settings.rig import BINANCE_KEY, PROFILE, Daemon, daemon
+from tests.integration.settings.rig import BINANCE_KEY, PAPER, PROFILE, Daemon, daemon
 
 NEW_KEY = "PLANTEDnew" + "K8" * 27
 SYSTEMD = {"INVOCATION_ID": "0123456789abcdef"}
@@ -37,7 +37,7 @@ def test_secret_value_never_appears_in_reply_audit_db_or_log(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    with daemon() as d:
+    with daemon(PAPER) as d:  # kunci venue di live = CLI saja (review L3)
         body = {"confirm": PROFILE, "name": "BINANCE_API_KEY", "value": NEW_KEY}
         replies: list[object] = [d.act("secret-set", body)]
         replies.append(d.act("secret-set", {**body, "value": NEW_KEY + "\nX=1"}))  # ditolak
@@ -59,7 +59,7 @@ def test_secret_value_never_appears_in_reply_audit_db_or_log(
 
 
 def test_backups_of_env_stay_private() -> None:
-    with daemon() as d:
+    with daemon(PAPER) as d:
         d.act("secret-set", {"confirm": PROFILE, "name": "BINANCE_API_KEY", "value": NEW_KEY})
         envs = list((d.paths.root / BACKUP_DIR).glob(".env.*"))
         assert envs
@@ -79,7 +79,8 @@ def test_restart_needs_a_startable_config() -> None:
         d.act("secret-unset", {"confirm": PROFILE, "name": "BINANCE_API_SECRET"})
         reply = d.act("daemon-restart", {"confirm": PROFILE})
         assert reply["result_code"] == "secrets_invalid"  # live_micro butuh kunci binance
-        d.act("secret-set", {"confirm": PROFILE, "name": "BINANCE_API_SECRET", "value": "B" * 64})
+        with d.paths.env.open("a") as env:  # kunci venue di live: lewat shell (review L3)
+            env.write(f"BINANCE_API_SECRET={'B' * 64}\n")
         reply = d.act("daemon-restart", {"confirm": PROFILE})
         assert (reply["result_code"], reply["result"]["exit_code"]) == ("restarting", 75)
         assert d.restarted.wait(5)

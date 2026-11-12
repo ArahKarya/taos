@@ -19,7 +19,7 @@ from dotenv import dotenv_values
 from taos.config.loader import load_config
 from taos.settings import guard
 from taos.settings.files import BACKUP_DIR, backup, file_hash
-from tests.integration.settings.rig import BINANCE_KEY, PROFILE, Daemon, daemon
+from tests.integration.settings.rig import BINANCE_KEY, PAPER, PROFILE, Daemon, daemon
 
 
 def _web_write(d: Daemon, text: str) -> str:
@@ -59,7 +59,7 @@ def test_a_transient_failure_never_undoes_an_env_rotation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     new_key = "ROTATED" + "Z9" * 28 + "q"
-    with daemon() as d:
+    with daemon(PAPER) as d:  # kunci venue di live = CLI saja (review L3)
         body = {"confirm": PROFILE, "name": "BINANCE_API_KEY", "value": new_key}
         assert d.act("secret-set", body)["result_code"] == "secret_set"
         for start in range(3):

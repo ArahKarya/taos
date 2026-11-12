@@ -244,6 +244,13 @@ replaced, appended, or removed), backup first (§3.3), atomic write with mode `0
 the value registered with the log redaction filter at once, single-quoted in the file. The value is
 **never echoed, logged, stored in `ui_actions` (params, result, detail, fingerprint) or in
 `settings_changes`**: the idempotency fingerprint uses an HMAC with a per-process random key.
+**Venue keys in live (review L3).** `secret-set` of a venue credential (`BINANCE_API_KEY`,
+`BINANCE_API_SECRET`, `HYPERLIQUID_ACCOUNT_ADDRESS`, `HYPERLIQUID_API_WALLET_KEY`,
+`SOLANA_RPC_URL`: every name whose feature is a venue) is refused with **`venue_key_live_cli_only`**
+while the file mode or the running mode is `live`/`live_micro` (unreadable file = live): delaying it
+like a risk loosening would mean storing the value in state.db, which never happens. The operator
+sets it with the CLI/shell. `secret-unset` of a venue key stays available from the web (emergency
+revocation).
 `result`: `{name, set (bool), changed_at, restart_required: true}`; `result_code`: `secret_set`
 | `secret_unset` | `not_set` (unset of a name that was not set; status `done`). Effect needs a
 `daemon-restart` (keys are loaded once at start) — the response says so.
@@ -276,7 +283,7 @@ polls `GET settings` until `running.daemon == "up"` and `restart_required == fal
 | `BRAVE_API_KEY` | `token` | as above |
 | `HYPERLIQUID_ACCOUNT_ADDRESS` | `evm_address` | `0x` + 40 hex |
 | `HYPERLIQUID_API_WALLET_KEY` | `hex_key` | optional `0x` + 64 hex |
-| `SOLANA_RPC_URL`, `HEARTBEAT_URL` | `https_url` | `https://host[:port]/path[?query]`, ≤ 512, `=`/`&` only in the query |
+| `SOLANA_RPC_URL`, `HEARTBEAT_URL` | `https_url` | `https://host[:port]/path[?query]`, ≤ 512, `=`/`&` only in the query; host not `localhost`/`*.localhost`/`*.local`/`*.internal`/`*.lan`/`*.home.arpa`/`*.localdomain` and no IP literal outside global unicast (private, loopback, link-local, CGNAT/tailnet, reserved; legacy forms like `2130706433` or `127.1` included; IPv6 literals refused) — review L3 |
 | `WEBHOOK_SECRET` | `shared_secret` | 32..256 of `[A-Za-z0-9_.~+/-]` |
 
 ## 5. Bad config never bricks the daemon (brick guard)

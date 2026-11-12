@@ -109,7 +109,41 @@ def test_bad_values_are_refused_without_echoing_them(name: str, value: str) -> N
     assert "PLANTED" not in str(caught.value)
 
 
+@pytest.mark.parametrize(
+    "host",
+    [
+        "localhost",
+        "api.localhost",
+        "printer.local",
+        "db.internal",
+        "nas.home.arpa",
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.9",
+        "192.168.1.1",
+        "169.254.169.254",
+        "0.0.0.0",  # noqa: S104 - alamat yang DITOLAK
+        "100.64.0.1",
+        "2130706433",
+        "0x7f000001",
+        "0177.0.0.1",
+        "127.1",
+        "[::1]",
+        "[fd00::1]",
+        "[fe80::1]",
+        "[::ffff:127.0.0.1]",
+    ],
+)
+@pytest.mark.parametrize("name", ["HEARTBEAT_URL", "SOLANA_RPC_URL"])
+def test_url_secrets_refuse_private_and_loopback_hosts(name: str, host: str) -> None:
+    """Review L3: URL rahasia tidak boleh menunjuk ke jaringan lokal/metadata (SSRF dari daemon)."""
+    with pytest.raises(SecretFormatError):
+        check_value(name, f"https://{host}/ping")
+
+
 def test_good_values() -> None:
+    check_value("HEARTBEAT_URL", "https://hc-ping.com/abc-123")
+    check_value("HEARTBEAT_URL", "https://93.184.216.34/ping")  # IP publik literal boleh
     check_value("BINANCE_API_KEY", BINANCE)
     check_value("ANTHROPIC_API_KEY", "sk-ant-api03-" + "x" * 40)
     check_value("TELEGRAM_BOT_TOKEN", "123456:" + "A" * 35)
