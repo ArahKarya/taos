@@ -1,0 +1,103 @@
+/*
+ * Colour schemes. Contrast ratios (normal text, WCAG AA 4.5:1) were computed with the antislop
+ * contrast checker against --bg; see web/README.md for the table.
+ *
+ * Amber is the default phosphor: base text is a warm dim tone, so green (profit) and red (loss)
+ * numbers stand out against it. A green phosphor would make profit figures blend into the body text.
+ */
+:root,
+:root[data-scheme="amber"] {
+  color-scheme: dark;
+  --bg: #0c0b09;
+  --bg-1: #12100c; /* status line, key bar */
+  --bg-2: #1c1810; /* selected / hovered row */
+  --line: #3f3628; /* pane borders and rules (decorative) */
+  --line-strong: #6b5a3c;
+  --fg: #c9b994; /* body text 10.2:1 */
+  --muted: #968669; /* labels, units 5.5:1 (4.98:1 on --bg-2) */
+  --bright: #fff3d6; /* values that matter 17.8:1 */
+  --pri: #ffb000; /* phosphor primary: titles, focus, selection 10.7:1 */
+  --pri-ink: #0c0b09; /* text on --pri */
+  --profit: #4cd964; /* 10.7:1 */
+  --loss: #ff6b5e; /* 7.0:1 */
+  --warn: #f4e04d; /* 14.6:1, warnings render inverse */
+  --warn-text: #f4e04d;
+  --warn-ink: #0c0b09;
+  --info: #56c8d8; /* 10.0:1 */
+  --danger-bg: #b3201a; /* live status line, kill switch; white on it 6.7:1 */
+  --danger-ink: #ffffff;
+  --scan: rgb(255 176 0 / 0.035);
+}
+
+:root[data-scheme="green"] {
+  color-scheme: dark;
+  --bg: #070a08;
+  --bg-1: #0b100c;
+  --bg-2: #122016;
+  --line: #24382a;
+  --line-strong: #3f6449;
+  --fg: #9fd8a8; /* 12.2:1 */
+  --muted: #6f9a77; /* 6.2:1 */
+  --bright: #e2ffe6;
+  --pri: #39e27a; /* 11.7:1 */
+  --pri-ink: #070a08;
+  /* In this scheme profit shares the phosphor hue, so the ▲/▼ glyph and sign carry the meaning. */
+  --profit: #7dffa0;
+  --loss: #ff6b5e;
+  --warn: #f4e04d;
+  --warn-text: #f4e04d;
+  --warn-ink: #070a08;
+  --info: #56c8d8;
+  --danger-bg: #b3201a;
+  --danger-ink: #ffffff;
+  --scan: rgb(57 226 122 / 0.035);
+}
+
+/* "Paper terminal": a light scheme that reads like a printout from a line printer. */
+:root[data-scheme="paper"] {
+  color-scheme: light;
+  --bg: #f3efe4;
+  --bg-1: #e9e2cf;
+  --bg-2: #e4dcc6;
+  --line: #c9bfa5;
+  --line-strong: #9a8e70;
+  --fg: #2b2a26; /* 12.5:1 */
+  --muted: #5d584b; /* 6.2:1 (5.5:1 on --bg-1) */
+  --bright: #0e0d0b;
+  --pri: #8a5800; /* 5.3:1 */
+  --pri-ink: #ffffff;
+  --profit: #1b7330; /* 5.2:1 */
+  --loss: #b3261e; /* 5.7:1 */
+  --warn: #f2d649; /* backgrounds only; text uses --warn-text */
+    --warn-text: #725600;
+  --warn-ink: #1f1a05;
+  --info: #0e6873; /* 5.6:1 */
+  --danger-bg: #b3201a;
+  --danger-ink: #ffffff;
+  --scan: transparent;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-scheme]) {
+    color-scheme: light;
+    --bg: #f3efe4;
+    --bg-1: #e9e2cf;
+    --bg-2: #e4dcc6;
+    --line: #c9bfa5;
+    --line-strong: #9a8e70;
+    --fg: #2b2a26;
+    --muted: #5d584b;
+    --bright: #0e0d0b;
+    --pri: #8a5800;
+    --pri-ink: #ffffff;
+    --profit: #1b7330;
+    --loss: #b3261e;
+    --warn: #f2d649; /* backgrounds only; text uses --warn-text */
+    --warn-text: #725600;
+    --warn-ink: #1f1a05;
+    --info: #0e6873;
+    --danger-bg: #b3201a;
+    --danger-ink: #ffffff;
+    --scan: transparent;
+  }
+}
