@@ -171,6 +171,9 @@ export function read(def: ProfileDef, rest: string): MockResponse | null {
 
 export const audit = (profile: string): AuditEvent[] => states.get(profile)?.audit ?? [];
 
+/** Ids of the pending staged loosenings (U5 demote reports them, review M2). */
+export const stagedIds = (profile: string): string[] => (states.get(profile)?.staged ?? []).map((s) => s.id);
+
 const refusedMsg = (actionId: string, code: string, message: string): ActionOut => err(409, "refused", { action_id: actionId, result_code: code, message });
 
 export function run(req: ActionReq, def: ProfileDef, id: string): ActionOut | null {

@@ -14,6 +14,7 @@ import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
 import { fail, ok, page, type MockResponse } from "./respond";
 import { done, err, killOverlay, MOCK_IDENTITY, type ActionOut, type ActionReq } from "./u3";
+import { stagedIds as settingsPending } from "./u4settings";
 
 const DELAY_S = 900;
 const WINDOW_S = 3600;
@@ -111,6 +112,7 @@ function shadowItems(def: ProfileDef, st: State, q: Query): CheckItem[] {
     item("target_config_valid", "target config valid", "web", true, null, null, "config.yaml with mode: live_micro passes validation"),
     item("doctor:secrets", "doctor: secrets", "web", true, null, null, "every required secret is present (values never read)"),
     item("doctor:env_permissions", "doctor: env permissions", "web", true, "0600", "0600", ".env is private"),
+    item("no_recent_loosening", "no risk loosening applied or staged in the last 24 h", "web", true, "0", "0 in 24 h", "no loosening applied or staged in the last 24 h"),
   ];
 }
 
@@ -291,7 +293,10 @@ function demote(def: ProfileDef, st: State, req: ActionReq, id: string, now: num
   const backup = backupName(now);
   st.current = target;
   record(st, id, { event: "demoted", ...modes, code: "demoted", backup });
-  return done(id, "demoted", { from_mode: modes.from_mode, to_mode: target, backup, restart_required: true, cancelled_stage: cancelled });
+  // Review M2: staged setting loosenings are neither applied nor cancelled by a demotion.
+  const pending = settingsPending(def.name);
+  const warning = pending.length > 0 ? `${pending.length} staged loosening(s) stay pending and keep their due time; demoting does not apply or cancel them` : null;
+  return done(id, "demoted", { from_mode: modes.from_mode, to_mode: target, backup, restart_required: true, cancelled_stage: cancelled, pending_settings: pending, warning });
 }
 
 export function run(req: ActionReq, def: ProfileDef, id: string): ActionOut | null {

@@ -10,7 +10,9 @@
       "to_mode": "shadow",
       "backup": "config.yaml.20261112T060000Z",
       "restart_required": true,
-      "cancelled_stage": null
+      "cancelled_stage": null,
+      "pending_settings": ["st-0123456789abcdef"],
+      "warning": "1 staged loosening(s) stay pending and keep their due time; demoting does not apply or cancel them"
     }
   },
   "meta": {
