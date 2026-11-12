@@ -17,7 +17,10 @@
       "heartbeat_s": 15,
       "max_duration_s": 900
     },
-    "poll_interval_s": 15
+    "poll_interval_s": 15,
+    "identity": null,
+    "can_act": false,
+    "act_reason": "token_mode"
   },
   "meta": {
     "api_version": "1",

@@ -3,17 +3,20 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal
 
 from taos.dashboard.api import OverviewCache
 from taos.dashboard.auth import Authenticator, load_tokens
 from taos.dashboard.collect import CollectOptions, collect_profile
 from taos.dashboard.daemon import DaemonReader
+from taos.dashboard.identity import Actor, IdentityPolicy, PrivsepCache, resolve_actor
 from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
 from taos.dashboard.static import WebApp
 from taos.dashboard.stream import StreamSettings
 from taos.dashboard.tls import TlsProvider
 from taos.dashboard.views import ProfileView
+from taos.tailnet.whois import DEFAULT_SOCKET, WhoisCache, socket_lookup
 
 REQUEST_TIMEOUT_S = 10.0
 # Tenggat total per koneksi (header + body + jawaban): pengumpulan data dibatasi DEFAULT_TIMEOUT_S
@@ -54,6 +57,8 @@ class DashboardApp:
     auth_mode: AuthMode = "token"
     allowed_peers: tuple[str, ...] = ()
     trust_loopback: bool = False
+    # U3 (B60): identitas whois + aturan operator + cek pemisahan hak untuk aksi tulis.
+    identity: IdentityPolicy = field(default_factory=IdentityPolicy)
 
     @property
     def tailnet(self) -> bool:
@@ -80,6 +85,11 @@ class DashboardApp:
         auth_mode: AuthMode = "token",
         allowed_peers: Sequence[str] = (),
         trust_loopback: bool = False,
+        operators: Sequence[str] = (),
+        operator_nodes: Sequence[str] = (),
+        tailscale_socket: Path = DEFAULT_SOCKET,
+        whois: WhoisCache | None = None,
+        privsep: PrivsepCache | None = None,
     ) -> "DashboardApp":
         """Mode token: memuat `dashboard.token` tiap profil (tanpa token = start ditolak). Mode
         tailnet: berkas token tidak dibaca sama sekali."""
@@ -102,7 +112,19 @@ class DashboardApp:
             auth_mode=auth_mode,
             allowed_peers=tuple(allowed_peers),
             trust_loopback=trust_loopback,
+            identity=IdentityPolicy(
+                operators=tuple(operators),
+                operator_nodes=tuple(operator_nodes),
+                whois=whois
+                or (
+                    WhoisCache(socket_lookup(tailscale_socket)) if auth_mode == "tailnet" else None
+                ),
+                privsep=privsep or PrivsepCache(tuple(profiles)),
+            ),
         )
+
+    def actor(self, peer: str, port: int) -> Actor:
+        return resolve_actor(self.identity, tailnet=self.tailnet, peer=peer, port=port)
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:
         return [collect_profile(p, self.collect, now) for p in self.profiles if p in allowed]

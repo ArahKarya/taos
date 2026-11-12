@@ -216,8 +216,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._unauthorized(url.path, stale=credentials.stale_cookie)
         if _is_api(url.path):
             # `?token=` di API mengautentikasi permintaan ini saja, tanpa redirect.
-            peer = self.client_address[0]
-            reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer)
+            peer, port = self.client_address[0], int(self.client_address[1])
+            reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer,
+                                   port=port)  # fmt: skip
             return Response(reply.status, reply.body, JSON_TYPE, reply.headers)
         if query_token is not None and not self.app.tailnet:
             # Mode tailnet: `?token=` diabaikan sepenuhnya (tidak ada cookie sesi dibuat).

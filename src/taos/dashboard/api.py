@@ -114,7 +114,10 @@ class ApiReply:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str) -> Json:
+def session_data(
+    app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str, port: int = 0
+) -> Json:
+    actor = app.actor(peer, port)
     return {
         "profiles": list(profiles),
         "auth": app.auth_mode,
@@ -131,6 +134,10 @@ def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime, pe
             "max_duration_s": app.stream.max_duration_s,
         },
         "poll_interval_s": app.refresh_s,
+        # U3 (B60): identitas whois (mode tailnet) dan hak aksi tulis.
+        "identity": actor.json(),
+        "can_act": actor.can_act,
+        "act_reason": actor.reason,
     }
 
 
@@ -186,12 +193,13 @@ def profile_result(
         return handler(ctx, app)
 
 
-def _dispatch(
-    app: "DashboardApp", parts: list[str], query: Query, allowed: list[str], peer: str
+def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
+    app: "DashboardApp", parts: list[str], query: Query, allowed: list[str], peer: str, port: int
 ) -> ApiReply:
     now = app.clock()
     if parts == ["session"]:
-        return ApiReply(200, dumps(ok_body(session_data(app, allowed, now, peer), now=now)))
+        data = session_data(app, allowed, now, peer, port)
+        return ApiReply(200, dumps(ok_body(data, now=now)))
     if parts == ["profiles"]:
         items = [_profile_item(p) for p in allowed]
         extra = {"limit": len(items), "next_cursor": None}
@@ -218,17 +226,18 @@ def stream_log_tail(
     return name, LogTail.start(files.paths.logs, api_logs.log_filter(files.query))
 
 
-def handle_get(
+def handle_get(  # noqa: PLR0913 - konteks permintaan, peer/port keyword-only
     app: "DashboardApp",
     path: str,
     query: Mapping[str, Sequence[str]],
     profiles: Sequence[str],
     *,
     peer: str,
+    port: int = 0,
 ) -> ApiReply:
     parts = [p for p in path[len(PREFIX) :].split("/") if p]
     try:
-        return _dispatch(app, parts, Query(query), visible(app, profiles), peer)
+        return _dispatch(app, parts, Query(query), visible(app, profiles), peer, port)
     except ApiError as exc:
         return ApiReply(exc.status, dumps(error_body(exc)), exc.headers)
     except Exception:
