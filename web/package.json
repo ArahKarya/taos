@@ -11,7 +11,7 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "playwright test --project=desktop --project=mobile",
+    "e2e": "playwright test --project=desktop --project=mobile --project=tablet --project=wide --project=xwide",
     "screenshots": "playwright test --project=screens",
     "license-check": "node scripts/check-licenses.mjs",
     "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm license-check && pnpm build"

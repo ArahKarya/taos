@@ -235,7 +235,7 @@ function Tail({ profile, onReload }: { profile: string; onReload: () => void }) 
           {state.unseen > 0 ? (
             <div className="log-jump">
               <button type="button" className="btn btn-pri" onClick={toBottom}>
-                ↓ {fmt(u2.logs.newLines, { n: state.unseen })} · G {u2.logs.jump}
+                ↓ {fmt(u2.logs.newLines, { n: state.unseen })}<span className="max-md:hidden"> · G {u2.logs.jump}</span>
               </button>
             </div>
           ) : null}
