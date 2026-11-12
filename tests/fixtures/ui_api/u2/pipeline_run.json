@@ -1,0 +1,50 @@
+{
+  "ok": true,
+  "data": {
+    "id": "r1",
+    "name": "scan-brief",
+    "trigger": "schedule:morning",
+    "trigger_kind": "schedule",
+    "status": "done",
+    "created_at": "2026-11-11T03:30:00Z",
+    "finished_at": "2026-11-11T03:31:00Z",
+    "elapsed_s": 60,
+    "counts": {"done": 2},
+    "cost": {"per_task": false, "note_code": "cost_not_per_task", "llm_task": "pipeline"},
+    "tasks": [
+      {
+        "id": "k1",
+        "key": "scan",
+        "kind": "market_scan",
+        "status": "done",
+        "attempts": 1,
+        "max_attempts": 3,
+        "depends_on": [],
+        "tolerate_failed": false,
+        "created_at": "2026-11-11T03:30:00Z",
+        "updated_at": "2026-11-11T03:30:20Z",
+        "finished_at": "2026-11-11T03:30:20Z",
+        "elapsed_s": 20,
+        "error": null,
+        "proposal": null
+      },
+      {
+        "id": "k2",
+        "key": "final",
+        "kind": "synthesis",
+        "status": "done",
+        "attempts": 1,
+        "max_attempts": 3,
+        "depends_on": ["scan"],
+        "tolerate_failed": true,
+        "created_at": "2026-11-11T03:30:00Z",
+        "updated_at": "2026-11-11T03:31:00Z",
+        "finished_at": "2026-11-11T03:31:00Z",
+        "elapsed_s": 60,
+        "error": null,
+        "proposal": {"text": "Watch BTC; wait for a retest of 100.", "label": "usulan, bukan order"}
+      }
+    ]
+  },
+  "meta": {"api_version": "1", "server_time": "2026-11-11T05:00:00Z"}
+}

@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "1835201-48211",
+      "ts": "2026-11-11T04:59:58.412000Z",
+      "level": "ERROR",
+      "logger": "taos.marketdata.ws",
+      "session": null,
+      "message": "websocket feed dropped; falling back to REST (key=***)",
+      "detail": "Traceback (most recent call last):\n  File \"ws.py\", line 88, in _pump\nConnectionResetError: [Errno 104] Connection reset by peer",
+      "truncated": false
+    },
+    {
+      "id": "1835201-48090",
+      "ts": "2026-11-11T04:59:30.007000Z",
+      "level": "INFO",
+      "logger": "taos.oms",
+      "session": "3f1c9a52-6d0e-4a51-9a3b-1c2d3e4f5a6b",
+      "message": "order 7f2e filled qty=0.01 price=101.25",
+      "detail": null,
+      "truncated": false
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 100,
+    "next_cursor": "WyJsb2dzOjo6IixbMTgzNTIwMSw0ODA5MF1d",
+    "available": true,
+    "source": "file",
+    "file": "taos.log",
+    "scanned_bytes": 4096,
+    "scan_limited": false,
+    "cursor_expired": false
+  }
+}
