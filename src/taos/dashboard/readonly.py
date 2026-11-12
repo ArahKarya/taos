@@ -16,17 +16,35 @@ class SchemaNotReadyError(RuntimeError):
     """Skema DB belum dimigrasi (atau lebih baru dari kode ini): datanya tidak bisa dibaca aman."""
 
 
-def ro_uri(path: Path) -> str:
-    return f"file:{path.resolve()}?mode=ro"
+def ro_uri(path: Path, *, immutable: bool = False) -> str:
+    return f"file:{path.resolve()}?mode=ro" + ("&immutable=1" if immutable else "")
 
 
 def open_readonly(path: Path, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> sqlite3.Connection:
-    """Buka DB tanpa hak tulis; DB yang tidak ada adalah error, bukan dibuat."""
+    """Buka DB tanpa hak tulis; DB yang tidak ada adalah error, bukan dibuat.
+
+    Dashboard sebagai user terpisah (U3, B60) tidak boleh menulis `-shm`: dengan `-wal`/`-shm`
+    hanya-baca SQLite memakai indeks WAL di heap dan tetap konsisten. Saat daemon berhenti SQLite
+    menghapus keduanya, dan pembaca tanpa hak tulis tidak bisa memulai WAL lagi ("readonly
+    database"); hanya bila `-wal` memang TIDAK ada (DB diam) DB dibuka `immutable=1`.
+    """
     if not path.is_file():
         raise FileNotFoundError(f"{path.name} does not exist yet")
-    conn = sqlite3.connect(ro_uri(path), uri=True, timeout=timeout_s, isolation_level=None)
+    try:
+        return _open(path, timeout_s, immutable=False)
+    except sqlite3.OperationalError as exc:
+        if "readonly" not in str(exc) or path.with_name(f"{path.name}-wal").exists():
+            raise
+    return _open(path, timeout_s, immutable=True)
+
+
+def _open(path: Path, timeout_s: float, *, immutable: bool) -> sqlite3.Connection:
+    uri = ro_uri(path, immutable=immutable)
+    conn = sqlite3.connect(uri, uri=True, timeout=timeout_s, isolation_level=None)
     try:
         conn.execute("PRAGMA query_only = ON")
+        # Bacaan pertama memaksa SQLite membuka WAL sekarang, bukan di tengah query handler.
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
     except BaseException:
         conn.close()
         raise

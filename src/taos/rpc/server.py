@@ -19,6 +19,10 @@ from taos.unixsock import SocketPathTooLongError, check_path_length, drain_and_c
 
 _log = logging.getLogger("taos.rpc")
 SOCKET_FILE = "rpc.sock"
+# U3 (B60): socket kedua untuk dashboard (user unix lain, grup `taos-ui`), registry handler sendiri
+# dan slot koneksi sendiri: lalu lintas web tidak pernah memakai slot `rpc.sock`.
+UI_SOCKET_FILE = "rpc-ui.sock"
+UI_MAX_CONNECTIONS = 4
 CONNECTION_TIMEOUT_S = 5
 MAX_CONNECTIONS = 8
 # Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup. Satu
@@ -40,14 +44,27 @@ def socket_path(paths: ProfilePaths) -> Path:
     return paths.root / SOCKET_FILE
 
 
+def ui_socket_path(paths: ProfilePaths) -> Path:
+    return paths.root / UI_SOCKET_FILE
+
+
 class RpcServer:
-    def __init__(self, path: Path, handlers: Mapping[str, Handler]) -> None:
+    def __init__(
+        self,
+        path: Path,
+        handlers: Mapping[str, Handler],
+        *,
+        mode: int = 0o600,
+        max_connections: int | None = None,
+    ) -> None:
         self._path = path
         self._handlers = dict(handlers)
+        self._mode = mode
+        self._max_connections = MAX_CONNECTIONS if max_connections is None else max_connections
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
-        self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._slots = threading.BoundedSemaphore(self._max_connections)
         self._read_slots = threading.BoundedSemaphore(MAX_READ_HANDLERS)
         self._workers: set[threading.Thread] = set()
         self._workers_lock = threading.Lock()
@@ -60,8 +77,9 @@ class RpcServer:
         with contextlib.suppress(FileNotFoundError):
             self._path.unlink()
         # listen_unix: bind di bawah umask 077 (hanya selama bind; thread lain paling-paling dapat
-        # izin lebih ketat), chmod 600, listen, lalu link. Path akhir tidak pernah setengah jadi.
-        sock = listen_unix(self._path, mode=0o600, backlog=MAX_CONNECTIONS)
+        # izin lebih ketat), chmod `mode` (600; socket UI 660 bila profil dibagi), listen, lalu
+        # link. Path akhir tidak pernah setengah jadi.
+        sock = listen_unix(self._path, mode=self._mode, backlog=self._max_connections)
         sock.settimeout(0.5)  # agar loop accept memeriksa permintaan berhenti
         self._sock = sock
         self._stop.clear()

@@ -1,4 +1,8 @@
-"""Bacaan dari daemon `taos run` lewat socket RPC profil, HANYA metode baca (U1, B58).
+"""Bacaan dari daemon `taos run` lewat socket UI profil `rpc-ui.sock` (U1 B58, U3 B60).
+
+Dashboard tidak pernah menyambung ke socket RPC penuh (kill/panic/resume mentah): sejak U3 ia
+berjalan sebagai user unix lain dan hanya socket UI (allowlist di daemon) yang terbuka untuknya.
+Daemon lama tanpa socket UI = bacaan daemon 503 dengan alasan jelas, tanpa jatuh ke socket penuh.
 
 Dashboard tidak punya internet (unit systemd `IPAddressDeny=any`), jadi data yang hanya dipegang
 daemon (quote feed, cache candle `market.duckdb` yang dikunci penulisnya) diminta lewat RPC.
@@ -17,7 +21,8 @@ from typing import Any
 
 from taos.config.profile import ProfilePaths
 from taos.rpc.client import DaemonUnavailableError, NoDaemonError, RemoteError, call
-from taos.rpc.server import socket_path
+from taos.rpc.server import ui_socket_path
+from taos.runtime import running_pid
 
 READ_METHODS = frozenset({"market", "candles"})
 RPC_TIMEOUT_S = 2.0
@@ -93,10 +98,35 @@ class DaemonReader:
 
     def _call(self, paths: ProfilePaths, method: str, params: dict[str, object]) -> dict[str, Any]:
         try:
-            return self.caller(socket_path(paths), method, params, timeout_s=self.timeout_s)
+            return self.caller(ui_socket_path(paths), method, params, timeout_s=self.timeout_s,
+                               owner=daemon_owner(paths))  # fmt: skip
         except NoDaemonError:
-            raise DaemonReadError("daemon is not running") from None
+            raise DaemonReadError(no_daemon_reason(paths)) from None
         except RemoteError as exc:
             raise DaemonReadError(f"daemon refused the request: {exc}") from None
         except DaemonUnavailableError as exc:
             raise DaemonReadError(f"daemon is not answering: {exc}") from None
+
+
+NO_UI_SOCKET = "the running daemon has no UI socket (older TAOS); restart taos run"
+DAEMON_DOWN = "daemon is not running"
+
+
+def daemon_owner(paths: ProfilePaths) -> int:
+    """uid user daemon = pemilik folder profil (dashboard berjalan sebagai user lain, U3)."""
+    try:
+        return paths.root.stat().st_uid
+    except OSError:
+        raise DaemonReadError(DAEMON_DOWN) from None
+
+
+def no_daemon_reason(paths: ProfilePaths) -> str:
+    """Tanpa socket UI: daemon lama (masih memegang lock profil) atau memang tidak berjalan."""
+    return NO_UI_SOCKET if daemon_alive(paths) else DAEMON_DOWN
+
+
+def daemon_alive(paths: ProfilePaths) -> bool:
+    try:
+        return running_pid(paths) is not None
+    except OSError:
+        return False

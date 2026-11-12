@@ -2,9 +2,11 @@
 
 from datetime import UTC, datetime
 
+from taos.config.profile import ProfilePaths
 from taos.config.schema import DashboardConfig, TaosConfig
 from taos.dashboard.tls import TlsError, TlsFiles, check
 from taos.doctor_types import CheckResult
+from taos.privsep import DASHBOARD_USER, Principal, principal, static_findings
 
 
 def _auth(settings: DashboardConfig) -> CheckResult | None:
@@ -41,8 +43,33 @@ def _tls(settings: DashboardConfig) -> CheckResult | None:
     return CheckResult("dashboard:tls", "ok", until)
 
 
-def dashboard_checks(config: TaosConfig | None) -> tuple[CheckResult, ...]:
+def privsep_check(paths: ProfilePaths, who: Principal | None) -> CheckResult:
+    """U3 (B60): user dashboard tidak bisa membaca .env / menyambung ke rpc.sock, bisa membaca
+    journal hanya-baca dan menyambung ke rpc-ui.sock. Hanya `warn`: trading tidak bergantung."""
+    if who is None:
+        return CheckResult(
+            "dashboard:privsep", "warn",
+            f"user {DASHBOARD_USER} does not exist: the dashboard is not privilege-separated and"
+            " web actions stay disabled", "sudo deploy/provision-dashboard-user.sh",
+        )  # fmt: skip
+    failed = [f for f in static_findings(paths, who) if not f.ok]
+    if failed:
+        detail = "; ".join(f"{f.name}: {f.detail}" for f in failed)
+        return CheckResult("dashboard:privsep", "warn", detail,
+                           "sudo deploy/provision-dashboard-user.sh")  # fmt: skip
+    return CheckResult(
+        "dashboard:privsep", "ok",
+        f"{who.name} cannot read .env or reach rpc.sock; journals read-only; rpc-ui.sock reachable",
+        f"verify for real: sudo -u {who.name} taos dashboard-check-access --profile {paths.name}",
+    )  # fmt: skip
+
+
+def dashboard_checks(
+    config: TaosConfig | None, paths: ProfilePaths | None = None
+) -> tuple[CheckResult, ...]:
     if config is None:
         return ()
-    found = (_auth(config.dashboard), _tls(config.dashboard))
+    found = [_auth(config.dashboard), _tls(config.dashboard)]
+    if paths is not None and config.dashboard.auth == "tailnet":
+        found.append(privsep_check(paths, principal(DASHBOARD_USER)))
     return tuple(c for c in found if c is not None)

@@ -92,7 +92,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         _check_research(paths, config),
         *check_hyperliquid_offline(paths, config),
         *check_public_offline(config),
-        *dashboard_checks(config),
+        *dashboard_checks(config, paths),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))

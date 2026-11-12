@@ -31,9 +31,14 @@ def call(
     params: dict[str, object] | None = None,
     *,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    owner: int | None = None,
 ) -> dict[str, Any]:
-    """Jawaban JSON daemon (struktur bebas: Any disengaja di batas protokol)."""
-    line = _exchange(path, encode({"method": method, "params": params or {}}), timeout_s)
+    """Jawaban JSON daemon (struktur bebas: Any disengaja di batas protokol).
+
+    `owner`: uid pemilik socket yang diharapkan (bawaan: user ini). Dashboard yang berjalan
+    sebagai user lain (U3, B60) memberi uid pemilik folder profil = user daemon."""
+    request = encode({"method": method, "params": params or {}})
+    line = _exchange(path, request, timeout_s, os.geteuid() if owner is None else owner)
     try:
         reply = json.loads(line.decode(ENCODING))
     except (UnicodeDecodeError, json.JSONDecodeError):
@@ -47,8 +52,8 @@ def call(
     return cast("dict[str, Any]", result) if isinstance(result, dict) else {"value": result}
 
 
-def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
-    _check_socket(path)
+def _exchange(path: Path, request: bytes, timeout_s: float, owner: int) -> bytes:
+    _check_socket(path, owner)
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
             sock.settimeout(timeout_s)
@@ -65,13 +70,15 @@ def _exchange(path: Path, request: bytes, timeout_s: float) -> bytes:
     return line
 
 
-def _check_socket(path: Path) -> None:
-    """Hanya socket milik user ini (bukan symlink atau berkas yang ditanam orang lain)."""
+def _check_socket(path: Path, owner: int) -> None:
+    """Hanya socket milik `owner` (bukan symlink atau berkas yang ditanam orang lain)."""
     try:
         info = path.lstat()
     except FileNotFoundError:
         raise NoDaemonError("no daemon socket") from None
     if not stat.S_ISSOCK(info.st_mode):
         raise DaemonUnavailableError(f"{path.name} is not a socket")
-    if info.st_uid != os.geteuid():
+    if info.st_uid != owner:
         raise DaemonUnavailableError(f"{path.name} is owned by another user")
+    if info.st_mode & 0o002:
+        raise DaemonUnavailableError(f"{path.name} is writable by everyone; refusing to use it")

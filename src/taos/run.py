@@ -8,7 +8,7 @@ Sesi LLM hanya dibuat jika ada strategi `llm_filter` / `llm_full`.
 import logging
 import signal
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +22,7 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
+from taos.config.share import is_shared, share_profile
 from taos.core.session_store import SessionStore
 from taos.event_wiring import build_event_source
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory, restricted_toolsets
@@ -41,7 +42,14 @@ from taos.obs.logging import configure_logging, shutdown_logging
 from taos.oms.clock_drift import CLOCK_CHECK_INTERVAL_S, ClockDriftMonitor
 from taos.pipeline.wiring import serve_board
 from taos.rpc.handlers import DaemonControl, daemon_handlers
-from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
+from taos.rpc.server import (
+    UI_MAX_CONNECTIONS,
+    RpcServer,
+    RpcUnavailableError,
+    socket_path,
+    ui_socket_path,
+)
+from taos.rpc.ui_handlers import ui_handlers
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.scheduler.daemon import serve_scheduler
 from taos.scheduler.ledger import RunLedger
@@ -192,6 +200,7 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
                                                                   model=model)  # fmt: skip
     serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
+    serve_ui_rpc(paths, runtime, stack, write)
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
     # diantrikan selagi outbox Telegram masih hidup.
@@ -382,6 +391,9 @@ def _serve_rpc(
     paths: ProfilePaths, runtime: TradingRuntime, stack: ExitStack, write: Callable[[str], None]
 ) -> None:
     """RPC lokal (F4-1). Gagal dibuka -> peringatan saja: kill/panic tetap bekerja lewat DB."""
+    # U3 (B60): profil yang diprovisikan untuk user dashboard -> berkas bacaannya 0640.
+    if share_profile(paths):
+        _log.info("profile files shared read-only with the dashboard group")
     server = RpcServer(socket_path(paths), daemon_handlers(runtime))
     try:
         server.start()
@@ -390,6 +402,30 @@ def _serve_rpc(
         write(f"RPC disabled ({exc}); taos kill/panic still work through the journal.")
         return
     stack.callback(server.stop)  # LIFO: berhenti sebelum runtime ditutup
+
+
+def serve_ui_rpc(
+    paths: ProfilePaths,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    write: Callable[[str], None],
+    actions: Mapping[str, Callable[[dict[str, object]], object]] | None = None,
+) -> RpcServer | None:
+    """Socket kedua untuk dashboard (U3, B60): allowlist sendiri, slot sendiri, grup `taos-ui`
+    (0660) hanya bila profil diprovisikan. Gagal dibuka = dashboard hanya-baca, trading jalan."""
+    mode = 0o660 if is_shared(paths.root) else 0o600
+    server = RpcServer(
+        ui_socket_path(paths), ui_handlers(DaemonControl(runtime), actions),
+        mode=mode, max_connections=UI_MAX_CONNECTIONS,
+    )  # fmt: skip
+    try:
+        server.start()
+    except (RpcUnavailableError, OSError) as exc:
+        _log.warning("ui rpc unavailable: %s", exc)
+        write(f"Dashboard socket disabled ({exc}); the web dashboard stays read-only.")
+        return None
+    stack.callback(server.stop)
+    return server
 
 
 def _runtime(

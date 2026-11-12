@@ -26,6 +26,7 @@ from typing import Literal
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.config.share import keep_mode
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.journal.decimal_codec import from_db
@@ -219,6 +220,7 @@ class Curator:
         tmp = strategy.path.with_name(f".{strategy.path.name}.curator.tmp")
         tmp.write_text(text, encoding="utf-8")
         os.replace(tmp, strategy.path)  # atomik (review #98, M5)
+        keep_mode(strategy.path, strategy.path.parent)  # tetap terbaca dashboard (U3, B60)
         if strategy.spec.created_by == "agent" and was_reviewed:
             # Kurator kode tepercaya: perubahan statusnya tidak membatalkan tinjauan operator.
             record_review(

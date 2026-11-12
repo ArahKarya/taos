@@ -638,6 +638,22 @@ def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
         raise typer.Exit(1) from None
 
 
+@app.command("dashboard-check-access")
+def dashboard_check_access_command(profile: ProfileOption) -> None:
+    """U3 (B60): uji NYATA hak user ini (`sudo -u taos-dash taos dashboard-check-access`)."""
+    from taos.privsep import probe  # noqa: PLC0415
+
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    findings = probe(paths)
+    for finding in findings:
+        typer.echo(f"{'ok  ' if finding.ok else 'FAIL'} {finding.name}: {finding.detail}")
+    raise typer.Exit(0 if all(f.ok for f in findings) else 1)
+
+
 board_app = typer.Typer(help="Papan pipeline multi-agent (F8): analisis dan usulan, bukan order.")
 app.add_typer(board_app, name="board")
 RunIdArgument = Annotated[str, typer.Argument(help="ID run, mis. p-1a2b3c4d.")]
