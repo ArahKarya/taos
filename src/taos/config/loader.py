@@ -71,6 +71,31 @@ def strict_yaml(text: str) -> object:
         raise ConfigError(f"invalid YAML: {exc}") from exc
 
 
+class _ExactLoader(_StrictSafeLoader):
+    """Aturan ketat yang sama, float sebagai `Decimal`: untuk menulis ulang config (U4a) tanpa
+    mengubah angka yang bukan bagian perubahan."""
+
+
+def _float_as_decimal(loader: yaml.SafeLoader, node: yaml.Node) -> object:
+    text = str(loader.construct_scalar(node))  # pyright: ignore[reportArgumentType]
+    try:
+        value = Decimal(text)
+    except ArithmeticError:
+        return text  # .inf/.nan: skema yang menolak, bukan loader
+    return value if value.is_finite() else text
+
+
+_ExactLoader.add_constructor("tag:yaml.org,2002:float", _float_as_decimal)
+
+
+def exact_yaml(text: str) -> object:
+    """YAML config dengan float sebagai `Decimal` (dipakai penulis setelan web, B61)."""
+    try:
+        return yaml.load(text, Loader=_ExactLoader)  # noqa: S506 - SafeLoader turunan
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML: {exc}") from exc
+
+
 def parse_config(text: str) -> TaosConfig:
     data = strict_yaml(text)
     if data is None:

@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import cast
 
+from taos.webactions.settings_schema import U4_RATE_LIMITS, U4_SPECS
+from taos.webactions.verror import ValidationError
+
 IDEM_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
 _VENUE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _STRATEGY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
@@ -31,13 +34,6 @@ MAX_GRID = 4
 
 type Body = Mapping[str, object]
 type Params = dict[str, object]
-
-
-class ValidationError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def _bad(message: str) -> ValidationError:
@@ -183,10 +179,13 @@ SPECS: Mapping[str, ActionSpec] = {
               lambda b, p: _proposal(b, p, check=False)),
         _spec("chat", "chat", "text", _chat),
         _spec("chat-new", "control", "", _nothing),
+        # U4a (B61): setelan + kunci, dieksekusi daemon (taos.webactions.settings).
+        *(_spec(name, klass, keys, parse, **flags) for name, klass, keys, parse, flags in U4_SPECS),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "emergency": (6, 60), "control": (20, 60), "chat": (10, 60), "backtest": (6, 3600),
+    **U4_RATE_LIMITS,
 }  # fmt: skip
 
 

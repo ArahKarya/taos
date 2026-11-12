@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "cancelled",
+    "replayed": false,
+    "result": {
+      "staged_id": "st-0123456789abcdef",
+      "path": "risk.max_order_pct"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

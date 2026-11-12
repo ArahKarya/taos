@@ -77,6 +77,31 @@ RULES = (
     ("taos.pipeline", "taos.tools.builtin.memory_tools"),
     ("taos.pipeline", "taos.tools.builtin.delegate_tools"),
     ("taos.pipeline", "taos.tools.builtin.journal_tools"),
+    # U4a (B61): hanya operator lewat `ui.action` daemon yang mengubah config/kunci. Agent, tool,
+    # chat (Telegram/web), papan, memori, dan LLM tidak punya jalur ke penulis setelan.
+    *(
+        (package, writer)
+        for package in (
+            "taos.tools",
+            "taos.core",
+            "taos.agents",
+            "taos.gateway",
+            "taos.skills",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.llm",
+            "taos.prompt",
+            "taos.context",
+            "taos.research",
+        )
+        for writer in ("taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops")
+    ),
+    # Dashboard hanya membaca model setelan; penulis (berkas, .env, guard, tabel) milik daemon.
+    ("taos.dashboard", "taos.settings.files"),
+    ("taos.dashboard", "taos.settings.envfile"),
+    ("taos.dashboard", "taos.settings.guard"),
+    ("taos.dashboard", "taos.settings.store"),
+    ("taos.dashboard", "taos.settings.patch"),
 )
 
 

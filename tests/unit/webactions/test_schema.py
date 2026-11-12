@@ -31,15 +31,22 @@ def _code(name: str, body: Mapping[str, object], profile: str = "demo") -> str:
 def test_every_dangerous_action_needs_typed_confirmation() -> None:
     dangerous = {n for n, s in SPECS.items() if s.confirm}
 
-    assert dangerous == {"kill", "panic", "resume", "strategy-unpause"}
+    assert dangerous == {
+        "kill", "panic", "resume", "strategy-unpause",
+        # U4a (B61): operator mengubah setelan/kunci dan me-restart daemon.
+        "settings-apply", "secret-set", "secret-unset", "daemon-restart",
+    }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
 
 
-def test_no_action_can_touch_config_limits_or_keys() -> None:
+def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
+    """B61: hanya lima aksi operator U4a (identitas whois + konfirmasi) yang menyentuh config,
+    kunci, atau proses daemon; tidak ada aksi lain, dan agent/tool tetap tidak punya jalur."""
     assert set(SPECS) == {
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
+        "settings-apply", "settings-cancel", "secret-set", "secret-unset", "daemon-restart",
     }  # fmt: skip
 
 

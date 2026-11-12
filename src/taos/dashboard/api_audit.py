@@ -164,6 +164,25 @@ def _web_action(row: Row) -> Json:
     return _item("web_action", summary, f"web:{login or '-'}", ("ui_action", aid), fields=fields)
 
 
+def _settings_change(row: Row) -> Json:
+    """U4a (B61): penulisan config/.env, penundaan, restart, rollback. Tidak pernah nilai."""
+    _at, _rowid, sid, kind, action_id, login, paths, secret, *hashes, backup, detail = row
+    try:
+        loaded: object = json.loads(str(paths or "[]"))
+    except ValueError:
+        loaded = []
+    items = cast("list[object]", loaded) if isinstance(loaded, list) else []
+    fields = {
+        "action_id": text(action_id), "login": text(login),
+        "paths": [safe_text(str(p)[:100]) for p in items[:40]], "secret": text(secret),
+        "old_file_hash": text(hashes[0]), "new_file_hash": text(hashes[1]),
+        "old_config_hash": text(hashes[2]), "new_config_hash": text(hashes[3]),
+        "backup": safe_text(backup), "detail": safe_text(detail),
+    }  # fmt: skip
+    actor = f"web:{login}" if login else "system"
+    return _item("settings_change", str(kind), actor, ("settings_change", sid), fields=fields)
+
+
 # --- SQL per sumber ------------------------------------------------------------------------
 
 SOURCES: tuple[Source, ...] = (
@@ -215,6 +234,12 @@ SOURCES: tuple[Source, ...] = (
            " a.status, a.result_code, a.detail FROM ui_actions a WHERE a.status != 'pending'"
            " {bound} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?", "a.created_at",
            "a.rowid", _web_action),
+    Source("settings_change", "state",
+           "SELECT c.created_at, c.rowid, c.id, c.kind, c.action_id, c.login, c.paths, c.secret,"
+           " c.old_file_hash, c.new_file_hash, c.old_config_hash, c.new_config_hash, c.backup,"
+           " c.detail FROM settings_changes c WHERE 1 = 1 {bound}"
+           " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?", "c.created_at", "c.rowid",
+           _settings_change),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))

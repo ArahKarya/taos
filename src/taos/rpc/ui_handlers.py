@@ -2,10 +2,10 @@
 
 Dashboard berjalan sebagai user unix lain dan hanya bisa menyambung ke socket ini. Isinya:
 bacaan U1 (`market`, `candles`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`, plus
-`ui.refusal` yang hanya mencatat penolakan). Tidak ada `kill`/`panic`/`resume`/`reconcile`
-mentah, dan tidak ada metode yang mengubah config, batas risiko, allowlist, kunci, atau
-mengaktifkan/mengedit strategi: daemon memvalidasi ulang semua aksi (identitas dari config-nya
-sendiri, konfirmasi, idempotensi).
+`ui.refusal` yang hanya mencatat penolakan), plus `ui.config` (U4a: hash config berjalan +
+boolean rahasia, tanpa nilai). Tidak ada `kill`/`panic`/`resume`/`reconcile` mentah. Perubahan
+config/kunci (U4a, B61) hanya lewat aksi operator `ui.action` yang divalidasi ulang daemon
+(identitas dari config-nya sendiri, konfirmasi, idempotensi, delay pelonggaran).
 """
 
 from collections.abc import Callable, Mapping
@@ -15,7 +15,9 @@ from taos.rpc.handlers import DaemonControl
 
 Handler = Callable[[dict[str, object]], object]
 READ_METHODS = ("market", "candles")
-UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal"})
+UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal", "ui.config"})
+# Dari layanan aksi: pintu aksi, catatan penolakan, dan (U4a) bacaan hash/boolean rahasia.
+ACTION_HANDLERS = frozenset({"ui.action", "ui.refusal", "ui.config"})
 
 
 def ui_handlers(
@@ -26,7 +28,7 @@ def ui_handlers(
     """`actions`: `ui.action`/`ui.refusal` dari layanan aksi (None = daemon tanpa aksi web)."""
     registry: dict[str, Handler] = {name: getattr(control, name) for name in READ_METHODS}
     extra = dict(actions or {})
-    unknown = set(extra) - {"ui.action", "ui.refusal"}
+    unknown = set(extra) - ACTION_HANDLERS
     if unknown:
         raise ValueError(f"not a UI action method: {sorted(unknown)}")
     registry.update(extra)

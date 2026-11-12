@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "the daemon is not running under systemd; restart it from a shell",
+    "action_id": "a-77aa88bb99cc00dd",
+    "result_code": "not_supervised"
+  }
+}

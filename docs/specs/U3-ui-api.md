@@ -422,3 +422,8 @@ unaffected), or empty `dashboard.operators` and restart the dashboard (reads sta
 - U1 `session` (both modes) gains `identity`, `can_act`, `act_reason` (U1 fixtures updated);
   U2 `strategies/{name}.backtests` is now `{persisted: true, note_code, recent}`
   (`note_code: "state_unavailable"` when state.db cannot be read; U2 fixture updated).
+- U4a (B61, `docs/specs/U4-settings-api.md`): the operator actions `settings-apply`,
+  `settings-cancel`, `secret-set`, `secret-unset`, `daemon-restart` join the §3 pipeline (rate
+  classes `settings`, `secrets`, `restart`), the UI socket allowlist gains the read method
+  `ui.config` (running config hash + secret booleans), and config/key changes in §4.9 are no
+  longer CLI-only for the operator (agents/tools/chat still cannot).
