@@ -55,7 +55,7 @@ data fetch by the daemon, same as `taos profile promote --baselines`). Profile n
 | key | type | notes |
 |---|---|---|
 | `evaluated` | bool | false when the daemon cannot be asked (then the checklist is empty) |
-| `reason` | string or null | `daemon_down`, `daemon_no_ui_socket`, `daemon_actions_off`, `daemon_too_old` (UI socket without `ui.promotion`), `evaluation_failed` |
+| `reason` | string or null | `daemon_down`, `daemon_no_ui_socket`, `daemon_actions_off`, `daemon_too_old` (UI socket without `ui.promotion`), `evaluation_failed` (the CLI evaluator raised, e.g. the `paper` profile has no journal; `guidance` carries the message) |
 | `profile` | string | |
 | `current_mode` | string or null | `mode` in `config.yaml` now |
 | `running_mode` | string or null | mode the running daemon was started with |
@@ -93,8 +93,12 @@ no data); it blocks like `fail`.
 | `target_config_valid` | web | `config.yaml` with `mode: <target>` passes schema + combination validation | — |
 | `doctor:<name>` | web | each offline `taos doctor` check for the target mode (`env_permissions`, `secrets` (presence only, never values), `llm_pricing`, Hyperliquid wallet, public-data venues) is not `fail` (`warn` passes and is listed in `warnings`) | — |
 
-The web gates and doctor items are only added when there is a `next` mode. Item ids are stable;
-labels/details are English text for display (translate by id).
+The web gates and doctor items are only added when the next mode applies to **this** profile
+(shadow → live_micro); for paper the next step is a new profile and only the CLI items are shown.
+`reconciliation_healthy` treats `ok` and `dust_only` as healthy (like the heartbeat). A web gate
+whose reader fails is `unknown` (`could not be read: <error type>`). `config_readable` (unknown)
+replaces the gates when `config.yaml` cannot be read. Item ids are stable; labels/details are
+English text for display (translate by id).
 
 ### 2.2 `evaluation`
 
@@ -134,7 +138,8 @@ Validation errors use the U3 codes: `confirm` not the profile name or `confirm_m
 ### 3.2 `promote-commit` — the cool-off
 
 The stage can be committed only when `not_before <= now < expires_at` by the **daemon's clock**
-(`delay_s` = 900 s cool-off, then a 3600 s commit window). Earlier: `cool_off` (message gives
+(`delay_s` = 900 s cool-off, then a 3600 s commit window). A commit refused for any reason
+leaves the stage open (fix the cause and commit again inside the window). Earlier: `cool_off` (message gives
 the seconds left); later: `stage_expired`; unknown/already finished stage: `stage_not_found` /
 `stage_not_pending`; `confirm_mode` not the staged target: `confirm_mismatch`.
 
@@ -165,7 +170,8 @@ reconciliation, fees or privilege separation. Writes `config.yaml` (§4), cancel
 Shared by the CLI (`taos profile promote --yes`) and the daemon (`taos.promotion.config_write`):
 only the value of the first `mode:` line changes (comments and everything else are kept, exactly
 the CLI's rewrite); the new text is validated **before** writing; the previous file is copied to
-`<profile>/config.backups/config.yaml.<UTC stamp>` (0600, last 20 kept); the new file is written
+`<profile>/config.backups/config.yaml.<YYYYmmddTHHMMSSZ>` (0600, folder 0700, last 20 kept;
+`-2`, `-3` … within the same second); the new file is written
 to a temp file in the same folder, fsynced and `os.replace`d (atomic), keeping the original
 file's permission bits (0640 in a provisioned profile, 0600 otherwise). If U4's settings writer
 lands later, both should converge on one writer.
@@ -197,7 +203,7 @@ The UI handler registry gains one read method, `ui.promotion` (params `paper_pro
 nothing. The allowlist is now `market`, `candles`, `ui.hello`, `ui.action`, `ui.refusal`,
 `ui.promotion`.
 
-## 7. Stays CLI/shell-only
+## 7. Stays CLI/shell-only (B63)
 
 | what | why |
 |---|---|

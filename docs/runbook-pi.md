@@ -1280,7 +1280,8 @@ masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest
 bisa dibatalkan, hasil di state `backtest_jobs`; chat web = chat operator Telegram (desk, toolset,
 budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
 Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), aktivasi/
-edit strategi, promosi, baseline, semua perubahan config/batas/kunci, sweep backtest.
+edit strategi, baseline, semua perubahan config/batas/kunci, sweep backtest. Promosi mode: sejak
+U5 lewat web dengan checklist + cool-off (bagian berikut).
 
 Migrasi state `0014` (tabel `ui_actions`, `backtest_jobs`, `web_chat_turns`) dijalankan `taos run`
 saat start; sebelum itu bacaan U3 menjawab `503 unavailable`.
@@ -1293,6 +1294,40 @@ tapi tetap membaca: kosongkan `dashboard.operators` lalu restart `taos-run@<p>` 
 `taos-dashboard@<p>`. Jejak siapa melakukan apa: layar Audit (filter `web_action`) atau
 `sqlite3 -readonly state.db "SELECT created_at, action, login, node, peer, status, result_code
 FROM ui_actions ORDER BY created_at DESC LIMIT 50"`.
+
+### Promosi mode dari web (U5, B63)
+
+Kontrak: `docs/specs/U5-ui-api.md`. Syarat U3 berlaku penuh (pemisahan hak, login di
+`dashboard.operators`, daemon berjalan dengan aksi web). Checklist di layar = `taos profile
+promote` + gerbang tambahan (kill switch mati, rekonsiliasi `ok` ≤ 180 s untuk tiap venue live,
+tidak ada fee transaksi tertunda, pemisahan hak lulus, mode config = mode yang berjalan, config
+valid dan `taos doctor` offline lulus untuk mode target). Tidak ada tombol override: kalau ada
+yang merah, perbaiki penyebabnya atau pakai CLI/shell secara sadar.
+
+**Shadow → live_micro (satu-satunya promosi di profil yang sama):**
+
+1. Buka checklist, isi profil paper pembanding (`?paper=` = `--paper` CLI). Semua harus hijau.
+2. "Promote": ketik nama profil DAN `live_micro`. Hasilnya **staged**, config belum berubah.
+3. Tunggu cool-off 15 menit (jam daemon; tidak bisa dipercepat dari web). Selama itu bisa
+   dibatalkan ("Cancel"). Jendela commit 60 menit sesudahnya; lewat = stage kedaluwarsa.
+4. "Commit": ketik lagi nama profil + `live_micro`. Daemon menilai ULANG seluruh checklist (kill
+   switch yang dipasang selama cool-off, rekonsiliasi yang memburuk, dll. menolak commit), lalu
+   menulis `config.yaml` atomik. Backup: `<profil>/config.backups/config.yaml.<waktu UTC>` (0600,
+   20 terakhir).
+5. **Restart daemon** (belum ada aksi restart web): `taos doctor --profile <p> --live` dulu
+   (cek jaringan/kunci tidak dijalankan dari web), lalu `sudo systemctl restart taos-run@<p>`.
+   Sampai restart, layar menampilkan `restart_required` dan promosi lain ditolak
+   (`restart_pending`).
+
+**Demosi** (live_micro → shadow): ketik nama profil, tanpa jeda, tidak terhalang kill switch atau
+rekonsiliasi. Ditolak bila masih ada posisi terbuka (`positions_open`): tutup dulu (panic; stop
+native tetap di venue), karena di shadow TAOS tidak lagi mengelola posisi sungguhan. Lalu restart
+daemon. Paper → shadow tetap CLI: profil baru (`taos init <p>-shadow`, kunci di `.env`).
+
+**Jejak.** Riwayat: layar promosi atau Audit (filter `promotion`); CLI `--yes` juga tercatat
+(`source: cli`). Migrasi state `0017_promotions` dijalankan `taos run` saat start; sebelum itu
+riwayat menjawab `503 unavailable`. Kembali ke config sebelumnya secara manual:
+`cp <profil>/config.backups/config.yaml.<waktu> <profil>/config.yaml` lalu restart.
 
 ### Papan pipeline multi-agent (F8, B49)
 
