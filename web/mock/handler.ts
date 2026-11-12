@@ -9,6 +9,7 @@
  */
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
+import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
 
 export interface MockRequest {
   method: string;
@@ -157,12 +158,15 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       return page(empty ? [] : data.fills.filter((f) => !q.get("symbol") || f.symbol === q.get("symbol")), q);
     case "decisions": {
       const outcome = q.get("outcome") ?? "all";
-      return page(empty ? [] : data.decisions.filter((d) => outcome === "all" || d.outcome === outcome), q);
+      const strat = q.get("strategy");
+      return page(empty ? [] : data.decisions.filter((d) => (outcome === "all" || d.outcome === outcome) && (!strat || d.strategy === strat)), q);
     }
     case "strategies":
-      return page(empty ? [] : data.strategies, q, { load_errors: 0 });
-    case "signals":
-      return page(empty ? [] : data.signals, q);
+      return page(empty ? [] : data.strategies, q, { load_errors: empty ? 0 : strategyErrors(data.def).length });
+    case "signals": {
+      const strat = q.get("strategy");
+      return page(empty ? [] : data.signals.filter((x) => !strat || x.strategy === strat), q);
+    }
     case "jobs":
       return empty ? fail(503, "unavailable", "state.db does not exist yet") : page(data.jobs, q);
     case "pipeline":
@@ -183,9 +187,72 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       const series = buildCandles(data, symbol, tf, Number(q.get("limit") ?? 200), now);
       return ok(empty ? { ...series, candles: [], markers: [] } : series);
     }
+    case "logs":
+      return logsRoute(data, q, empty, now);
+    case "audit": {
+      const kind = q.get("kind");
+      if (kind && !AUDIT_KINDS.includes(kind)) return fail(400, "bad_request", "unknown kind");
+      return page(empty ? [] : audit(data.def, startedAt).filter((e) => !kind || e.kind === kind), q, { kinds: AUDIT_KINDS, state_available: !empty });
+    }
+    case "strategy-errors": {
+      const errs = empty ? [] : strategyErrors(data.def);
+      return ok(errs, { limit: Math.max(errs.length, 1), next_cursor: null });
+    }
+    case "events": {
+      if (empty) return fail(503, "unavailable", "state.db does not exist yet");
+      const strat = q.get("strategy");
+      const sym = q.get("symbol");
+      return page(events(data.def, startedAt).filter((e) => (!strat || e.strategy === strat) && (!sym || e.symbol === sym)), q);
+    }
+    case "research":
+      return ok(empty ? { channels: [], budget: { max_calls: 20, window_minutes: 15, web_search: false }, state_available: false, event_feeds: [] } : research(data.def, startedAt));
     default:
       return fail(404, "not_found", "not found");
   }
+}
+
+const LOG_LEVELS = ["debug", "info", "warning", "error", "critical"];
+
+function logsRoute(data: ProfileData, q: URLSearchParams, empty: boolean, now: number): MockResponse {
+  const limit = q.has("limit") ? Number(q.get("limit")) : 100;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) return fail(400, "bad_request", "limit must be an integer 1..200");
+  const level = q.get("level");
+  const source = q.get("source");
+  const text = q.get("q");
+  if (level && !LOG_LEVELS.includes(level)) return fail(400, "bad_request", "level must be debug|info|warning|error|critical");
+  if (source && !/^[a-z0-9_.]{1,64}$/.test(source)) return fail(400, "bad_request", "bad source");
+  const base = { source: "file", file: "taos.log", cursor_expired: false };
+  if (empty) return ok([], { limit, next_cursor: null, available: false, scanned_bytes: 0, scan_limited: false, ...base });
+  const r = logPage(data.def, startedAt, now, q.get("cursor"), limit, { level, source, q: text });
+  return ok(r.lines, { limit, next_cursor: r.next, available: true, scanned_bytes: r.lines.length * 180, scan_limited: r.scanLimited, ...base });
+}
+
+/** Routes with more than one path segment after the profile. */
+function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: Scenario): MockResponse {
+  const data = store.get(name);
+  if (!data) return fail(404, "not_found", "not found");
+  const empty = scenario === "empty";
+  if (scenario === "error") return fail(503, "unavailable", "journal is locked by a migration");
+  const strategy = /^strategies\/([^/]+)$/.exec(rest);
+  if (strategy?.[1]) {
+    const detail = strategyDetail(data.def, decodeURIComponent(strategy[1]), startedAt);
+    return detail ? ok(detail) : fail(404, "not_found", "not found");
+  }
+  const run = /^pipeline\/runs\/([^/]+)$/.exec(rest);
+  if (run?.[1]) {
+    if (empty) return fail(503, "unavailable", "state.db does not exist yet");
+    const found = data.pipeline.runs.find((r) => r.id === decodeURIComponent(run[1] as string));
+    return found ? ok(pipelineRun(found)) : fail(404, "not_found", "not found");
+  }
+  if (rest === "agent/sessions") {
+    if (empty) return fail(503, "unavailable", "state.db does not exist yet");
+    const origin = q.get("origin");
+    return page(agentSessions(data.def, startedAt).filter((x) => !origin || x.origin === origin), q);
+  }
+  if (rest === "agent/memory") {
+    return ok(empty ? { agent_notes: { entries: [], updated_at: null, truncated: false }, operator_profile: { entries: [], updated_at: null, truncated: false }, proposals: { pending: 0 }, last_review: null } : agentMemory(startedAt));
+  }
+  return fail(404, "not_found", "not found");
 }
 
 export function handleMock(req: MockRequest): MockResponse {
@@ -227,6 +294,12 @@ export function handleMock(req: MockRequest): MockResponse {
       { limit: 50, next_cursor: null },
     );
   }
+  const nm = /^\/profiles\/([^/]+)\/([a-z-]+\/.+)$/.exec(path);
+  if (nm?.[1] && nm[2]) {
+    const name = decodeURIComponent(nm[1]);
+    if (!visible.has(name)) return fail(404, "not_found", "not found");
+    return nestedRoute(name, nm[2], q, scenarioOf(req));
+  }
   const m = /^\/profiles\/([^/]+)\/([a-z-]+)$/.exec(path);
   if (m?.[1] && m[2]) {
     const name = decodeURIComponent(m[1]);
@@ -243,4 +316,16 @@ export function streamOverviews(visible: Set<string>): { profile: string; overvi
     profile: p.name,
     overview: buildOverview(store.get(p.name) as ProfileData, now, wobble()),
   }));
+}
+
+/** Stateful `log` event source for one stream: records appended since the last tick, oldest first. */
+export function logStreamTick(profile: string, f: LogQuery): () => { profile: string; lines: unknown[]; dropped: boolean; rotated: boolean } {
+  const data = store.get(profile) as ProfileData;
+  let seq = logHead(startedAt, Date.now());
+  return () => {
+    const r = logTail(data.def, startedAt, Date.now(), seq);
+    seq = r.seq;
+    const lines = r.lines.filter((l) => logMatches(l, f));
+    return { profile, lines: lines.slice(-200), dropped: lines.length > 200, rotated: false };
+  };
 }

@@ -2,6 +2,7 @@
 @import "./fonts.css";
 @import "./themes.css";
 @import "./tui.css" layer(components);
+@import "./u2.css" layer(components);
 
 @theme {
   --font-mono: "TAOS Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;

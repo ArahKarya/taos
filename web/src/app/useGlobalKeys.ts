@@ -55,7 +55,7 @@ export function useGlobalKeys(actions: KeyActions): void {
 }
 
 function dispatch(key: string, a: KeyActions, startG: () => void): boolean {
-  if (/^[1-9]$/.test(key)) {
+  if (/^[0-9]$/.test(key)) {
     a.view(key);
     return true;
   }

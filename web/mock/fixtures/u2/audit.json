@@ -1,0 +1,145 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "kill_switch:k2",
+      "at": "2026-11-11T04:57:00Z",
+      "kind": "kill_switch",
+      "summary_code": "loss_limit_trip",
+      "actor": "breaker",
+      "profile": "demo",
+      "venue": "hl",
+      "symbol": null,
+      "ref": {"type": "kill_switch_event", "id": "k2"},
+      "fields": {"scope": "venue", "mode": "kill", "action": "on", "trigger": "R15"}
+    },
+    {
+      "id": "reconciliation:r9",
+      "at": "2026-11-11T04:40:00Z",
+      "kind": "reconciliation",
+      "summary_code": "reconciliation_mismatch",
+      "actor": "system",
+      "profile": "demo",
+      "venue": "paper",
+      "symbol": null,
+      "ref": {"type": "reconciliation", "id": "r9"},
+      "fields": {"status": "mismatch", "diffs": 1}
+    },
+    {
+      "id": "operator_order:i7",
+      "at": "2026-11-11T04:30:00Z",
+      "kind": "operator_order",
+      "summary_code": "operator_order",
+      "actor": "operator",
+      "profile": "demo",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "ref": {"type": "order_intent", "id": "i7"},
+      "fields": {"side": "sell", "type": "market", "qty": "0.01", "reduce_only": true, "outcome": "approved", "failed_check": null, "order_id": "o7"}
+    },
+    {
+      "id": "guardian:g3",
+      "at": "2026-11-11T04:20:00Z",
+      "kind": "guardian",
+      "summary_code": "guardian_executed",
+      "actor": "guardian",
+      "profile": "demo",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "ref": {"type": "guardian_event", "id": "g3"},
+      "fields": {"event": "executed", "price": "95.5", "position_id": "p1"}
+    },
+    {
+      "id": "tx_fee_waiver:solana-main:5Kx",
+      "at": "2026-11-11T04:10:00Z",
+      "kind": "tx_fee_waiver",
+      "summary_code": "tx_fee_waived",
+      "actor": "operator",
+      "profile": "demo",
+      "venue": "solana-main",
+      "symbol": "SOL/USDC",
+      "ref": {"type": "tx_fee", "id": "solana-main:5Kx"},
+      "fields": {"tx_id": "5Kx", "reason": "RPC history pruned"}
+    },
+    {
+      "id": "risk_config:3b9e",
+      "at": "2026-11-11T03:00:00Z",
+      "kind": "risk_config",
+      "summary_code": "risk_config_first_seen",
+      "actor": "system",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "risk_config", "id": "3b9e"},
+      "fields": {"config_hash": "3b9e"}
+    },
+    {
+      "id": "strategy_curation:4",
+      "at": "2026-11-11T02:00:00Z",
+      "kind": "strategy_curation",
+      "summary_code": "strategy_status_changed",
+      "actor": "curator",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "strategy_curation", "id": "4"},
+      "fields": {"strategy": "momentum", "verdict": "bad", "status_before": "active", "status_after": "watch", "detail": "expectancy below zero over 30 trades"}
+    },
+    {
+      "id": "strategy_review:momentum",
+      "at": "2026-11-10T20:00:00Z",
+      "kind": "strategy_review",
+      "summary_code": "strategy_activated",
+      "actor": "operator",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "strategy", "id": "momentum"},
+      "fields": {"strategy": "momentum", "sha256_prefix": "9f2c4b1a77de"}
+    },
+    {
+      "id": "memory_proposal:2",
+      "at": "2026-11-10T19:00:00Z",
+      "kind": "memory_proposal",
+      "summary_code": "memory_proposal_accepted",
+      "actor": "operator",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "memory_proposal", "id": "2"},
+      "fields": {"status": "accepted", "entry": "prefers tight stops on BTC"}
+    },
+    {
+      "id": "pipeline_run:r1",
+      "at": "2026-11-10T18:00:00Z",
+      "kind": "pipeline_run",
+      "summary_code": "pipeline_run_started",
+      "actor": "webhook",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "pipeline_run", "id": "r1"},
+      "fields": {"name": "scan-brief", "trigger_kind": "webhook", "status": "done"}
+    },
+    {
+      "id": "webhook_session:s1",
+      "at": "2026-11-10T17:00:00Z",
+      "kind": "webhook_session",
+      "summary_code": "webhook_wake",
+      "actor": "webhook",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {"type": "agent_session", "id": "s1"},
+      "fields": {"session_id": "s1", "status": "ended"}
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "kinds": ["guardian", "kill_switch", "memory_proposal", "operator_order", "pipeline_run", "reconciliation", "risk_config", "strategy_curation", "strategy_review", "tx_fee_waiver", "webhook_session"],
+    "state_available": true
+  }
+}

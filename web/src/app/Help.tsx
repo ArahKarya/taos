@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { s } from "../i18n";
 
 const ROWS: { group: keyof typeof s.help.groups; keys: string; text: string }[] = [
-  { group: "nav", keys: "1 … 9", text: s.help.rows.views },
-  { group: "nav", keys: "g b/t/r/s", text: s.help.rows.goto },
+  { group: "nav", keys: "0 … 9", text: s.help.rows.views },
+  { group: "nav", keys: "g + huruf", text: s.help.rows.goto },
   { group: "nav", keys: "p", text: s.help.rows.profile },
   { group: "nav", keys: "[", text: s.help.rows.rail },
   { group: "list", keys: "j k ↓ ↑", text: s.help.rows.rows },

@@ -1,0 +1,130 @@
+/* U2 screens: playbook Markdown, live log tail, pipeline tree. Same cell grid as tui.css. */
+
+/* ---------- playbook Markdown (safe subset, rendered as text only) ---------- */
+.md {
+  max-width: 96ch;
+  overflow-wrap: anywhere;
+}
+.md-h {
+  margin: 0.75lh 0 0.25lh;
+  font-size: 1em;
+  color: var(--pri);
+  font-weight: 700;
+}
+.md > .md-h:first-child {
+  margin-top: 0;
+}
+.md-p {
+  margin: 0 0 0.5lh;
+}
+.md-ul,
+.md-ol {
+  margin: 0 0 0.5lh;
+  padding-left: 3ch;
+}
+.md-ul {
+  list-style: none;
+}
+.md-ul > li::before {
+  content: "· ";
+  color: var(--muted);
+  margin-left: -2ch;
+}
+.md-code {
+  color: var(--bright);
+  background: var(--bg-2);
+  padding: 0 0.5ch;
+}
+.md-pre {
+  margin: 0 0 0.5lh;
+  padding: 0.25lh 1ch;
+  border-left: 2px solid var(--line-strong);
+  background: var(--bg-1);
+  color: var(--bright);
+  overflow-x: auto;
+  font: inherit;
+  white-space: pre;
+}
+.md-quote {
+  margin: 0 0 0.5lh;
+  padding-left: 1ch;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+.md-hr {
+  border: 0;
+  border-top: 1px dashed var(--line);
+  margin: 0.5lh 0;
+}
+.md-link {
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+/* ---------- live log tail ---------- */
+.logbox {
+  position: relative;
+  height: min(68dvh, 60lh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.logline {
+  /* Off-screen lines skip layout and paint; about one line tall until measured. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 1.5em;
+  display: grid;
+  grid-template-columns: 8ch 6ch minmax(0, 1fr);
+  column-gap: 1ch;
+  padding: 0 0.5ch;
+}
+.logline-msg {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.logline-src {
+  color: var(--muted);
+}
+.logline[data-level="WARN"] {
+  background: color-mix(in srgb, var(--warn) 8%, transparent);
+}
+.logline[data-level="ERROR"] {
+  background: color-mix(in srgb, var(--loss) 11%, transparent);
+  box-shadow: inset 2px 0 0 var(--loss);
+}
+.log-jump {
+  position: sticky;
+  bottom: 0.25lh;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.log-jump > * {
+  pointer-events: auto;
+}
+@media (max-width: 47.99rem) {
+  .logbox {
+    height: 58dvh;
+  }
+  /* Phone: time + level on one line, the message wraps under them at full width. */
+  .logline {
+    grid-template-columns: 8ch minmax(0, 1fr);
+  }
+  .logline > .logline-msg {
+    grid-column: 1 / -1;
+    padding-left: 2ch;
+  }
+}
+
+/* ---------- pipeline tree ---------- */
+.tree-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 2ch;
+}
+.tree-prefix {
+  color: var(--line-strong);
+  white-space: pre;
+}

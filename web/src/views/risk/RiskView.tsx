@@ -8,7 +8,7 @@ import { ModeBadge } from "../../ui/ModeBadge";
 import { Pane } from "../../ui/Pane";
 import { Empty, ErrorState, QueryView, Skeleton } from "../../ui/States";
 import { fmtDateTime } from "../../lib/time";
-import { LoadMore } from "../trading/DecisionsPane";
+import { LoadMore } from "../../ui/LoadMore";
 import { Table, type Column } from "../../ui/Table";
 import { Tag } from "../../ui/Tag";
 

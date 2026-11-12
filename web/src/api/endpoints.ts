@@ -45,7 +45,7 @@ export const api = {
     getPage<Trade>(`${p(profile)}/trades`, { state, ...a }),
   killSwitch: (profile: string, a: PageArgs = {}) => getPage<KillEvent>(`${p(profile)}/kill-switch`, { ...a }),
   fills: (profile: string, a: PageArgs & { symbol?: string } = {}) => getPage<Fill>(`${p(profile)}/fills`, { ...a }),
-  decisions: (profile: string, outcome: Outcome | "all", a: PageArgs = {}) =>
+  decisions: (profile: string, outcome: Outcome | "all", a: PageArgs & { strategy?: string } = {}) =>
     getPage<Decision>(`${p(profile)}/decisions`, { outcome, ...a }),
   strategies: (profile: string, a: PageArgs = {}) => getPage<Strategy>(`${p(profile)}/strategies`, { ...a }),
   signals: (profile: string, a: PageArgs & { strategy?: string } = {}) =>
