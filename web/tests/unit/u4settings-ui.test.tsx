@@ -176,6 +176,24 @@ describe("Kunci API: write-only", () => {
     expect((d.getByTestId("secret-input") as HTMLInputElement).value).toBe("");
   });
 
+  it("venue keys in live/live_micro: no set button, the CLI instruction instead; unset stays (review L3)", async () => {
+    await openSettings("hl-micro");
+    const row = await screen.findByTestId("secret-HYPERLIQUID_API_WALLET_KEY");
+    expect(within(row).queryByRole("button", { name: /Isi…|Ganti…/ })).toBeNull();
+    expect(within(row).getByText(u4.keys.venueCliOnly)).toBeInTheDocument();
+    expect(within(row).getByRole("button", { name: /Hapus…/ })).toBeInTheDocument();
+    expect(within(screen.getByTestId("secret-ANTHROPIC_API_KEY")).getByRole("button", { name: /Ganti…/ })).toBeInTheDocument();
+    const r = handleMock({
+      method: "POST",
+      url: "/api/v1/profiles/hl-micro/actions/secret-set",
+      cookie: "taos_auth=tailnet",
+      contentType: "application/json",
+      headers: { "x-taos-action": "1" },
+      body: JSON.stringify({ idempotency_key: "venue-key-live-0001", confirm: "hl-micro", name: "HYPERLIQUID_API_WALLET_KEY", value: "a".repeat(64) }),
+    });
+    expect((r.body as { error: { result_code: string } }).error.result_code).toBe("venue_key_live_cli_only");
+  });
+
   it("unset asks for the name and warns when the config requires the key", async () => {
     const user = await openSettings("demo");
     await user.click(within(await screen.findByTestId("secret-ANTHROPIC_API_KEY")).getByRole("button", { name: /Hapus…/ }));

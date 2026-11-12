@@ -321,6 +321,7 @@ function secret(req: ActionReq, def: ProfileDef, st: State, id: string): ActionO
   if (req.name === "secret-set") {
     const value = req.body.value;
     if (typeof value !== "string") return err(400, "bad_request", { message: "value must be a string" });
+    if (delayApplies(def) && known.features.some((f) => f.startsWith("venue_") || f === "solana_rpc")) return refusedMsg(id, "venue_key_live_cli_only", "venue keys cannot be set from the web in live/live_micro; use the CLI");
     const broken = secretRuleBroken(known.name, known.format, value);
     if (broken) return err(400, "bad_secret_format", { message: broken });
     st.secrets = new Map(st.secrets).set(known.name, { set: true, changedAt: now });

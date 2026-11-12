@@ -10,6 +10,7 @@ import type { ApiError } from "../../api/client";
 import { useSettings } from "../../api/queriesU4settings";
 import type { Settings } from "../../api/typesU4";
 import { useCurrentProfile } from "../../app/profile";
+import { useOverview } from "../../api/queries";
 import { s } from "../../i18n";
 import { u4 } from "../../i18n/u4settings";
 import { buildPatch, pruneDraft, type Draft, type DraftValue } from "../../lib/settings";
@@ -49,6 +50,9 @@ function Body({ profile }: { profile: string }) {
   const [following, setFollowing] = useState(false);
   const q = useSettings(profile, following);
   const actor = useActor(profile);
+  const { pollS } = useCurrentProfile();
+  // The overview's mode is the running daemon's view; either live mode makes venue keys CLI-only.
+  const overviewMode = useOverview(profile, pollS).data?.data.mode ?? null;
   const settings: Settings | undefined = q.data?.data;
   // The fast poll stops once the daemon is back; the result stays on screen until the next restart.
   if (following && watch && isBack(watch, settings, q.isError)) setFollowing(false);
@@ -79,7 +83,7 @@ function Body({ profile }: { profile: string }) {
       <Identity actor={actor} />
       <Sections settings={settings} draft={draft} disabled={stale} onChange={onChange} onReset={onReset} />
       <ReviewBar profile={profile} settings={settings} patch={patch} onDiscard={() => setDraft({})} onApplied={() => setDraft({})} onFail={onFail} />
-      <SecretsPane profile={profile} mode={asMode(settings.mode)} />
+      <SecretsPane profile={profile} mode={asMode(settings.mode)} runningMode={overviewMode} />
       <RestartPane
         profile={profile}
         settings={settings}

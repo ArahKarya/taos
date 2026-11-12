@@ -31,7 +31,11 @@ function SetTag({ item }: { item: SecretItem }) {
   return item.set ? <Tag kind="ok" label={k.set} /> : <Tag kind={item.required ? "fail" : "off"} label={k.unset} />;
 }
 
-function KeyRow({ profile, mode, item, canAct }: { profile: string; mode: Mode | null; item: SecretItem; canAct: boolean }) {
+/** Venue credentials (U4a review L3): `secret-set` is refused in live modes. */
+export const isVenueKey = (item: SecretItem): boolean => item.features.some((f) => f.startsWith("venue_") || f === "solana_rpc");
+
+function KeyRow({ profile, mode, item, canAct, liveAny }: { profile: string; mode: Mode | null; item: SecretItem; canAct: boolean; liveAny: boolean }) {
+  const cliOnly = liveAny && isVenueKey(item);
   const actions = useActions();
   const facts = [...baseFacts(profile, mode), { label: k.name, value: item.name }, { label: k.format, value: formatText(item.format) }];
   const warnRequired = item.required ? <p className="m-0 text-warn">{k.requiredWarn}</p> : null;
@@ -75,21 +79,26 @@ function KeyRow({ profile, mode, item, canAct }: { profile: string; mode: Mode |
         {item.changed_at ? ` · ${k.changed} ${fmtDateTime(item.changed_at)}` : ""}
       </span>
       <span className="secret-actions flex flex-wrap gap-x-1">
-        <button type="button" className="btn btn-sm" disabled={!canAct} onClick={set}>
-          {item.set ? k.replaceBtn : k.setBtn}
-        </button>
+        {cliOnly ? null : (
+          <button type="button" className="btn btn-sm" disabled={!canAct} onClick={set}>
+            {item.set ? k.replaceBtn : k.setBtn}
+          </button>
+        )}
         {item.set !== false ? (
           <button type="button" className="btn btn-sm btn-outline-danger" disabled={!canAct} onClick={unset}>
             {k.unsetBtn}
           </button>
         ) : null}
       </span>
+      {cliOnly ? <span className="secret-meta text-warn">{k.venueCliOnly}</span> : null}
     </li>
   );
 }
 
 /** Names, set/unset, required-by, format: never a value, a length or a prefix. */
-export function SecretsPane({ profile, mode }: { profile: string; mode: Mode | null }) {
+export function SecretsPane({ profile, mode, runningMode }: { profile: string; mode: Mode | null; runningMode?: string | null }) {
+  // File mode OR running mode live (unknown file mode counts as live, like the server).
+  const liveAny = mode === null || mode === "live" || mode === "live_micro" || runningMode === "live" || runningMode === "live_micro";
   const q = useSecrets(profile);
   const actor = useActor(profile);
   return (
@@ -109,7 +118,7 @@ export function SecretsPane({ profile, mode }: { profile: string; mode: Mode | n
             ) : null}
             <ul className="records m-0 list-none p-0">
               {data.items.map((item) => (
-                <KeyRow key={item.name} profile={profile} mode={mode} item={item} canAct={actor.canAct} />
+                <KeyRow key={item.name} profile={profile} mode={mode} item={item} canAct={actor.canAct} liveAny={liveAny} />
               ))}
             </ul>
           </>

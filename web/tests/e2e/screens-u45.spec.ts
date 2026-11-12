@@ -55,7 +55,7 @@ for (const { scheme, vp, size } of SHOTS) {
     // API keys and the secret dialog.
     await page.locator("#kunci").scrollIntoViewIfNeeded();
     await shoot(page, `45-keys-${tag}`);
-    await page.getByTestId("secret-BINANCE_API_KEY").getByRole("button", { name: /Isi…/ }).click();
+    await page.getByTestId("secret-OPENAI_API_KEY").getByRole("button", { name: /Isi…/ }).click();
     const key = page.getByRole("dialog", { name: /ISI KUNCI/ });
     await key.getByTestId("secret-input").fill("not-a-real-key-value");
     await key.getByLabel(/ketik nama profil/).fill("hl-micro");

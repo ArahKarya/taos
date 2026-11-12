@@ -202,6 +202,7 @@ export const u4 = {
     effectUnset: "Baris {name} dihapus dari .env (cadangan dulu). Fitur yang memakainya berhenti setelah restart daemon.",
     requiredWarn: "Config saat ini MEMBUTUHKAN kunci ini: tanpa kunci, restart daemon akan ditolak (secrets_invalid).",
     restartAfter: "Perlu restart daemon agar berlaku.",
+    venueCliOnly: "Mode live/live_micro: kunci venue hanya diisi lewat shell (sunting .env profil sebagai user taos, izin 600, lalu restart). Hapus darurat tetap bisa dari web.",
     featureNames: {
       llm_anthropic: "LLM Anthropic",
       llm_openai: "LLM OpenAI",
