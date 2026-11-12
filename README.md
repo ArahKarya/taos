@@ -64,6 +64,14 @@ Provider OpenAI-compatible: set `llm.provider: openai_compat` (+ `llm.base_url` 
 
 ## Gerbang kualitas (CI)
 
+Test dijalankan paralel dengan pytest-xdist (`uv run pytest -q -n auto`; `scripts/ci.sh` memakai
+`-n auto` untuk langkah test kedua versi Python). Untuk men-debug test yang gagal, jalankan serial:
+`uv run pytest tests/<berkas>.py -x` (tanpa `-n`) memberi urutan dan output yang deterministik, dan
+`TAOS_TEST_WORKERS=0 scripts/ci.sh` menjalankan CI lokal tanpa xdist (`TAOS_TEST_WORKERS=6`
+membatasi jumlah worker). Test yang lulus serial tetapi gagal paralel hampir selalu berbagi
+sesuatu antar-proses (path tetap, port tetap, state modul): perbaiki isolasinya dengan `tmp_path`,
+port 0, atau direktori unik dari `tempfile.mkdtemp`, jangan menandainya serial.
+
 `scripts/ci.sh` (dan `.github/workflows/ci.yml`) gagal bila salah satu gerbang ini gagal:
 
 | Gerbang | Requirement | Cara gagal |
