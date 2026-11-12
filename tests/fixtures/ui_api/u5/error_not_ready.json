@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "checklist items not passing: days_in_shadow, compared_with_paper",
+    "action_id": "a-8a9b0c1d2e3f4a5b",
+    "result_code": "not_ready"
+  }
+}

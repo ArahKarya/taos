@@ -1,0 +1,103 @@
+{
+  "ok": true,
+  "data": {
+    "evaluated": true,
+    "reason": null,
+    "profile": "demo",
+    "current_mode": "shadow",
+    "running_mode": "shadow",
+    "restart_required": false,
+    "next": {
+      "mode": "live_micro",
+      "applies_here": true,
+      "ready": false,
+      "delayed": true,
+      "delay_s": 900,
+      "commit_window_s": 3600,
+      "confirm": ["profile", "mode"],
+      "blocked_by": ["days_in_shadow"]
+    },
+    "demote": [],
+    "checklist": [
+      {
+        "id": "days_in_shadow",
+        "label": "days in shadow",
+        "source": "cli",
+        "status": "fail",
+        "value": "3",
+        "threshold": ">= 7",
+        "detail": "3 of 7 days"
+      },
+      {
+        "id": "reconciliation_healthy",
+        "label": "reconciliation healthy now",
+        "source": "web",
+        "status": "pass",
+        "value": "binance: ok 41s",
+        "threshold": "ok, <= 180s",
+        "detail": "every live venue reconciled recently without mismatch"
+      }
+    ],
+    "comparison": {
+      "paper_profile": "demo-paper",
+      "matched": 4,
+      "agree": 4,
+      "agreement_pct": "100",
+      "disagreements": 0,
+      "only_profile": 0,
+      "only_paper": 1
+    },
+    "evaluation": {
+      "since": "2026-11-05T05:00:00Z",
+      "until": "2026-11-12T05:00:00Z",
+      "baselines": false,
+      "notes": [],
+      "strategies": [
+        {
+          "name": "ema-trend",
+          "decision_mode": "llm_filter",
+          "net_return_pct": "1.25",
+          "max_drawdown_pct": "0.8",
+          "sharpe": "1.1",
+          "expectancy": "0.42",
+          "win_rate_pct": "55",
+          "trades": 9,
+          "llm_cost": "0.31",
+          "buy_and_hold_pct": null,
+          "script": {
+            "net_return_pct": "1.4",
+            "max_drawdown_pct": "0.7",
+            "sharpe": "1.2",
+            "expectancy": "0.45",
+            "win_rate_pct": "56",
+            "trades": 9,
+            "llm_cost": "0"
+          },
+          "script_note": "recorded side-by-side run in profile demo-script",
+          "warning": "ema-trend (llm_filter) does not beat its script version after fees and LLM cost (1.25% vs 1.40%)."
+        }
+      ]
+    },
+    "warnings": [
+      "ema-trend (llm_filter) does not beat its script version after fees and LLM cost (1.25% vs 1.40%).",
+      "live checks (taos doctor --live) are not run from the web"
+    ],
+    "guidance": "Promotion switches THIS profile to live_micro: real orders, equity_allocation as capital (default USD 300) and the micro caps. Re-run with --yes to apply.",
+    "stage": {
+      "id": "ps-0a1b2c3d4e5f6a7b",
+      "from_mode": "shadow",
+      "to_mode": "live_micro",
+      "staged_by": "alice@example.com",
+      "created_at": "2026-11-12T04:50:00Z",
+      "not_before": "2026-11-12T05:05:00Z",
+      "expires_at": "2026-11-12T06:05:00Z",
+      "state": "cooling_off",
+      "remaining_s": 300
+    },
+    "evaluated_at": "2026-11-12T05:00:00Z"
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

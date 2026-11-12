@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-4a5b6c7d8e9f0a1b",
+    "status": "done",
+    "result_code": "applied",
+    "replayed": false,
+    "result": {
+      "stage_id": "ps-0a1b2c3d4e5f6a7b",
+      "from_mode": "shadow",
+      "to_mode": "live_micro",
+      "backup": "config.yaml.20261112T050600Z",
+      "restart_required": true
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:06:00Z"
+  }
+}

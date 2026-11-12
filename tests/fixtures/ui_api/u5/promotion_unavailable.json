@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "data": {
+    "evaluated": false,
+    "reason": "daemon_down",
+    "profile": "demo",
+    "current_mode": "shadow",
+    "running_mode": null,
+    "restart_required": false,
+    "next": null,
+    "demote": [],
+    "checklist": [],
+    "comparison": null,
+    "evaluation": null,
+    "warnings": [],
+    "guidance": "start taos run to evaluate the checklist, or use taos profile promote from a shell",
+    "stage": null,
+    "evaluated_at": null
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

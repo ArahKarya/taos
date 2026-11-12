@@ -1,0 +1,40 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "promotion:pe-1a2b3c4d5e6f7a8b",
+      "at": "2026-11-12T05:06:00Z",
+      "kind": "promotion",
+      "summary_code": "promotion_applied",
+      "actor": "operator:web:alice@example.com",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {
+        "type": "promotion_event",
+        "id": "pe-1a2b3c4d5e6f7a8b"
+      },
+      "fields": {
+        "event": "applied",
+        "from_mode": "shadow",
+        "to_mode": "live_micro",
+        "code": "applied",
+        "source": "web",
+        "stage_id": "ps-0a1b2c3d4e5f6a7b",
+        "detail": null
+      }
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:10:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "kinds": [
+      "kill_switch",
+      "promotion",
+      "web_action"
+    ],
+    "state_available": true
+  }
+}
