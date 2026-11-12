@@ -4,7 +4,7 @@ import hashlib
 import re
 from collections.abc import Hashable
 from decimal import Decimal
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, cast
 
 import yaml
@@ -107,6 +107,9 @@ def _normalise(value: object) -> object:
     if isinstance(value, Decimal):
         # 3, 3.0, dan 3.00 harus menghasilkan hash yang sama.
         return format(value.normalize(), "f")
+    if isinstance(value, PurePath):
+        # dashboard.tls_cert/tls_key: safe_dump tidak bisa menulis PosixPath.
+        return str(value)
     if isinstance(value, dict):
         mapping = cast("dict[object, object]", value)
         return {str(k): _normalise(v) for k, v in mapping.items()}
