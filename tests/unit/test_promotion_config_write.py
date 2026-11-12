@@ -1,4 +1,4 @@
-"""U5 (B63): penulis `mode:` atomik + backup, dipakai CLI dan daemon."""
+"""U5 (B63): penulis `mode:` atomik + backup, dipakai CLI dan daemon, lewat penulis U4a (B61)."""
 
 import os
 from datetime import UTC, datetime, timedelta
@@ -7,8 +7,8 @@ import pytest
 
 from taos.config.loader import ConfigError
 from taos.config.profile import init_profile
-from taos.promotion import config_write
 from taos.promotion.config_write import BACKUP_DIR, KEEP_BACKUPS, mode_text, write_mode
+from taos.settings import files, guard
 
 AT = datetime(2026, 11, 20, 5, 6, 7, tzinfo=UTC)
 CONFIG = (
@@ -30,14 +30,14 @@ def test_write_keeps_permissions_and_backs_up_the_original() -> None:
 
     name = write_mode(paths, "live_micro", now=AT)
 
-    assert name == "config.yaml.20261120T050607Z"
+    assert name == "config.yaml.20261120T050607000000Z"  # stempel penulis U4a (mikrodetik)
     assert paths.config.read_text(encoding="utf-8") == mode_text(CONFIG, "live_micro")
     assert paths.config.stat().st_mode & 0o777 == 0o640
     backup = paths.root / BACKUP_DIR / name
     assert backup.read_text(encoding="utf-8") == CONFIG
     assert backup.stat().st_mode & 0o777 == 0o600
     assert (paths.root / BACKUP_DIR).stat().st_mode & 0o777 == 0o700
-    assert not [p for p in paths.root.iterdir() if p.name.endswith(".tmp")]
+    assert not [p for p in paths.root.iterdir() if ".tmp" in p.name]
 
 
 def test_an_invalid_result_writes_nothing() -> None:
@@ -58,12 +58,12 @@ def test_a_failed_replace_leaves_the_old_config(monkeypatch: pytest.MonkeyPatch)
     def boom(_src: object, _dst: object) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr(config_write.os, "replace", boom)
+    monkeypatch.setattr(files.os, "replace", boom)
     with pytest.raises(OSError, match="disk full"):
         write_mode(paths, "live_micro", now=AT)
 
     assert paths.config.read_text(encoding="utf-8") == CONFIG
-    assert not [p for p in paths.root.iterdir() if p.name.endswith(".tmp")]
+    assert not [p for p in paths.root.iterdir() if ".tmp" in p.name]
 
 
 def test_backups_are_pruned_to_the_newest() -> None:
@@ -85,3 +85,50 @@ def test_same_second_backups_do_not_overwrite_each_other() -> None:
 
     assert first != second
     assert (paths.root / BACKUP_DIR / first).read_text(encoding="utf-8") == CONFIG
+
+
+def test_backups_live_with_the_u4a_settings_backups() -> None:
+    """Konvergensi U4a x U5: satu folder backup tersembunyi (dilewati berbagi izin dashboard)."""
+    assert BACKUP_DIR == files.BACKUP_DIR == ".settings-backup"
+    assert files.KEEP["config.yaml"] == KEEP_BACKUPS
+
+
+def test_cli_write_leaves_no_guard_marker() -> None:
+    paths = init_profile("p6").paths
+    paths.config.write_text(CONFIG, encoding="utf-8")
+
+    write_mode(paths, "live_micro", now=AT)
+
+    assert not (paths.root / BACKUP_DIR / guard.MARKER).exists()
+
+
+def test_web_write_is_guarded_and_rolled_back_when_it_cannot_start() -> None:
+    """Promosi dari web yang membuat daemon tidak bisa start dipulihkan seperti setelan U4a."""
+    paths = init_profile("p7").paths
+    paths.config.write_text(CONFIG, encoding="utf-8")
+
+    name = write_mode(paths, "live_micro", now=AT, web=True)
+
+    marker = paths.root / BACKUP_DIR / guard.MARKER
+    assert marker.exists()
+    assert name in marker.read_text(encoding="utf-8")
+    # live_micro tanpa kunci venue di .env: `taos doctor` gagal -> start ini akan gagal, jadi
+    # ExecStartPre (`taos config-recover`) mengembalikan berkas yang terakhir bisa start.
+    found = guard.recover(paths, run_id="start-1")
+    assert found is not None
+    assert "secrets" in found.reason
+    assert found.restored == (name,)
+    assert paths.config.read_text(encoding="utf-8") == CONFIG
+
+
+def test_a_symlinked_config_is_refused() -> None:
+    paths = init_profile("p8").paths
+    real = paths.root / "real.yaml"
+    real.write_text(CONFIG, encoding="utf-8")
+    paths.config.unlink()
+    paths.config.symlink_to(real)
+
+    with pytest.raises(files.SettingsWriteError):
+        write_mode(paths, "live_micro", now=AT)
+
+    assert real.read_text(encoding="utf-8") == CONFIG

@@ -39,6 +39,18 @@ def load_raw(text: str) -> dict[str, Any]:
     return {str(k): v for k, v in cast("dict[object, Any]", data).items()}
 
 
+# U5 (B63): promosi hanya mengganti NILAI baris `mode:` pertama; komentar (juga di baris itu) dan
+# isi lain tetap, berbeda dengan `dump_raw` yang menulis ulang seluruh berkas.
+_MODE_LINE = re.compile(r"^(mode:[ \t]*)[^\s#]+", re.MULTILINE)
+
+
+def mode_text(original: str, mode: str) -> str:
+    """Teks config dengan nilai baris `mode:` pertama diganti (atau ditambahkan di atas)."""
+    if _MODE_LINE.search(original):
+        return _MODE_LINE.sub(rf"\g<1>{mode}", original, count=1)
+    return f"mode: {mode}\n{original}"
+
+
 def dump_raw(data: dict[str, Any], backup_name: str | None) -> str:
     body = yaml.dump(data, Dumper=_Dumper, sort_keys=False, allow_unicode=True,
                      default_flow_style=False)  # fmt: skip

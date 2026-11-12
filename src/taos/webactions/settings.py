@@ -15,9 +15,9 @@ from typing import Any, cast
 from taos.config.loader import ConfigError, config_hash, parse_config
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
-from taos.settings import guard
+from taos.settings.configwrite import write_config
 from taos.settings.fields import DELAY_MODES, LOOSEN_DELAY_S
-from taos.settings.files import SettingsWriteError, atomic_replace, backup, file_hash, read_bytes
+from taos.settings.files import SettingsWriteError, file_hash, read_bytes
 from taos.settings.patch import Change, Plan, PlanError, Row, apply_staged, plan
 from taos.settings.store import Record, SettingsStore, StagedRow
 from taos.settings.yamltext import dump_raw, load_raw
@@ -71,15 +71,16 @@ class SettingsActions:
             raise Refused("config_unreadable", str(exc)) from None
 
     def _write(self, current: _Current, raw: dict[str, Any]) -> _Written:
-        name = backup(self._paths.config, current.data, self._clock())
-        text = dump_raw(raw, name)
-        new_config = parse_config(text)  # sama dengan yang dimuat start berikutnya
-        data = text.encode("utf-8")
-        atomic_replace(self._paths.config, data)
-        new_hash = file_hash(data)
-        guard.mark(self._paths, "config.yaml", name, new_hash)
-        return _Written(name, file_hash(current.data), new_hash, config_hash(current.config),
-                        config_hash(new_config))  # fmt: skip
+        parsed: list[TaosConfig] = []
+
+        def render(name: str) -> bytes:
+            text = dump_raw(raw, name)
+            parsed.append(parse_config(text))  # sama dengan yang dimuat start berikutnya
+            return text.encode("utf-8")
+
+        done = write_config(self._paths, current.data, render, now=self._clock(), web=True)
+        return _Written(done.backup, done.old_hash, done.new_hash, config_hash(current.config),
+                        config_hash(parsed[0]))  # fmt: skip
 
     # --- settings-apply ----------------------------------------------------------------------
 

@@ -148,8 +148,14 @@ At commit the daemon **re-evaluates the whole checklist** with the stage's `pape
 refuses the commit). Then it writes `config.yaml` (§4), records `applied`, and answers `status:
 "done"`, `result_code: "applied"`, `result: {stage_id, from_mode, to_mode, backup,
 restart_required: true}`. The running daemon keeps its mode until restarted (`taos run` reads
-`config.yaml` at start; there is no web restart action in U5): `restart_required` is true in
-`GET promotion` until then, and further promotions refuse with `restart_pending`.
+`config.yaml` at start): `restart_required` is true in `GET promotion` until then, and further
+promotions refuse with `restart_pending`. To restart from the web the UI then calls the U4a
+action `daemon-restart` (`docs/specs/U4-settings-api.md`: typed profile confirmation, only under
+systemd, refused when the file would not pass the start check); once the daemon is back,
+`running_mode` equals the file's mode and `restart_pending` clears. If the new mode cannot start
+(e.g. venue keys missing), the start guard restores the previous file (§4) and Audit shows
+`config_rolled_back`; `promotion_events` keeps the `applied` row, and the checklist again shows
+the restored mode.
 
 ### 3.3 `promote-cancel`
 
@@ -167,14 +173,21 @@ reconciliation, fees or privilege separation. Writes `config.yaml` (§4), cancel
 
 ## 4. Writing `config.yaml`
 
-Shared by the CLI (`taos profile promote --yes`) and the daemon (`taos.promotion.config_write`):
-only the value of the first `mode:` line changes (comments and everything else are kept, exactly
-the CLI's rewrite); the new text is validated **before** writing; the previous file is copied to
-`<profile>/config.backups/config.yaml.<YYYYmmddTHHMMSSZ>` (0600, folder 0700, last 20 kept;
-`-2`, `-3` … within the same second); the new file is written
-to a temp file in the same folder, fsynced and `os.replace`d (atomic), keeping the original
-file's permission bits (0640 in a provisioned profile, 0600 otherwise). If U4's settings writer
-lands later, both should converge on one writer.
+Shared by the CLI (`taos profile promote --yes`) and the daemon (`taos.promotion.config_write`),
+and since the U4a/U5 integration a thin layer over the U4a settings writer
+(`taos.settings.configwrite.write_config`, the same one `settings-apply` uses): only the value of
+the first `mode:` line changes (comments and everything else are kept, exactly the CLI's
+rewrite); the new text is validated **before** anything is written; the previous file is copied
+to `<profile>/.settings-backup/config.yaml.<YYYYmmddTHHMMSSffffffZ>` (0600, hidden folder 0700
+shared with U4a, last 20 kept, never overwritten); the new file is written to a temp file in the
+same folder (`O_EXCL|O_NOFOLLOW`), fsynced and `os.replace`d (atomic), keeping the original
+file's permission bits and group (0640 `taos-ui` in a provisioned profile, 0600 otherwise); a
+symlinked `config.yaml` is refused. In the daemon the write holds the U4a settings lock (one
+writer of `config.yaml` per profile) and leaves the U4a start-guard marker
+`.settings-backup/pending.json`: `taos config-recover` (first `ExecStartPre` of `taos-run@`) and
+`taos run` restore the last file that started when the promoted config fails to load, fails
+`taos doctor`, or a start with it never completed. The CLI writes no marker (an operator's own
+change is never rolled back).
 
 ## 5. History and audit
 
@@ -210,5 +223,4 @@ nothing. The allowlist is now `market`, `candles`, `ui.hello`, `ui.action`, `ui.
 | paper → shadow / paper → live_micro (B39) | needs a new profile (`taos init`, keys in `.env`, copy SKILL.md) |
 | any override of a failing item | the web has none (B63); the operator edits `config.yaml` in a shell, consciously |
 | `taos doctor --live` (venue/LLM network checks) | network checks with keys; run them before restarting |
-| restarting the daemon after a mode change | `sudo systemctl restart taos@<p>` (no web restart action in U5) |
 | live_micro → live | blocked for everyone until T3 (live capital) is decided |

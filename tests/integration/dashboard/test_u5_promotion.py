@@ -1,5 +1,6 @@
 """U5 (B63): promosi/demosi mode dari web lewat daemon; checklist = aturan CLI + gerbang web."""
 
+import time
 from contextlib import closing
 from datetime import timedelta
 
@@ -9,9 +10,13 @@ from taos.journal import db
 from taos.promote import promote
 from taos.promotion.config_write import BACKUP_DIR
 from taos.promotion.view import COMMIT_WINDOW_S, COOL_OFF_S
+from taos.settings import guard
+from taos.settings.yamltext import mode_text
 from taos.webactions.schema import SPECS
 from tests.integration.dashboard.u5_env import NOW, PAPER, PROFILE, SHADOW, Rig, key, rig
 from tests.integration.dashboard.u5_env import promote_body as body
+
+LIVE_MICRO = mode_text(SHADOW, "live_micro")
 
 
 def _ids(data: dict[str, object], status: str) -> set[str]:
@@ -87,6 +92,33 @@ def test_live_promotion_is_staged_and_the_cool_off_cannot_be_bypassed() -> None:
         assert after["demote"] == ["shadow"]
         assert r.events() == [("staged", "staged"), ("refused", "cool_off"),
                               ("refused", "cool_off"), ("applied", "applied")]  # fmt: skip
+
+
+def test_a_web_promotion_uses_the_u4a_writer_guard_and_restart() -> None:
+    """Konvergensi U4a x U5: mode ditulis penulis setelan U4a (penanda guard anti-brick), lalu
+    UI memanggil `daemon-restart` U4a; `restart_pending` hilang setelah daemon start ulang."""
+    with rig() as r:
+        stage = _stage(r)
+        r.advance(COOL_OFF_S)
+        data = _commit(r, stage, 2).json()["data"]  # type: ignore[attr-defined]
+        assert data["result_code"] == "applied"
+        marker = r.paths.root / BACKUP_DIR / guard.MARKER
+        assert str(data["result"]["backup"]) in marker.read_text(encoding="utf-8")
+        assert r.promotion(paper=PAPER)["restart_required"] is True
+
+        restart = r.post("daemon-restart", {"idempotency_key": key(3), "confirm": PROFILE})
+        assert restart.status_code == 200, restart.text
+        assert restart.json()["data"]["result_code"] == "restarting"
+        deadline = time.monotonic() + 5
+        while r.facts.restarts == 0 and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert r.facts.restarts == 1
+
+    # Daemon baru membaca config.yaml (live_micro): mode berkas = mode berjalan.
+    with rig(LIVE_MICRO, running=LIVE_MICRO) as r:
+        after = r.promotion()
+        assert after["restart_required"] is False
+        assert (after["current_mode"], after["running_mode"]) == ("live_micro", "live_micro")
 
 
 def test_a_stage_expires_after_the_commit_window() -> None:

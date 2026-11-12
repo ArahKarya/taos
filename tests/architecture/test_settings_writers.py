@@ -12,11 +12,15 @@ from tests.architecture.test_layering import imported_modules
 WRITERS = (
     "taos.settings.files", "taos.settings.envfile", "taos.settings.guard", "taos.settings.store",
     "taos.webactions.settings", "taos.webactions.settings_ops",
+    # U5 (B63) menulis `mode:` lewat penulis U4a yang sama.
+    "taos.settings.configwrite", "taos.promotion.config_write",
 )  # fmt: skip
 ALLOWED = {
     "settings/envfile.py", "settings/guard.py", "settings/store.py",
     "webactions/settings.py", "webactions/settings_ops.py", "webactions/wiring.py",
     "run.py", "cli.py",
+    # U5 (B63): promosi mode (CLI `profile promote --yes` + aksi web daemon) = penulis U4a.
+    "settings/configwrite.py", "promotion/config_write.py", "promotion/actions.py", "promote.py",
 }  # fmt: skip
 
 

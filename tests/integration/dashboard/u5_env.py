@@ -65,6 +65,10 @@ class Facts:
     privsep: Status = "ok"
     positions: int = 0
     calls: list[str] = field(default_factory=list[str])
+    restarts: int = 0  # U4a `daemon-restart` (exit 75) yang diminta lewat web
+
+    def restart(self) -> None:
+        self.restarts += 1
 
 
 @dataclass
@@ -156,7 +160,7 @@ def rig(config: str = SHADOW, *, running: str | None = None, seeded: bool = True
             clock=clock,
             privsep=lambda _p: CheckResult("dashboard:privsep", facts.privsep, "test privsep"),
             positions=lambda: facts.positions,
-        ))  # fmt: skip
+        ), request_restart=facts.restart, environ={"INVOCATION_ID": "u5-test"})  # fmt: skip
         daemon_config = parse_config(running) if running else load_config(paths.config)
         web = build_web_actions(paths, daemon_config, runtime, stack, parts)
         assert serve_ui_rpc(paths, runtime, stack, lambda _l: None, web.handlers(), web.info)

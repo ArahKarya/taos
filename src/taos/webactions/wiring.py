@@ -108,7 +108,7 @@ def build_web_actions(
     status = StrategyStatusActions(paths, store, on_change=parts.on_status_change,
                                    edited_since=versions.written_since)  # fmt: skip
     edits = StrategyEdits(paths, config, versions, on_change=parts.on_status_change)
-    promotion = PromotionActions(paths, config, runtime, parts.promotion)
+    promotion = PromotionActions(paths, config, runtime, parts.promotion, write_lock=settings.lock)
     executors = {
         **settings.executors(),
         **ops.executors(),

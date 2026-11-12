@@ -44,6 +44,7 @@ from taos.promotion.view import (
     unavailable_json,
 )
 from taos.runtime import TradingRuntime
+from taos.settings.files import SettingsWriteError
 from taos.shutdown import open_positions
 from taos.webactions.service import Context, Executor
 from taos.webactions.store import Outcome
@@ -97,8 +98,12 @@ class PromotionActions:
         config: TaosConfig,
         runtime: TradingRuntime,
         parts: PromotionParts | None = None,
+        *,
+        write_lock: "threading.Lock | None" = None,
     ) -> None:
         self._paths = paths
+        # = SettingsActions.lock (U4a): config.yaml punya satu penulis per profil.
+        self._write_lock = write_lock or threading.Lock()
         self._config = config
         self._parts = parts or PromotionParts()
         probes = runtime_probes(paths, config, runtime)
@@ -305,8 +310,10 @@ class PromotionActions:
         self, ctx: Context, from_mode: str, target: str, stage_id: str | None, event: str
     ) -> Outcome:
         try:
-            backup = write_mode(self._paths, target, now=self._now())
-        except (ConfigError, OSError, UnicodeDecodeError) as exc:
+            # Penulis setelan U4a: kunci satu-penulis per profil + penanda guard anti-brick.
+            with self._write_lock:
+                backup = write_mode(self._paths, target, now=self._now(), web=True)
+        except (ConfigError, OSError, UnicodeDecodeError, SettingsWriteError) as exc:
             _log.warning("mode change %s -> %s failed: %s", from_mode, target, exc)
             self._journal.record(PromotionEvent(
                 "failed", from_mode, target, ctx.actor, "web", ctx.identity.login, ctx.action_id,

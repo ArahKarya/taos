@@ -1438,12 +1438,16 @@ yang merah, perbaiki penyebabnya atau pakai CLI/shell secara sadar.
    dibatalkan ("Cancel"). Jendela commit 60 menit sesudahnya; lewat = stage kedaluwarsa.
 4. "Commit": ketik lagi nama profil + `live_micro`. Daemon menilai ULANG seluruh checklist (kill
    switch yang dipasang selama cool-off, rekonsiliasi yang memburuk, dll. menolak commit), lalu
-   menulis `config.yaml` atomik. Backup: `<profil>/config.backups/config.yaml.<waktu UTC>` (0600,
-   20 terakhir).
-5. **Restart daemon** (belum ada aksi restart web): `taos doctor --profile <p> --live` dulu
-   (cek jaringan/kunci tidak dijalankan dari web), lalu `sudo systemctl restart taos-run@<p>`.
-   Sampai restart, layar menampilkan `restart_required` dan promosi lain ditolak
-   (`restart_pending`).
+   menulis `config.yaml` lewat penulis setelan U4a (atomik, hanya baris `mode:`, komentar tetap).
+   Backup: `<profil>/.settings-backup/config.yaml.<waktu UTC>` (0600, 20 terakhir, folder yang
+   sama dengan setelan web) + penanda guard `pending.json`.
+5. **Restart daemon**: `taos doctor --profile <p> --live` dulu (cek jaringan/kunci tidak
+   dijalankan dari web), lalu tombol "Restart daemon" (aksi U4a `daemon-restart`, ketik nama
+   profil; hanya di bawah systemd) atau `sudo systemctl restart taos-run@<p>`. Sampai restart,
+   layar menampilkan `restart_required` dan promosi lain ditolak (`restart_pending`). Bila mode
+   baru tidak bisa start (mis. kunci venue belum ada), guard start (`taos config-recover`)
+   mengembalikan config sebelumnya otomatis (Audit `config_rolled_back`; riwayat promosi tetap
+   menyebut `applied`, checklist kembali menunjukkan mode lama).
 
 **Demosi** (live_micro → shadow): ketik nama profil, tanpa jeda, tidak terhalang kill switch atau
 rekonsiliasi. Ditolak bila masih ada posisi terbuka (`positions_open`): tutup dulu (panic; stop
@@ -1453,7 +1457,8 @@ daemon. Paper → shadow tetap CLI: profil baru (`taos init <p>-shadow`, kunci d
 **Jejak.** Riwayat: layar promosi atau Audit (filter `promotion`); CLI `--yes` juga tercatat
 (`source: cli`). Migrasi state `0017_promotions` dijalankan `taos run` saat start; sebelum itu
 riwayat menjawab `503 unavailable`. Kembali ke config sebelumnya secara manual:
-`cp <profil>/config.backups/config.yaml.<waktu> <profil>/config.yaml` lalu restart.
+`sudo -u taos cp <profil>/.settings-backup/config.yaml.<waktu> <profil>/config.yaml` lalu
+restart (lihat bagian setelan U4a).
 
 ### Papan pipeline multi-agent (F8, B49)
 

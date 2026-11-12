@@ -21,7 +21,7 @@ from taos.doctor import mode_checks
 from taos.doctor_types import CheckResult
 from taos.oms.reconcile import RECONCILE_MAX_AGE_S
 from taos.promote import EvalOptions, Promotion, assess, in_place
-from taos.promotion.config_write import mode_text
+from taos.settings.yamltext import mode_text
 
 _log = logging.getLogger("taos.promotion")
 Status = Literal["pass", "fail", "unknown"]
