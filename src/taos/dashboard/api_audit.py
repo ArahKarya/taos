@@ -164,6 +164,18 @@ def _web_action(row: Row) -> Json:
     return _item("web_action", summary, f"web:{login or '-'}", ("ui_action", aid), fields=fields)
 
 
+def _promotion(row: Row) -> Json:
+    """U5 (B63): promosi/demosi mode (web dan CLI), juga yang ditolak aturan."""
+    _at, _rowid, pid, event, from_mode, to_mode, code, source, stage, detail, actor = row
+    fields = {
+        "event": event, "from_mode": text(from_mode), "to_mode": text(to_mode),
+        "code": text(code), "source": source, "stage_id": text(stage),
+        "detail": safe_text(detail),
+    }  # fmt: skip
+    return _item("promotion", f"promotion_{event}", actor, ("promotion_event", pid),
+                 fields=fields)  # fmt: skip
+
+
 # --- SQL per sumber ------------------------------------------------------------------------
 
 SOURCES: tuple[Source, ...] = (
@@ -215,6 +227,10 @@ SOURCES: tuple[Source, ...] = (
            " a.status, a.result_code, a.detail FROM ui_actions a WHERE a.status != 'pending'"
            " {bound} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?", "a.created_at",
            "a.rowid", _web_action),
+    Source("promotion", "state",
+           "SELECT p.at, p.rowid, p.id, p.event, p.from_mode, p.to_mode, p.code, p.source,"
+           " p.stage_id, p.detail, p.actor FROM promotion_events p WHERE 1 = 1 {bound}"
+           " ORDER BY p.at DESC, p.rowid DESC LIMIT ?", "p.at", "p.rowid", _promotion),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))

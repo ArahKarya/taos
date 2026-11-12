@@ -135,9 +135,15 @@ def daemon_alive(paths: ProfilePaths) -> bool:
 
 # --- U3 (B60): aksi tulis lewat socket UI -------------------------------------------------
 
-ACTION_METHODS = frozenset({"ui.action", "ui.refusal", "ui.hello"})
+ACTION_METHODS = frozenset({"ui.action", "ui.refusal", "ui.hello", "ui.promotion"})
 # Panic menutup posisi di venue (jaringan): di atas batas CLI (PANIC_RPC_TIMEOUT_S = 20).
-ACTION_TIMEOUT_S = {"panic": 25.0, "kill": 10.0, "resume": 10.0}
+ACTION_TIMEOUT_S = {
+    "panic": 25.0, "kill": 10.0, "resume": 10.0,
+    # U5: commit/stage mengevaluasi ulang seluruh checklist (beberapa DB + doctor offline).
+    "promote": 20.0, "promote-commit": 20.0, "demote": 10.0,
+}  # fmt: skip
+PROMOTION_TIMEOUT_S = 20.0
+PROMOTION_BASELINES_TIMEOUT_S = 60.0  # buy & hold = unduh data pasar oleh daemon
 DEFAULT_ACTION_TIMEOUT_S = 8.0
 HELLO_TTL_S = 5.0
 
@@ -209,6 +215,12 @@ class DaemonActions:
             return self._call(paths, "ui.action", params, timeout)
         finally:
             lock.release()
+
+    def promotion(self, paths: ProfilePaths, params: dict[str, object]) -> dict[str, Any]:
+        """`ui.promotion` (U5): checklist dievaluasi daemon; tidak memakai kunci aksi profil."""
+        slow = params.get("baselines") is True
+        timeout = PROMOTION_BASELINES_TIMEOUT_S if slow else PROMOTION_TIMEOUT_S
+        return self._call(paths, "ui.promotion", params, timeout)
 
     def refusal(self, paths: ProfilePaths, params: dict[str, object]) -> None:
         # Daemon tidak ada: penolakan tetap tercatat di log dashboard.
