@@ -1,0 +1,25 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "s1",
+      "at": "2026-11-11T04:55:00Z",
+      "strategy": "momentum",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "direction": "long",
+      "strength": "0.7",
+      "source": "scan",
+      "rationale": "breakout above 24h high",
+      "decision": "rejected",
+      "failed_check": "R9",
+      "reason": "exposure 41% > 40%"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

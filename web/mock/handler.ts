@@ -1,0 +1,213 @@
+/**
+ * The mock API, framework-free: one function from request to response. Used by the Vite
+ * dev/preview middleware (Playwright, screenshots, `pnpm dev:mock`) and by MSW in unit tests.
+ *
+ * Scenario (cookie `taos_mock`): normal | empty | error | busy. `busy` refuses the stream with
+ * 503 stream_busy so the UI falls back to polling.
+ */
+import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
+import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
+
+export interface MockRequest {
+  method: string;
+  url: string;
+  cookie?: string | null;
+  body?: string | null;
+  contentType?: string | null;
+}
+
+export interface MockResponse {
+  status: number;
+  headers: Record<string, string>;
+  body: unknown;
+}
+
+export type Scenario = "normal" | "empty" | "error" | "busy";
+
+const SESSION_COOKIE = "taos_dash";
+const sessions = new Map<string, Set<string>>();
+let failures = 0;
+const LOCKOUT_AFTER = 10;
+
+const startedAt = Math.floor(Date.now() / 60_000) * 60_000;
+const store = new Map<string, ProfileData>(PROFILES.map((p) => [p.name, buildProfile(p, startedAt)]));
+
+export function resetMock(): void {
+  sessions.clear();
+  failures = 0;
+}
+
+function cookies(raw: string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (raw ?? "").split(";")) {
+    const [k, ...v] = part.trim().split("=");
+    if (k) out[k] = decodeURIComponent(v.join("="));
+  }
+  return out;
+}
+
+const meta = (extra: Record<string, unknown> = {}) => ({ api_version: "1", server_time: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), ...extra });
+const ok = (data: unknown, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}): MockResponse => ({
+  status: 200,
+  headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
+  body: { ok: true, data, meta: meta(extra) },
+});
+const fail = (status: number, code: string, message: string, headers: Record<string, string> = {}): MockResponse => ({
+  status,
+  headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
+  body: { ok: false, error: { code, message } },
+});
+
+/** Keyset-like pagination over an in-memory list; the cursor is an opaque offset. */
+function page<T>(items: readonly T[], q: URLSearchParams, extra: Record<string, unknown> = {}): MockResponse {
+  const limit = q.has("limit") ? Number(q.get("limit")) : 50;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) return fail(400, "bad_request", "limit must be an integer 1..200");
+  const cursor = q.get("cursor");
+  const offset = cursor ? Number.parseInt(atob(cursor), 10) : 0;
+  if (cursor && !Number.isFinite(offset)) return fail(400, "bad_request", "malformed cursor");
+  const slice = items.slice(offset, offset + limit);
+  const next = offset + limit < items.length ? btoa(String(offset + limit)) : null;
+  return ok(slice, { limit, next_cursor: next, ...extra });
+}
+
+export function scenarioOf(req: MockRequest): Scenario {
+  const v = cookies(req.cookie).taos_mock;
+  return v === "empty" || v === "error" || v === "busy" ? v : "normal";
+}
+
+export function sessionProfiles(req: MockRequest): Set<string> | null {
+  const sid = cookies(req.cookie)[SESSION_COOKIE];
+  return sid ? (sessions.get(sid) ?? null) : null;
+}
+
+function login(req: MockRequest): MockResponse {
+  if (failures >= LOCKOUT_AFTER) return fail(429, "rate_limited", "too many failed attempts", { "Retry-After": "300" });
+  if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
+  let token: unknown;
+  try {
+    token = (JSON.parse(req.body ?? "") as { token?: unknown }).token;
+  } catch {
+    return fail(400, "bad_request", "body is not JSON");
+  }
+  if (typeof token !== "string") return fail(400, "bad_request", "token must be a string");
+  const granted = token === MOCK_TOKEN ? PROFILES.map((p) => p.name) : token === MOCK_TOKEN_SINGLE ? ["demo"] : null;
+  if (!granted) {
+    failures += 1;
+    return fail(401, "unauthorized", "unauthorized", { "WWW-Authenticate": 'Bearer realm="taos"' });
+  }
+  failures = 0;
+  const existing = sessionProfiles(req) ?? new Set<string>();
+  const merged = new Set([...existing, ...granted]);
+  const sid = `mock-${Math.random().toString(36).slice(2)}`;
+  sessions.set(sid, merged);
+  const visible = PROFILES.map((p) => p.name).filter((n) => merged.has(n));
+  return ok({ profiles: visible }, {}, { "Set-Cookie": `${SESSION_COOKIE}=${sid}; HttpOnly; SameSite=Strict; Path=/` });
+}
+
+export function wobble(): number {
+  return Math.floor(Date.now() / 3000);
+}
+
+function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: Scenario): MockResponse {
+  const data = store.get(name);
+  if (!data) return fail(404, "not_found", "not found");
+  const empty = scenario === "empty";
+  const now = Date.now();
+  if (scenario === "error" && rest !== "overview") return fail(503, "unavailable", "journal is locked by a migration");
+  switch (rest) {
+    case "overview": {
+      const ov = buildOverview(data, now, wobble());
+      return ok(empty ? { ...ov, counts: { open_positions: 0, open_orders: 0, strategies: 0 }, alerts: [] } : ov);
+    }
+    case "equity":
+      return ok({ range: q.get("range") ?? "7d", points: empty ? [] : data.equity, source_points: empty ? 0 : data.equity.length, downsampled: false });
+    case "positions":
+      return page(empty ? [] : data.positions, q);
+    case "orders":
+      return page(empty ? [] : data.orders, q);
+    case "trades": {
+      const state = q.get("state") ?? "closed";
+      const open = data.positions.map((p, i) => ({ id: `t-open-${i}`, venue: p.venue, symbol: p.symbol, strategy: p.strategy, side: p.side, qty: p.qty, entry_price: p.avg_entry, exit_price: null, opened_at: p.opened_at, closed_at: null, realized_pnl: null, fees: [] }));
+      const items = state === "open" ? open : state === "all" ? [...open, ...data.trades] : data.trades;
+      return page(empty ? [] : items, q);
+    }
+    case "fills":
+      return page(empty ? [] : data.fills.filter((f) => !q.get("symbol") || f.symbol === q.get("symbol")), q);
+    case "decisions": {
+      const outcome = q.get("outcome") ?? "all";
+      return page(empty ? [] : data.decisions.filter((d) => outcome === "all" || d.outcome === outcome), q);
+    }
+    case "strategies":
+      return page(empty ? [] : data.strategies, q, { load_errors: 0 });
+    case "signals":
+      return page(empty ? [] : data.signals, q);
+    case "jobs":
+      return empty ? fail(503, "unavailable", "state.db does not exist yet") : page(data.jobs, q);
+    case "pipeline":
+      return ok(empty ? { available: false, note: "board not created yet", runs: [], breakers: [], proposal: null } : data.pipeline, { limit: 10, next_cursor: null });
+    case "llm-costs":
+      return ok(empty ? { ...data.llm, total_usd: "0", calls: 0, by_day: [], by_model: [], by_task: [] } : data.llm);
+    case "risk":
+      return ok(data.risk);
+    case "candles": {
+      if (!data.def.daemonRunning) return fail(503, "unavailable", "daemon is not running");
+      const symbol = q.get("symbol");
+      const tf = q.get("timeframe");
+      if (!symbol || !tf) return fail(400, "bad_request", "symbol and timeframe are required");
+      const series = buildCandles(data, symbol, tf, Number(q.get("limit") ?? 200), now);
+      return ok(empty ? { ...series, candles: [], markers: [] } : series);
+    }
+    default:
+      return fail(404, "not_found", "not found");
+  }
+}
+
+export function handleMock(req: MockRequest): MockResponse {
+  const url = new URL(req.url, "http://mock.local");
+  const path = url.pathname.replace(/^\/api\/v1/, "");
+  const q = url.searchParams;
+  if (path === "/login") {
+    return req.method === "POST" ? login(req) : fail(405, "method_not_allowed", "method not allowed", { Allow: "POST" });
+  }
+  if (path === "/logout") {
+    const sid = cookies(req.cookie)[SESSION_COOKIE];
+    if (sid) sessions.delete(sid);
+    return ok({ logged_out: true }, {}, { "Set-Cookie": `${SESSION_COOKIE}=; Max-Age=0; Path=/` });
+  }
+  const visible = sessionProfiles(req);
+  if (!visible) return fail(401, "unauthorized", "unauthorized", { "WWW-Authenticate": 'Bearer realm="taos"' });
+  const names = PROFILES.map((p) => p.name).filter((n) => visible.has(n));
+  if (path === "/session") {
+    return ok({
+      profiles: names,
+      server_version: "0.9.0-mock",
+      api_version: "1",
+      server_time: meta().server_time,
+      tls: false,
+      stream: { interval_s: 3, heartbeat_s: 15, max_duration_s: 900 },
+      poll_interval_s: 10,
+    });
+  }
+  if (path === "/profiles") {
+    return ok(
+      PROFILES.filter((p) => visible.has(p.name)).map((p) => ({ name: p.name, mode: p.mode, base_currency: p.base, venues: p.venues.map((v) => v.name), available: true, error: null })),
+      { limit: 50, next_cursor: null },
+    );
+  }
+  const m = /^\/profiles\/([^/]+)\/([a-z-]+)$/.exec(path);
+  if (m?.[1] && m[2]) {
+    const name = decodeURIComponent(m[1]);
+    if (!visible.has(name)) return fail(404, "not_found", "not found");
+    return profileRoute(name, m[2], q, scenarioOf(req));
+  }
+  return fail(404, "not_found", "not found");
+}
+
+/** Overview events for the SSE stream of one session. */
+export function streamOverviews(visible: Set<string>): { profile: string; overview: unknown }[] {
+  const now = Date.now();
+  return PROFILES.filter((p) => visible.has(p.name)).map((p) => ({
+    profile: p.name,
+    overview: buildOverview(store.get(p.name) as ProfileData, now, wobble()),
+  }));
+}
