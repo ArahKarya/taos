@@ -106,7 +106,8 @@ answer has `file.valid: false` and the current values come from the raw YAML whe
 
 `item`: `{name, set (bool or null: null when the daemon is not answering — the dashboard cannot
 read .env), changed_at (string or null: last web change from the audit; CLI edits are not
-tracked), required (bool: needed by the current config, `required_secrets`), features
+tracked), required (bool or null: needed by the config in the file, `required_secrets`, computed by
+the daemon; null when it is not answering), features
 (string[]: feature codes that use it, e.g. "llm_anthropic", "venue_binance", "telegram",
 "research_github", "research_brave", "venue_hyperliquid", "solana_rpc", "heartbeat", "webhook"),
 format (string: code of the accepted shape, §4.1)}`.
@@ -115,7 +116,8 @@ format (string: code of the accepted shape, §4.1)}`.
 
 Added to the UI allowlist of B60 (`market`, `candles`, `ui.hello`, `ui.action`, `ui.refusal`,
 **`ui.config`**). Read-only, no parameters. Answers `{config_hash (running), started_at,
-env_restart_required (bool), secrets: {<NAME>: bool}}` — booleans only. Present only when the
+env_restart_required (bool), secrets: {<NAME>: bool}, required: [<NAME>...]}` — booleans and
+names only. Present only when the
 daemon has web actions enabled (U3 rule).
 
 ## 3. Actions (all through U3 §3: Origin, `X-TAOS-Action`, JSON ≤ 8 KiB, whois identity in `dashboard.operators`, per-login rate limit, idempotency key, audit)

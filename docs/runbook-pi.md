@@ -1294,6 +1294,74 @@ tapi tetap membaca: kosongkan `dashboard.operators` lalu restart `taos-run@<p>` 
 `sqlite3 -readonly state.db "SELECT created_at, action, login, node, peer, status, result_code
 FROM ui_actions ORDER BY created_at DESC LIMIT 50"`.
 
+### Setelan dan kunci API dari web (U4a, B61)
+
+Kontrak: `docs/specs/U4-settings-api.md`. Operator (login di `dashboard.operators`, lewat jalur
+aksi U3 yang sama) bisa mengubah sebagian `config.yaml` (batas risiko, allowlist, modal, budget
+LLM, notifikasi, papan, shutdown) dan men-set/menghapus kunci di `.env`. **Yang menulis selalu
+daemon** (`taos run`, user `taos`); dashboard (`taos-dash`) tetap tidak bisa membaca `.env` atau
+menulis apa pun. Agent, tool LLM, chat Telegram/web tetap TIDAK bisa mengubah config atau kunci.
+
+**Pasang sekali (unit baru).** Unit `taos-run@` kini punya guard start dan restart dari web:
+
+```bash
+cd /opt/taos && git pull && uv sync
+sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart taos-run@binance-live      # migrasi state 0015 + socket UI baru (ui.config)
+sudo systemctl restart taos-dashboard@binance-live
+systemctl cat taos-run@binance-live | grep -E "config-recover|RestartForceExitStatus"
+```
+
+**Alur di layar Settings.** (1) Ubah nilai → (2) ketik nama profil → (3) daemon menolak bila
+`config.yaml` berubah sejak layar dimuat (`stale_base`: muat ulang) atau kombinasi tidak valid
+(validator yang sama dengan `taos doctor`) → (4) berkas lama disimpan di
+`<profil>/.settings-backup/config.yaml.<waktu>` (20 terakhir), berkas baru ditulis atomik dengan
+izin yang sama (0640 grup `taos-ui`) → (5) **perubahan baru berlaku setelah restart** (tombol
+"Restart daemon" = aksi `daemon-restart`; daemon keluar rapi dengan kode 75 dan systemd
+menyalakannya lagi ~16 s kemudian).
+
+**Komentar di `config.yaml` hilang** saat ditulis dari web (berkas ditulis ulang dari isi YAML,
+angka tetap persis). Komentar lama tetap ada di backup yang disebut di baris pertama berkas.
+Yang ingin mempertahankan komentar: edit lewat shell seperti biasa.
+
+**Pelonggaran di live/live_micro ditunda 30 menit.** Setiap perubahan yang melonggarkan risiko
+atau budget (batas lebih besar, `require_stop_loss: false`, simbol baru di allowlist, modal lebih
+besar, budget LLM lebih besar) tidak ditulis ke berkas; ia "staged" dan baru ditulis daemon 30
+menit kemudian (lalu butuh restart). Mengubah path yang sama lagi = jam mulai dari nol. Membatalkan
+(tombol Cancel / aksi `settings-cancel`) dan semua pengetatan (batas lebih kecil, hapus simbol)
+langsung. Di paper/shadow tidak ada tunda. Lihat yang tertunda: layar Settings atau
+`sqlite3 -readonly state.db "SELECT path, value, due_at, status FROM settings_staged ORDER BY created_at DESC LIMIT 20"`.
+
+**Kunci API.** `secret-set` hanya menerima nama di daftar rahasia yang dikenal dan nilai berbentuk
+benar (mis. Binance 64 huruf/angka; tanpa spasi/kutip/`#`/`$`/newline/`=`, kecuali `=` di query
+URL RPC/heartbeat). Nilai tidak pernah ditampilkan lagi, tidak di log, tidak di audit (hanya nama +
+siapa + kapan). `.env` ditulis ulang per baris (baris lain dan komentar tetap), 0600 milik `taos`,
+backup di `.settings-backup/.env.<waktu>` (0600, 10 terakhir). Kunci baru berlaku setelah restart.
+
+**Config buruk tidak membuat layanan mati total.** Setiap tulis dari web meninggalkan penanda
+`.settings-backup/pending.json`. Di setiap start, `taos config-recover` (ExecStartPre pertama,
+sebelum doctor) dan `taos run` sendiri memeriksa: bila berkas dari web gagal dimuat/doctor gagal,
+atau start sebelumnya dengan berkas itu tidak pernah selesai, **backup terakhir yang terbukti jalan
+dikembalikan otomatis** dan dicatat (Audit `config_rolled_back`, layar Settings "recovery").
+Paling banyak satu start gagal (~15 s). Edit lewat shell sesudah tulis web tidak pernah
+dikembalikan (penanda dibuang bila hash berkas berbeda).
+
+```bash
+sudo -u taos /opt/taos/.venv/bin/taos config-recover --profile binance-live   # manual, aman diulang
+sudo ls -l /var/lib/taos/profiles/binance-live/.settings-backup/
+# kembalikan manual berkas tertentu (daemon berhenti dulu):
+sudo systemctl stop taos-run@binance-live
+sudo -u taos cp /var/lib/taos/profiles/binance-live/.settings-backup/config.yaml.<waktu> \
+  /var/lib/taos/profiles/binance-live/config.yaml
+sudo systemctl start taos-run@binance-live
+```
+
+Tetap CLI saja: `mode`/promosi (U5), venue/endpoint/ack, signer, `dashboard.*` (siapa operator),
+webhook, scheduler, model/provider LLM, membaca nilai kunci. Jejak: Audit filter
+`settings_change` atau `sqlite3 -readonly state.db "SELECT created_at, kind, login, paths, secret,
+backup FROM settings_changes ORDER BY created_at DESC LIMIT 50"`.
+
 ### Papan pipeline multi-agent (F8, B49)
 
 Papan tugas di `state.db` (migrasi `0010_pipeline`) menjalankan DAG kecil: pindaian pasar
