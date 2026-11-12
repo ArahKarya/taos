@@ -57,7 +57,7 @@ belong to U5 (promotion).
 ### 2.1 `GET /api/v1/profiles/{p}/settings` (fixture `u4/settings/settings.json`)
 
 Not paginated. Reads `config.yaml` (0640) and `state.db` (`mode=ro`) itself; asks the daemon
-(`ui.config`, cached 5 s) only for the running config hash.
+(`ui.config`, 2 s timeout, per request) only for the running config hash.
 
 | key | type | notes |
 |---|---|---|
