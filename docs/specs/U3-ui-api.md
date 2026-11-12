@@ -293,7 +293,7 @@ pipeline/runs/{run_id}`. Refusals: `unknown_pipeline`, `pipeline_disabled`, `pip
   walkforward ... --json` as a child process (same CLI code; a running daemon holds the candle
   cache, so the child uses an in-memory cache: **no live data writes**), at most **one job at a
   time per profile** (`job_running` otherwise), `nice 10`, CPU limit 900 s, wall-clock limit
-  1200 s, address-space limit 1.5 GiB, output ≤ 256 KiB. `status`: `accepted`, `result_code`:
+  1200 s, data (heap) limit 1.5 GiB (`RLIMIT_DATA`; `RLIMIT_AS` crashes DuckDB), output ≤ 256 KiB. `status`: `accepted`, `result_code`:
   `queued`, `result`: `{job_id}`.
 - `POST actions/backtest-cancel`, body `job_id`: stops a queued/running job (SIGTERM, SIGKILL after 5 s). `result_code`: `cancelled` or
   `not_running`.

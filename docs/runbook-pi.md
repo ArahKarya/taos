@@ -1287,7 +1287,7 @@ resume butuh ketik nama profil + alasan, dan mengikuti aturan CLI persis (kill R
 di-resume operator; sesudahnya R15/R16 tidak memasang kill otomatis lagi sampai 00:00 WIB, order
 pembuka tetap ditolak Risk Engine); pause = status `watch` (un-pause hanya membalik pause web yang
 masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest = proses anak
-`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / 1,5 GiB,
+`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / heap 1,5 GiB,
 bisa dibatalkan, hasil di state `backtest_jobs`; chat web = chat operator Telegram (desk, toolset,
 budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
 Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), aktivasi/

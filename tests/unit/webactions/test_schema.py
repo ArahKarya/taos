@@ -8,6 +8,7 @@ import pytest
 from taos.webactions.backtests import (
     CPU_LIMIT_S,
     MAX_OUTPUT,
+    MEMORY_LIMIT,
     NICE,
     _parse,
     build_argv,
@@ -138,3 +139,24 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
     out, _err = child.communicate(timeout=30)
 
     assert out.decode().split() == [str(CPU_LIMIT_S), str(NICE), "False", "True"]
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="rlimit + DuckDB: perilaku Linux")
+def test_real_child_can_use_duckdb_under_the_memory_limit() -> None:
+    # Gladi Linux: dengan RLIMIT_AS 1,5 GiB proses anak `taos backtest` segfault (exit -11) di
+    # query DuckDB pertama (DuckDB memesan ruang alamat virtual jauh di atas pemakaian nyata),
+    # jadi SETIAP job backtest web gagal. Batas memori kini RLIMIT_DATA: heap tetap dibatasi.
+    code = (
+        "import resource, duckdb\n"
+        "c = duckdb.connect(':memory:')\n"
+        "c.execute('CREATE TABLE t AS SELECT range AS a FROM range(100000)')\n"
+        "n = c.execute('SELECT count(*) FROM t WHERE a > ?', [5]).fetchone()[0]\n"
+        "print(n, resource.getrlimit(resource.RLIMIT_DATA)[0])\n"
+        "try:\n    bytearray(2 * 1024 ** 3)\nexcept MemoryError:\n    print('heap-capped')\n"
+    )
+    child = spawn_child([sys.executable, "-c", code], child_env())
+
+    out, err = child.communicate(timeout=60)
+
+    assert child.returncode == 0, err.decode()[-500:]
+    assert out.decode().split() == ["99994", str(MEMORY_LIMIT), "heap-capped"]

@@ -3,7 +3,7 @@
 - Kode yang sama dengan CLI (proses anak `python -m taos backtest ...`), jadi aturannya identik;
   daemon memegang cache candle, sehingga anak memakai cache di memori: tidak ada tulisan ke data
   live. `sweep` (in-sample) tidak ditawarkan.
-- Paling banyak SATU job per profil; `nice 10`, batas CPU 900 s, wall-clock 1200 s, ruang alamat
+- Paling banyak SATU job per profil; `nice 10`, batas CPU 900 s, wall-clock 1200 s, heap (data)
   1,5 GiB, keluaran 256 KiB. Bisa dibatalkan (SIGTERM ke grup proses, SIGKILL setelah 5 s).
 - Hasil (JSON CLI) disimpan di `backtest_jobs` (state.db) agar UI bisa menampilkannya.
   Job yang tertinggal `queued/running` saat daemon start = `interrupted`.
@@ -82,7 +82,9 @@ def _limits() -> None:  # pragma: no cover - berjalan di proses anak sebelum exe
     with contextlib.suppress(ValueError, OSError):
         resource.setrlimit(resource.RLIMIT_CPU, (CPU_LIMIT_S, CPU_LIMIT_S + 10))
     with contextlib.suppress(ValueError, OSError):
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+        # RLIMIT_DATA, bukan RLIMIT_AS: DuckDB memesan ruang alamat virtual jauh di atas pemakaian
+        # nyata dan segfault di bawah RLIMIT_AS 1,5 GiB (gladi Linux); DATA tetap membatasi heap.
+        resource.setrlimit(resource.RLIMIT_DATA, (MEMORY_LIMIT, MEMORY_LIMIT))
 
 
 def spawn_child(argv: Sequence[str], env: dict[str, str]) -> Child:
