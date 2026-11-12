@@ -407,6 +407,16 @@ def _closed_within(sock: socket.socket, seconds: float) -> bool:
         return True
 
 
+def _busy_within(sock: socket.socket, seconds: float) -> bool:
+    """Kelebihan batas dijawab cepat `503 Retry-After: 1` (B58), bukan ditutup tanpa jawaban."""
+    sock.settimeout(seconds)
+    try:
+        reply = sock.recv(1024)
+    except (TimeoutError, ConnectionResetError):
+        return False
+    return reply.startswith(b"HTTP/1.1 503") and b"Retry-After: 1" in reply
+
+
 def test_partial_request_is_closed_and_does_not_block(demo: Path) -> None:
     with serving(("demo",), request_timeout_s=0.5) as url:
         slow = socket.create_connection(("127.0.0.1", _port(url)))
@@ -430,7 +440,7 @@ def test_connection_cap_drops_excess_quickly(demo: Path) -> None:
         time.sleep(0.2)
         extra = socket.create_connection(("127.0.0.1", _port(url)))
         extra.sendall(b"GET / HTTP/1.0\r\n\r\n")
-        dropped = _closed_within(extra, 0.5)
+        dropped = _busy_within(extra, 0.5)
         extra.close()
         hogs_closed = [_closed_within(hog, 3) for hog in hogs]
         for hog in hogs:
@@ -494,7 +504,7 @@ def test_per_ip_cap_leaves_room_for_other_clients(demo: Path) -> None:
         time.sleep(0.2)
         extra = socket.create_connection(("127.0.0.1", _port(url)))
         extra.sendall(b"GET / HTTP/1.0\r\n\r\n")
-        dropped = _closed_within(extra, 0.5)
+        dropped = _busy_within(extra, 0.5)
         extra.close()
         for hog in hogs:
             hog.close()

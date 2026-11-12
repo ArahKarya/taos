@@ -164,7 +164,7 @@ LIMITS: dict[str, tuple[str | None, str]] = {
     "transient_cooldown_s": ("COOLDOWN", "s"),
     "emergency_slippage_pct": (None, "pct"),
 }
-_NEEDS_PRICES = "needs live prices; enforced by the daemon"
+_NEEDS_PRICES = "Needs live prices; the daemon enforces this limit."
 _PRICED = {
     "max_order_pct",
     "max_asset_exposure_pct",
@@ -218,6 +218,7 @@ def _limit_rows(ctx: ProfileContext, usage: dict[str, str | None]) -> list[Json]
                 "unit": unit,
                 "used": usage.get(key),
                 "note": note,
+                "note_code": "needs_live_prices" if note else None,
             }
         )
     return rows
@@ -235,6 +236,7 @@ def risk(ctx: ProfileContext) -> Result:
             "unit": "usd",
             "used": dec(llm.spent),
             "note": None,
+            "note_code": None,
         }
     )
     found = ctx.conn.execute(

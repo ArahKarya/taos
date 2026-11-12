@@ -19,8 +19,10 @@ Tambahan U1 (B58):
 
 import contextlib
 import logging
+import select
 import socket
 import ssl
+import sys
 import threading
 from collections import Counter
 from collections.abc import Callable
@@ -32,6 +34,20 @@ from taos.dashboard.auth import client_key
 
 _log = logging.getLogger("taos.dashboard")
 HANDSHAKE_TIMEOUT_S = 10.0
+BUSY_TIMEOUT_S = 2.0
+MAX_BUSY_REPLIES = 32  # thread penjawab 503 punya batas sendiri; di atasnya baru tutup diam-diam
+_BUSY_BODY = b'{"ok":false,"error":{"code":"busy","message":"too many connections; retry"}}'
+BUSY_REPLY = (
+    b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\n"
+    b"Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n"
+    b"Content-Length: "
+    + str(len(_BUSY_BODY)).encode()
+    + b"\r\nConnection: close\r\n\r\n"
+    + _BUSY_BODY
+)
+# Klien yang pergi di tengah jawaban adalah hal biasa (reload, tab ditutup), bukan bug.
+CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, ssl.SSLEOFError,
+               TimeoutError)  # fmt: skip
 type ContextSource = Callable[[], ssl.SSLContext]
 type PeerFilter = Callable[[str, str], bool]  # (peer, alamat lokal socket) -> terima?
 
@@ -99,6 +115,7 @@ class BoundedServer(ThreadingHTTPServer):
         self._tls = tls
         self._handshake_timeout_s = handshake_timeout_s
         self._local = threading.local()
+        self._busy_slots = threading.BoundedSemaphore(MAX_BUSY_REPLIES)
         self.closing = threading.Event()
         super().__init__(address, handler)
 
@@ -126,11 +143,11 @@ class BoundedServer(ThreadingHTTPServer):
             return
         key = client_key(peer)
         if not self._slots.acquire(blocking=False):
-            self.shutdown_request(conn)
+            self._reply_busy(conn)
             return
         if not self._admit(key):
             self._slots.release()
-            self.shutdown_request(conn)
+            self._reply_busy(conn)
             return
         try:
             super().process_request(conn, client_address)
@@ -138,6 +155,39 @@ class BoundedServer(ThreadingHTTPServer):
             self._leave(key)
             self._slots.release()
             raise
+
+    def _reply_busy(self, conn: socket.socket) -> None:
+        """Peer yang diterima tetapi melewati batas: 503 + Retry-After di thread kecil terpisah
+        (browser menampilkan halaman kosong bila koneksi ditutup tanpa jawaban)."""
+        if not self._busy_slots.acquire(blocking=False):
+            self.shutdown_request(conn)
+            return
+        thread = threading.Thread(target=self._busy_thread, args=(conn,), daemon=True)
+        try:
+            thread.start()
+        except RuntimeError:
+            self._busy_slots.release()
+            self.shutdown_request(conn)
+
+    def _busy_thread(self, raw: socket.socket) -> None:
+        sock: socket.socket | None = raw
+        try:
+            sock = self._handshake(raw) if self._tls is not None else raw
+            if sock is not None:
+                sock.settimeout(BUSY_TIMEOUT_S)
+                _read_head(sock)  # baca permintaan dulu: menutup dengan data belum dibaca = RST
+                sock.sendall(BUSY_REPLY)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.shutdown_request(sock if sock is not None else raw)
+            self._busy_slots.release()
+
+    def handle_error(self, request: object, client_address: object) -> None:
+        if isinstance(sys.exc_info()[1], CLIENT_GONE):
+            _log.debug("client %s went away", client_address)
+            return
+        super().handle_error(request, client_address)  # pyright: ignore[reportArgumentType]
 
     def _admit_peer(self, conn: socket.socket, peer: str) -> bool:
         assert self._peer_filter is not None  # noqa: S101
@@ -253,3 +303,35 @@ def bounded_server(  # noqa: PLR0913 - batas keamanan, keyword-only
         max_streams_per_ip=limits.max_streams_per_ip, stream_deadline_s=limits.deadline_s,
         tls=tls, peer_filter=peer_filter,
     )  # fmt: skip
+
+
+def _read_head(sock: socket.socket, limit: int = 16384) -> None:
+    data = b""
+    while b"\r\n\r\n" not in data and len(data) < limit:
+        chunk = sock.recv(4096)
+        if not chunk:
+            return
+        data += chunk
+
+
+def client_gone(sock: socket.socket) -> bool:
+    """Klien SSE menutup koneksinya? Dicek tanpa menunggu tulisan berikutnya (B58)."""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    if not readable:
+        return False
+    previous = sock.gettimeout()
+    try:
+        sock.settimeout(0.05)
+        if isinstance(sock, ssl.SSLSocket):
+            return sock.recv(1) == b""
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except (ssl.SSLWantReadError, BlockingIOError, TimeoutError):
+        return False
+    except (OSError, ValueError):
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            sock.settimeout(previous)

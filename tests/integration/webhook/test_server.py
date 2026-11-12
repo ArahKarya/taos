@@ -339,10 +339,8 @@ def test_per_ip_connection_cap() -> None:
         time.sleep(0.2)
         with socket.create_connection(("127.0.0.1", port), timeout=1) as extra:
             extra.sendall(b"POST /webhook HTTP/1.0\r\n\r\n")
-            try:
-                dropped = extra.recv(1024) == b""
-            except ConnectionResetError:
-                dropped = True
+            # Kelebihan dijawab 503 cepat (B58), bukan ditutup diam-diam.
+            dropped = extra.recv(1024).startswith(b"HTTP/1.1 503")
     finally:
         for hog in hogs:
             hog.close()

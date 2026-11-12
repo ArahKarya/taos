@@ -20,6 +20,7 @@ if TYPE_CHECKING:
     from taos.dashboard.app import DashboardApp
 
 RETRY_MS = 5000
+CHECK_S = 0.25
 
 
 @dataclass(frozen=True)
@@ -28,8 +29,8 @@ class StreamSettings:
     interval_s: int = 5
     heartbeat_s: int = 15
     max_duration_s: int = 900
-    max_streams: int = 4
-    max_streams_per_ip: int = 2
+    max_streams: int = 8  # stream punya kuota sendiri, di luar kuota koneksi biasa
+    max_streams_per_ip: int = 4  # = 4 tab per perangkat
 
     @property
     def hard_deadline_s(self) -> float:
@@ -43,6 +44,7 @@ class StreamSession:
     profiles: Callable[[], tuple[str, ...]]  # () = sesi tidak berlaku lagi
     write: Callable[[bytes], None]
     closing: threading.Event
+    gone: Callable[[], bool] = lambda: False  # klien menutup koneksi?
     clock: Callable[[], float] = time.monotonic
     _next_id: int = 0
 
@@ -82,7 +84,18 @@ class StreamSession:
                 self.event("heartbeat", {"server_time": iso(self.app.clock())})
                 next_beat = now + settings.heartbeat_s
             wait = max(min(next_overview, next_beat) - self.clock(), 0.0)
-            self.closing.wait(min(wait, settings.interval_s))
+            if self._sleep(min(wait, settings.interval_s)):
+                return  # klien sudah pergi: slot stream langsung dilepas
+
+    def _sleep(self, seconds: float) -> bool:
+        """Tunggu sambil memeriksa putusnya klien tiap 0,25 s; True = klien pergi."""
+        deadline = self.clock() + seconds
+        while True:
+            if self.gone():
+                return True
+            left = deadline - self.clock()
+            if left <= 0 or self.closing.wait(min(left, CHECK_S)):
+                return False
 
     def _stop_reason(self, start: float) -> str | None:
         if self.closing.is_set():

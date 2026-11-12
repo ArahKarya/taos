@@ -22,7 +22,7 @@ from taos.dashboard import api, login, static
 from taos.dashboard.apijson import JSON_TYPE, ApiError
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import SESSION_COOKIE
-from taos.dashboard.bounded import BoundedServer, StreamLimits, bounded_server
+from taos.dashboard.bounded import BoundedServer, StreamLimits, bounded_server, client_gone
 from taos.dashboard.guards import (
     MAX_HEADER_BYTES,
     MAX_REQUEST_LINE,
@@ -312,6 +312,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             profiles=self._stream_profiles(credentials),
             write=self._write_flush,
             closing=server.closing,
+            gone=lambda: client_gone(self.connection),
         )
         with contextlib.suppress(OSError, ValueError):  # klien pergi / lambat: stream selesai
             session.run()

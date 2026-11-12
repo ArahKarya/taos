@@ -19,8 +19,12 @@ REQUEST_TIMEOUT_S = 10.0
 # Tenggat total per koneksi (header + body + jawaban): pengumpulan data dibatasi DEFAULT_TIMEOUT_S
 # per profil, jadi 30 detik longgar untuk permintaan sah dan memutus klien yang menetes (B54 M1).
 REQUEST_DEADLINE_S = 30.0
-MAX_CONNECTIONS = 16
-MAX_PER_IP = 8  # setengah slot: satu alamat tidak bisa menutup dashboard bagi yang lain
+# Satu tab SPA memakai ~6 koneksi biasa (browser HTTP/1.1) + 1 stream. 24 per alamat = 4 tab per
+# perangkat; 48 total = dua perangkat sibuk penuh atau beberapa perangkat ringan. Thread murah,
+# tetapi tiap permintaan membuka satu pembaca SQLite `mode=ro` (WAL: pembaca tidak saling kunci,
+# memori kecil): 48 serentak masih ringan untuk Pi 5. Kelebihan dijawab 503 cepat, bukan ditutup.
+MAX_CONNECTIONS = 48
+MAX_PER_IP = 24
 type AuthMode = Literal["token", "tailnet"]
 
 
