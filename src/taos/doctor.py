@@ -102,6 +102,21 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
     return DoctorReport(profile, checks)
 
 
+def mode_checks(paths: ProfilePaths, config: TaosConfig) -> tuple[CheckResult, ...]:
+    """Pemeriksaan offline yang bergantung pada `config.mode`, untuk config yang diberikan.
+
+    U5 (B63): promosi dari web menilainya untuk config dengan mode TARGET (fungsi pemeriksaan
+    yang sama dengan `run_doctor`, tanpa jaringan, tidak pernah menampilkan nilai rahasia)."""
+    env_check = _check_env_permissions(paths)
+    return (
+        env_check,
+        _check_secrets(paths, config, env_ok=env_check.status == "ok"),
+        _check_pricing(paths, config),
+        *check_hyperliquid_offline(paths, config),
+        *check_public_offline(config),
+    )
+
+
 def _llm_live(paths: ProfilePaths, config: TaosConfig, http: httpx.Client | None) -> CheckResult:
     if http is not None:
         return check_llm_live(paths, config, http)

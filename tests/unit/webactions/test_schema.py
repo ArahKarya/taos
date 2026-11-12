@@ -29,15 +29,19 @@ def _code(name: str, body: Mapping[str, object], profile: str = "demo") -> str:
 def test_every_dangerous_action_needs_typed_confirmation() -> None:
     dangerous = {n for n, s in SPECS.items() if s.confirm}
 
-    assert dangerous == {"kill", "panic", "resume", "strategy-unpause"}
+    assert dangerous == {"kill", "panic", "resume", "strategy-unpause",
+                         "promote", "promote-commit", "demote"}  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
 
 
 def test_no_action_can_touch_config_limits_or_keys() -> None:
+    # U5 (B63): promote/demote hanya mengganti baris `mode:` lewat checklist yang sama dengan
+    # CLI (tanpa override); batas risiko, allowlist, dan kunci tetap tak terjangkau dari web.
     assert set(SPECS) == {
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
+        "promote", "promote-commit", "promote-cancel", "demote",
     }  # fmt: skip
 
 

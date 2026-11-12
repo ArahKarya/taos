@@ -5,7 +5,8 @@ bacaan U1 (`market`, `candles`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`
 `ui.refusal` yang hanya mencatat penolakan). Tidak ada `kill`/`panic`/`resume`/`reconcile`
 mentah, dan tidak ada metode yang mengubah config, batas risiko, allowlist, kunci, atau
 mengaktifkan/mengedit strategi: daemon memvalidasi ulang semua aksi (identitas dari config-nya
-sendiri, konfirmasi, idempotensi).
+sendiri, konfirmasi, idempotensi). U5: `ui.promotion` hanya MEMBACA checklist promosi; promosi
+mode sendiri hanya lewat `ui.action`.
 """
 
 from collections.abc import Callable, Mapping
@@ -15,7 +16,9 @@ from taos.rpc.handlers import DaemonControl
 
 Handler = Callable[[dict[str, object]], object]
 READ_METHODS = ("market", "candles")
-UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal"})
+UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal", "ui.promotion"})
+# U5 (B63): `ui.promotion` = checklist promosi (hanya-baca); promosi sendiri lewat `ui.action`.
+_EXTRA = frozenset({"ui.action", "ui.refusal", "ui.promotion"})
 
 
 def ui_handlers(
@@ -26,7 +29,7 @@ def ui_handlers(
     """`actions`: `ui.action`/`ui.refusal` dari layanan aksi (None = daemon tanpa aksi web)."""
     registry: dict[str, Handler] = {name: getattr(control, name) for name in READ_METHODS}
     extra = dict(actions or {})
-    unknown = set(extra) - {"ui.action", "ui.refusal"}
+    unknown = set(extra) - _EXTRA
     if unknown:
         raise ValueError(f"not a UI action method: {sorted(unknown)}")
     registry.update(extra)
