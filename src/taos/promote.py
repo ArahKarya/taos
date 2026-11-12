@@ -9,28 +9,33 @@ sampai modal live diputuskan (T3).
 - B39: profil yang semua venue live-nya Hyperliquid testnet (uang mainan) tidak wajib punya
   riwayat shadow: paper diarahkan langsung ke profil live_micro baru, shadow boleh langsung naik.
   Mainnet dan venue lain tetap lewat shadow.
+
+U5 (B63): `assess` adalah evaluator murni (tanpa cetak, tanpa tulis) yang dipakai CLI DAN daemon
+untuk promosi dari web; `promote` = `assess` + terapkan (`--yes`). Penulisan `mode:` lewat
+`taos.promotion.config_write` (atomik + backup) dan dicatat di `promotion_events`.
 """
 
-import re
+import logging
 import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from taos.backtest.command import BacktestSource
-from taos.config.loader import ConfigError, load_config
-from taos.config.profile import ProfilePaths, profile_paths
+from taos.config.loader import load_config
+from taos.config.profile import profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.validate import HYPERLIQUID
 from taos.eval import journal as ej
 from taos.eval.compare import Comparison, compare, signal_decisions
 from taos.promote_eval import EvalRequest, Evaluation, empty_evaluation, evaluate
+from taos.promotion.config_write import write_mode
+from taos.promotion.journal import record_cli_apply
 
+_log = logging.getLogger("taos.promote")
 PAPER_DAYS = 14
 PAPER_TRADES = 30
 SHADOW_DAYS = 7
-# Hanya nilai yang diganti; komentar di baris yang sama tetap.
-_MODE_LINE = re.compile(r"^(mode:[ \t]*)[^\s#]+", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -38,6 +43,13 @@ class Criterion:
     name: str
     ok: bool
     detail: str
+    # U5: nilai terukur dan ambang untuk checklist web; CLI tetap hanya mencetak `detail`.
+    value: str | None = None
+    threshold: str | None = None
+
+    @property
+    def id(self) -> str:
+        return self.name.replace(" ", "_")
 
 
 @dataclass(frozen=True)
@@ -85,13 +97,44 @@ def promote(
     options: EvalOptions | None = None,
 ) -> Promotion:
     at = now()
+    result = assess(profile, paper_profile=paper_profile, at=at, options=options)
+    if yes and applies_here(result):
+        backup = write_mode(profile_paths(profile), "live_micro", now=at)
+        _journal_cli(profile, result, backup, at)
+        return replace(result, applied=True)
+    return result
+
+
+def assess(
+    profile: str,
+    *,
+    paper_profile: str | None = None,
+    at: datetime,
+    options: EvalOptions | None = None,
+) -> Promotion:
+    """Syarat + evaluasi, tanpa mencetak dan tanpa menulis: aturan yang SAMA untuk CLI dan web."""
     result = _assess(profile, paper_profile, at)
     if result.target is not None:
         result = replace(result, evaluation=_evaluation(result, options or EvalOptions(), at))
-    if yes and result.ready and result.current == "shadow":
-        _rewrite_mode(profile_paths(profile), "live_micro")
-        return replace(result, applied=True)
     return result
+
+
+def in_place(result: Promotion) -> bool:
+    """Hanya shadow -> live_micro mengganti `mode:` profil INI; paper butuh profil baru."""
+    return result.target is not None and result.current == "shadow"
+
+
+def applies_here(result: Promotion) -> bool:
+    return result.ready and in_place(result)
+
+
+def _journal_cli(profile: str, result: Promotion, backup: str, at: datetime) -> None:
+    """Jejak `--yes` CLI. Gagal mencatat tidak membatalkan promosi yang sudah ditulis, dan
+    keluaran CLI tidak berubah (log di bawah ambang lastResort)."""
+    try:
+        record_cli_apply(profile_paths(profile), result.current, "live_micro", backup, at)
+    except Exception as exc:
+        _log.info("promotion of %s not journaled: %s", profile, type(exc).__name__)
 
 
 def _evaluation(result: Promotion, options: EvalOptions, until: datetime) -> Evaluation:
@@ -146,8 +189,20 @@ def _paper(profile: str, conn: sqlite3.Connection, now: datetime, *, direct: boo
         conn.execute("SELECT COUNT(*) FROM trades WHERE closed_at IS NOT NULL").fetchone()[0]
     )
     criteria = (
-        Criterion("days running", days >= PAPER_DAYS, f"{days} of {PAPER_DAYS} days"),
-        Criterion("closed trades", trades >= PAPER_TRADES, f"{trades} of {PAPER_TRADES} trades"),
+        Criterion(
+            "days running",
+            days >= PAPER_DAYS,
+            f"{days} of {PAPER_DAYS} days",
+            str(days),
+            f">= {PAPER_DAYS}",
+        ),
+        Criterion(
+            "closed trades",
+            trades >= PAPER_TRADES,
+            f"{trades} of {PAPER_TRADES} trades",
+            str(trades),
+            f">= {PAPER_TRADES}",
+        ),
     )
     if direct:
         return Promotion(profile, "paper", "live_micro", criteria, _direct_guidance(profile))
@@ -194,9 +249,11 @@ def _shadow(
         (since.isoformat(),),
     ).fetchone()[0])  # fmt: skip
     criteria = [
-        Criterion("days in shadow", days >= SHADOW_DAYS, f"{days} of {SHADOW_DAYS} days"),
-        Criterion("clean reconciliation", bad == 0, f"{bad} mismatch/error in the last 7 days"),
-    ]
+        Criterion("days in shadow", days >= SHADOW_DAYS, f"{days} of {SHADOW_DAYS} days",
+                  str(days), f">= {SHADOW_DAYS}"),
+        Criterion("clean reconciliation", bad == 0, f"{bad} mismatch/error in the last 7 days",
+                  str(bad), "0"),
+    ]  # fmt: skip
     comparison = None
     if paper_profile is None:
         criteria.append(Criterion("compared with paper", False, "pass --paper <paper profile>"))
@@ -207,6 +264,7 @@ def _shadow(
             "behaves like paper", comparison.matched > 0,
             f"{comparison.agree}/{comparison.matched} shared signals agree"
             + (f" ({pct:.1f}%)" if pct is not None else "") + "; review the differences",
+            f"{comparison.agree}/{comparison.matched}", "matched > 0",
         ))  # fmt: skip
     guidance = (
         "Promotion switches THIS profile to live_micro: real orders, equity_allocation as capital "
@@ -229,19 +287,3 @@ def _compare_with(conn: sqlite3.Connection, paper_profile: str, since: datetime)
 def _first(conn: sqlite3.Connection, query: str) -> datetime | None:
     row = conn.execute(query).fetchone()
     return datetime.fromisoformat(row[0]) if row and row[0] else None
-
-
-def _rewrite_mode(paths: ProfilePaths, mode: str) -> None:
-    """Ganti hanya baris `mode:` (komentar dan isi lain config tetap), lalu validasi ulang."""
-    original = paths.config.read_text(encoding="utf-8")
-    updated = (
-        _MODE_LINE.sub(rf"\g<1>{mode}", original, count=1)
-        if _MODE_LINE.search(original)
-        else f"mode: {mode}\n{original}"
-    )
-    paths.config.write_text(updated, encoding="utf-8")
-    try:
-        load_config(paths.config)
-    except ConfigError:
-        paths.config.write_text(original, encoding="utf-8")
-        raise

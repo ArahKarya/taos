@@ -5,8 +5,8 @@ Golden ditulis dari CLI SEBELUM refaktor `promote.assess`; test ini harus tetap 
 
 import json
 import os
-from functools import partial
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
