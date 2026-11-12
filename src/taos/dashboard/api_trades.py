@@ -37,18 +37,25 @@ LEGS_SQL = (
 )
 
 
-def trades_sql(state: str, *, cursor: bool) -> str:
+def trades_sql(state: str, *, cursor: bool, symbol: bool = False, strategy: bool = False) -> str:
     where, sort = _STATES[state]
+    # Filter opsional: tabel trades kecil (satu baris per siklus), urutan tetap lewat indeks waktu.
+    if symbol:
+        where += " AND t.symbol = ?"
+    if strategy:
+        where += " AND st.name = ?"
     clause = f" AND ({sort}, t.rowid) < (?, ?)" if cursor else ""
     return _TRADES.format(sort=sort, state=where, cursor=clause)
 
 
-def _rows(ctx: ProfileContext, state: str) -> tuple[list[Row], int]:
+def _rows(ctx: ProfileContext, state: str, scope: str) -> tuple[list[Row], int]:
     limit = ctx.query.limit()
     cursor = ctx.query.get("cursor")
-    params = tuple(decode_cursor(f"trades:{state}", cursor)) if cursor is not None else ()
-    sql = trades_sql(state, cursor=cursor is not None)
-    return ctx.conn.execute(sql, (*params, limit + 1)).fetchall(), limit
+    symbol, strategy = ctx.query.text("symbol"), ctx.query.text("strategy")
+    filters = tuple(v for v in (symbol, strategy) if v)
+    params = tuple(decode_cursor(scope, cursor)) if cursor is not None else ()
+    sql = trades_sql(state, cursor=cursor is not None, symbol=bool(symbol), strategy=bool(strategy))
+    return ctx.conn.execute(sql, (*filters, *params, limit + 1)).fetchall(), limit
 
 
 def _legs(ctx: ProfileContext, ids: Sequence[str]) -> dict[str, list[Row]]:
@@ -97,9 +104,8 @@ def trade_json(row: Row, legs: Sequence[Row]) -> Json:
 
 def trades(ctx: ProfileContext) -> Result:
     state = ctx.query.choice("state", ("closed", "open", "all"), "closed")
-    rows, limit = _rows(ctx, state)
-    page = paginate(
-        f"trades:{state}", rows, limit=limit, key=lambda r: (str(r[1]), int(cast("int", r[0])))
-    )
+    scope = f"trades:{state}:{ctx.query.get('symbol') or ''}:{ctx.query.get('strategy') or ''}"
+    rows, limit = _rows(ctx, state, scope)
+    page = paginate(scope, rows, limit=limit, key=lambda r: (str(r[1]), int(cast("int", r[0]))))
     legs = _legs(ctx, [str(r[2]) for r in page.items])
     return [trade_json(r, legs.get(str(r[2]), [])) for r in page.items], page.meta()

@@ -22,6 +22,7 @@ GROWING = (
     "pnl_snapshots",
     "llm_costs",
     "reconciliations",
+    "kill_switch_events",
 )
 
 
@@ -40,6 +41,7 @@ ALIASES = {
     "r2": "risk_decisions",
     "i": "order_intents",
     "i2": "order_intents",
+    "k": "kill_switch_events",
     "t": "trades",
 }
 
@@ -72,6 +74,12 @@ CASES = [
     ("trades closed", api_trades.trades_sql("closed", cursor=False), (1,)),
     ("trades all", api_trades.trades_sql("all", cursor=False), (1,)),
     ("trade legs", api_trades.LEGS_SQL.format(marks="?"), ("t",)),
+    ("kill switch", api_journal.KILL_SQL.format(cursor=""), (1,)),
+    (
+        "trades symbol+strategy",
+        api_trades.trades_sql("closed", cursor=False, symbol=True, strategy=True),
+        ("X", "s", 1),
+    ),
 ]
 
 

@@ -46,7 +46,7 @@ def _overview(ctx: ProfileContext, app: "DashboardApp") -> Result:
 PROFILE_ROUTES: Mapping[str, Route] = {
     "overview": _overview,
     "equity": lambda ctx, _app: api_series.equity(ctx),
-    "positions": lambda ctx, _app: api_journal.positions(ctx),
+    "positions": lambda ctx, app: api_overview.positions(ctx, app.daemon),
     "orders": lambda ctx, _app: api_journal.orders(ctx),
     "trades": lambda ctx, _app: api_trades.trades(ctx),
     "fills": lambda ctx, _app: api_journal.fills(ctx),
@@ -58,6 +58,7 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "llm-costs": lambda ctx, _app: api_series.llm_costs(ctx),
     "risk": lambda ctx, _app: api_series.risk(ctx),
     "candles": lambda ctx, app: api_candles.candles(ctx, app.daemon),
+    "kill-switch": lambda ctx, _app: api_journal.kill_events(ctx),
 }
 
 
@@ -88,9 +89,12 @@ class ApiReply:
     body: bytes  # sudah di-encode: kegagalan encode (mis. float) tetap jadi 500 JSON
 
 
-def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime) -> Json:
+def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str) -> Json:
     return {
         "profiles": list(profiles),
+        "auth": app.auth_mode,
+        "login_required": not app.tailnet,
+        "peer": peer,
         "server_version": __version__,
         "api_version": API_VERSION,
         "server_time": iso(now),
@@ -141,10 +145,12 @@ def profile_result(
         return handler(ctx, app)
 
 
-def _dispatch(app: "DashboardApp", parts: list[str], query: Query, allowed: list[str]) -> ApiReply:
+def _dispatch(
+    app: "DashboardApp", parts: list[str], query: Query, allowed: list[str], peer: str
+) -> ApiReply:
     now = app.clock()
     if parts == ["session"]:
-        return ApiReply(200, dumps(ok_body(session_data(app, allowed, now), now=now)))
+        return ApiReply(200, dumps(ok_body(session_data(app, allowed, now, peer), now=now)))
     if parts == ["profiles"]:
         items = [_profile_item(p) for p in allowed]
         extra = {"limit": len(items), "next_cursor": None}
@@ -158,11 +164,16 @@ def _dispatch(app: "DashboardApp", parts: list[str], query: Query, allowed: list
 
 
 def handle_get(
-    app: "DashboardApp", path: str, query: Mapping[str, Sequence[str]], profiles: Sequence[str]
+    app: "DashboardApp",
+    path: str,
+    query: Mapping[str, Sequence[str]],
+    profiles: Sequence[str],
+    *,
+    peer: str,
 ) -> ApiReply:
     parts = [p for p in path[len(PREFIX) :].split("/") if p]
     try:
-        return _dispatch(app, parts, Query(query), visible(app, profiles))
+        return _dispatch(app, parts, Query(query), visible(app, profiles), peer)
     except ApiError as exc:
         return ApiReply(exc.status, dumps(error_body(exc)))
     except Exception:

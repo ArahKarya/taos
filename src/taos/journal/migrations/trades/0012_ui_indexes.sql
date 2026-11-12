@@ -7,3 +7,5 @@ CREATE INDEX IF NOT EXISTS idx_fills_at ON fills (at);
 CREATE INDEX IF NOT EXISTS idx_trades_opened ON trades (opened_at);
 -- Keputusan terakhir per sinyal (subquery berkorelasi di daftar sinyal).
 CREATE INDEX IF NOT EXISTS idx_intents_signal ON order_intents (signal_id);
+-- Riwayat kill switch (endpoint /kill-switch).
+CREATE INDEX IF NOT EXISTS idx_kill_switch_events_at ON kill_switch_events (at);

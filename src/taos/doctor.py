@@ -24,6 +24,7 @@ from taos.config.secrets import (
     load_secrets,
     required_secrets,
 )
+from taos.doctor_dashboard import dashboard_checks
 from taos.doctor_hyperliquid import (
     InfoFactory,
     check_hyperliquid_live,
@@ -91,6 +92,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         _check_research(paths, config),
         *check_hyperliquid_offline(paths, config),
         *check_public_offline(config),
+        *dashboard_checks(config),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))

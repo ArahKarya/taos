@@ -356,3 +356,31 @@ def decisions(ctx: ProfileContext) -> Result:
     )
     page = paginate(scope, rows, limit=limit, key=_time_key)
     return [decision_json(r) for r in page.items], page.meta()
+
+
+# --- riwayat kill switch --------------------------------------------------------------------
+
+KILL_SQL = (
+    "SELECT k.rowid, k.at, k.id, k.scope, k.venue, k.mode, k.action, k.trigger, k.actor"
+    " FROM kill_switch_events k WHERE 1 = 1 {cursor} ORDER BY k.at DESC, k.rowid DESC LIMIT ?"
+)
+_KILL_CURSOR = " AND (k.at, k.rowid) < (?, ?)"
+
+
+def kill_events(ctx: ProfileContext) -> Result:
+    rows, limit = keyset(ctx, "kill", KILL_SQL, fields={}, params=(), clause=_KILL_CURSOR)
+    page = paginate("kill", rows, limit=limit, key=_time_key)
+    items = [
+        {
+            "id": str(r[2]),
+            "scope": str(r[3]),
+            "venue": text(r[4]),
+            "mode": str(r[5]),
+            "action": str(r[6]),
+            "trigger": str(r[7]),
+            "actor": str(r[8]),
+            "at": iso(str(r[1])),
+        }
+        for r in page.items
+    ]
+    return items, page.meta()

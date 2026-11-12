@@ -6,6 +6,7 @@ from typing import Annotated
 from pydantic import Field
 
 TAILSCALE_RANGE = ipaddress.ip_network("100.64.0.0/10")
+TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 
 
 def trusted_plain_host(host: str) -> bool:

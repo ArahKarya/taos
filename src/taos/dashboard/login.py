@@ -82,6 +82,8 @@ def _token(raw: bytes) -> str:
 def login(app: "DashboardApp", request: PostRequest) -> Response:
     if not same_origin(request.headers, request.scheme):
         return api_error(_forbidden())
+    if app.tailnet:
+        return api_error(ApiError(409, "login_not_used", "login is not used in tailnet mode"))
     if app.auth.blocked(request.client):
         return api_error(ApiError(429, "rate_limited", "too many failed attempts"),
                          ("Retry-After", "300"))  # fmt: skip

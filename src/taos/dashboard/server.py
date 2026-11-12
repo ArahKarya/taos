@@ -23,7 +23,13 @@ from taos.dashboard.apijson import JSON_TYPE, ApiError
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import SESSION_COOKIE
 from taos.dashboard.bounded import BoundedServer, StreamLimits, bounded_server
-from taos.dashboard.guards import MAX_HEADER_BYTES, MAX_REQUEST_LINE, cross_site, host_allowed
+from taos.dashboard.guards import (
+    MAX_HEADER_BYTES,
+    MAX_REQUEST_LINE,
+    cross_site,
+    host_allowed,
+    peer_allowed,
+)
 from taos.dashboard.httpresp import (
     HSTS,
     PAGE_SECURITY,
@@ -40,6 +46,7 @@ from taos.obs.logging import redact
 __all__ = ["DashboardApp", "DashboardHandler", "make_server"]
 
 PAGE = "/"
+LEGACY = "/legacy"  # halaman lama; `/` mengalihkan ke /app/ bila build SPA ada
 SUMMARY = "/api/summary.json"
 STREAM = "/api/v1/stream"
 POST_ROUTES = {"/api/v1/login", "/api/v1/logout"}
@@ -111,7 +118,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.send_error(HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)
             return False
+        if self.app.tailnet and not peer_allowed(self.client_address[0], self.app.allowed_peers):
+            # Mode tailnet: peer socket bukan Tailscale/allowlist -> 403 sebelum apa pun.
+            self.close_connection = True
+            self._send(self._peer_refused(), head=self.command == "HEAD")
+            return False
         return True
+
+    def _peer_refused(self) -> Response:
+        path = urlsplit(self.path).path
+        page = static.forbidden_response(self.app.webapp, path, self.headers.get("Accept"))
+        if page is not None:
+            return page
+        if _is_api(path):
+            return api_error(ApiError(403, "forbidden", "this device is not allowed"))
+        return text(HTTPStatus.FORBIDDEN, "this device is not allowed\n")
 
     def _drain_headers(self) -> None:
         # Header yang belum dibaca membuat close() mengirim RST dan klien kehilangan 414-nya.
@@ -158,6 +179,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         refused = self._pre_auth(url.path)
         if refused is not None:
             return refused
+        if url.path == PAGE and self.app.webapp.index is not None and not url.query:
+            # Operator mengetik nama host polos: ke SPA. Halaman lama tetap di /legacy.
+            return Response(HTTPStatus.FOUND, headers=(("Location", "/app/"),))
         query = parse_qs(url.query)
         query_token = query.get("token", [None])[0]
         credentials = self._authenticate(self.client_address[0], query_token)
@@ -165,13 +189,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return self._unauthorized(url.path, stale=credentials.stale_cookie)
         if _is_api(url.path):
             # `?token=` di API mengautentikasi permintaan ini saja, tanpa redirect.
-            reply = api.handle_get(self.app, url.path, query, credentials.profiles)
+            peer = self.client_address[0]
+            reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer)
             return Response(reply.status, reply.body, JSON_TYPE)
         if query_token is not None:
             return self._login_redirect(url.path, credentials.profiles)
         return self._route(url.path, credentials.profiles)
 
     def _authenticate(self, client: str, query_token: str | None) -> _Credentials:
+        if self.app.tailnet:
+            # Peer sudah diperiksa di parse_request; token/cookie tidak dipakai di mode ini.
+            return _Credentials(self.app.profiles)
         header = self.headers.get("Authorization", "")
         if header:
             scheme, _, token = header.partition(" ")
@@ -217,14 +245,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         merged = tuple(dict.fromkeys((*earlier, *profiles)))
         session = self.app.auth.new_session(merged)
         cookie = session_cookie(session, secure=self._secure)
-        target = path if path in {PAGE, SUMMARY} else PAGE
+        target = path if path in {PAGE, LEGACY, SUMMARY} else PAGE
         return Response(
             HTTPStatus.SEE_OTHER, headers=(("Location", target), ("Set-Cookie", cookie))
         )
 
     def _route(self, path: str, profiles: tuple[str, ...]) -> Response:
         now = self.app.clock()
-        if path == PAGE:
+        if path in {PAGE, LEGACY}:
             html = render_page(self.app.views(profiles, now), now=now, refresh_s=self.app.refresh_s)
             return Response(HTTPStatus.OK, html.encode("utf-8"), "text/html; charset=utf-8")
         if path == SUMMARY:

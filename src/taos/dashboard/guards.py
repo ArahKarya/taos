@@ -8,6 +8,8 @@ karena itu Host berupa nama hanya diterima bila `localhost` atau ada di `dashboa
 import ipaddress
 from collections.abc import Sequence
 
+from taos.config.net import TAILSCALE_RANGE, TAILSCALE_V6
+
 MAX_REQUEST_LINE = 8192
 MAX_HEADER_BYTES = 16384
 
@@ -43,3 +45,22 @@ def host_allowed(header: str | None, bound: str, allowed: Sequence[str]) -> bool
 def cross_site(fetch_site: str | None) -> bool:
     """Header dikirim browser modern; `cross-site` berarti halaman situs lain memicu request."""
     return (fetch_site or "").strip().lower() == "cross-site"
+
+
+def peer_allowed(peer: str, allowed_peers: Sequence[str]) -> bool:
+    """Mode `tailnet` (B58): alamat peer SOCKET (tidak pernah header X-Forwarded-For dkk.).
+
+    Loopback selalu boleh (pemakaian lokal). Dengan `allowed_peers`, hanya alamat itu; tanpa itu,
+    seluruh rentang Tailscale (100.64.0.0/10, fd7a:115c:a1e0::/48). Selain itu ditolak.
+    """
+    try:
+        address = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    if address.is_loopback:
+        return True
+    if allowed_peers:
+        return any(address == ipaddress.ip_address(p) for p in allowed_peers)
+    return address in TAILSCALE_RANGE or address in TAILSCALE_V6

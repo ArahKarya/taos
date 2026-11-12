@@ -3,6 +3,7 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
 from taos.dashboard.api import OverviewCache
 from taos.dashboard.auth import Authenticator, load_tokens
@@ -20,6 +21,7 @@ REQUEST_TIMEOUT_S = 10.0
 REQUEST_DEADLINE_S = 30.0
 MAX_CONNECTIONS = 16
 MAX_PER_IP = 8  # setengah slot: satu alamat tidak bisa menutup dashboard bagi yang lain
+type AuthMode = Literal["token", "tailnet"]
 
 
 def _utcnow() -> datetime:
@@ -44,6 +46,13 @@ class DashboardApp:
     stream: StreamSettings = field(default_factory=StreamSettings)
     webapp: WebApp = field(default_factory=WebApp.load)
     tls: TlsProvider | None = None
+    # B58: `token` (bawaan, per-profil) atau `tailnet` (identitas = alamat peer Tailscale).
+    auth_mode: AuthMode = "token"
+    allowed_peers: tuple[str, ...] = ()
+
+    @property
+    def tailnet(self) -> bool:
+        return self.auth_mode == "tailnet"
 
     @classmethod
     def create(  # noqa: PLR0913 - opsi runtime, semua keyword-only
@@ -63,9 +72,12 @@ class DashboardApp:
         stream: StreamSettings | None = None,
         webapp: WebApp | None = None,
         tls: TlsProvider | None = None,
+        auth_mode: AuthMode = "token",
+        allowed_peers: Sequence[str] = (),
     ) -> "DashboardApp":
-        """Memuat token dari `dashboard.token` tiap profil; profil tanpa token = start ditolak."""
-        tokens = load_tokens(profiles)
+        """Mode token: memuat `dashboard.token` tiap profil (tanpa token = start ditolak). Mode
+        tailnet: berkas token tidak dibaca sama sekali."""
+        tokens = load_tokens(profiles) if auth_mode == "token" else {}
         return cls(
             profiles=tuple(profiles),
             auth=Authenticator(tokens, max_failures=max_failures),
@@ -81,6 +93,8 @@ class DashboardApp:
             stream=stream or StreamSettings(),
             webapp=webapp or WebApp.load(),
             tls=tls,
+            auth_mode=auth_mode,
+            allowed_peers=tuple(allowed_peers),
         )
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:

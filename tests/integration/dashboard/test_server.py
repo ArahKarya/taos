@@ -14,6 +14,7 @@ import pytest
 
 from taos.dashboard import readonly
 from taos.dashboard.server import DashboardApp, make_server
+from taos.dashboard.static import WebApp
 from taos.obs import logging as obs_logging
 from tests.integration.dashboard.seed import (
     API_KEY,
@@ -30,6 +31,8 @@ OTHER_TOKEN = "other-token-abcdefghijklmnopqrstu"
 @contextmanager
 def serving(profiles: tuple[str, ...], **kwargs: object) -> Iterator[str]:
     kwargs.setdefault("clock", lambda: FIXED_NOW)
+    # Tanpa build SPA kecuali test memberinya: `/` tetap halaman lama walau paket berisi build.
+    kwargs.setdefault("webapp", WebApp(None, {}))
     app = DashboardApp.create(profiles, **kwargs)  # pyright: ignore[reportArgumentType]
     server = make_server(app, "127.0.0.1", 0)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

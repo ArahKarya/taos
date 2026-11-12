@@ -31,6 +31,7 @@ PROFILE_ENDPOINTS = {
     "llm_costs": "llm-costs",
     "risk": "risk",
     "candles": "candles?symbol=BTC/USDT&timeframe=1h",
+    "kill_switch": "kill-switch",
 }
 
 

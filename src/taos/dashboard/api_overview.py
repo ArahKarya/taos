@@ -10,6 +10,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
+from taos.dashboard import api_journal
 from taos.dashboard.api_alerts import AlertInputs, Equity, LlmToday, alerts
 from taos.dashboard.api_journal import Json, count_open_orders, open_position_rows
 from taos.dashboard.apictx import ProfileContext
@@ -221,3 +222,33 @@ def venues_json(ctx: ProfileContext) -> list[Json]:
         }
         for name, v in sorted(ctx.config.venues.items())
     ]
+
+
+def _marks(ctx: ProfileContext, market: Json) -> dict[tuple[str, str], tuple[object, object]]:
+    """Harga tanda per (venue, simbol): `last` quote daemon yang SEGAR (umur <= R4) dan dari venue
+    daemon itu sendiri; selain itu tidak ada tanda (null), tidak pernah ditebak."""
+    venue = market.get("venue")
+    found: dict[tuple[str, str], tuple[object, object]] = {}
+    if not market.get("available") or not isinstance(venue, str):
+        return found
+    for quote in _dicts(market.get("quotes")):
+        age = quote.get("age_s")
+        if isinstance(age, int) and age <= ctx.config.risk.max_price_age_s and quote.get("last"):
+            found[(venue, str(quote.get("symbol")))] = (quote.get("last"), age)
+    return found
+
+
+def positions(ctx: ProfileContext, reader: DaemonReader) -> tuple[object, dict[str, object]]:
+    items, meta = api_journal.positions(ctx)
+    marks = _marks(ctx, market_data(ctx, reader, running_pid(ctx.paths) is not None))
+    enriched: list[Json] = []
+    for item in cast("list[Json]", items):
+        mark = marks.get((str(item["venue"]), str(item["symbol"])))
+        enriched.append(
+            {
+                **item,
+                "mark_price": mark[0] if mark else None,
+                "mark_age_s": mark[1] if mark else None,
+            }
+        )
+    return enriched, meta
