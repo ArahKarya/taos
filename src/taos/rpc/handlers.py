@@ -16,9 +16,14 @@ from taos.oms.panic import enforce, open_positions
 from taos.oms.reconcile import reconcile
 from taos.operator import OPERATOR_ACTOR, position_rows, resume_in, status_from
 from taos.risk.snapshot import KillMode
+from taos.rpc import reads
 from taos.runtime import TradingRuntime
 
-METHODS = ("status", "positions", "pnl", "why", "kill", "panic", "resume", "reconcile")
+# `market` dan `candles`: baca-saja untuk dashboard (U1), tanpa I/O jaringan (rpc/reads.py).
+METHODS = (
+    "status", "positions", "pnl", "why", "market", "candles",
+    "kill", "panic", "resume", "reconcile",
+)  # fmt: skip
 _PERIODS = {"today": None, "7d": timedelta(days=7), "30d": timedelta(days=30), "all": None}
 Handler = Callable[[dict[str, object]], object]
 
@@ -102,6 +107,12 @@ class DaemonControl:
         names = ("order", "role", "status", "side", "symbol", "qty", "origin", "rationale",
                  "decision", "failed_check", "created_at")  # fmt: skip
         return dict(zip(names, (str(v) if v is not None else "-" for v in rows[0]), strict=True))
+
+    def market(self, _params: dict[str, object]) -> dict[str, object]:
+        return reads.market(self._runtime)
+
+    def candles(self, params: dict[str, object]) -> dict[str, object]:
+        return reads.candles(self._runtime, params, lambda: datetime.now(UTC))
 
     # --- kendali darurat -------------------------------------------------------------------
 

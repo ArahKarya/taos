@@ -1,0 +1,87 @@
+"""Metode RPC baca-saja untuk dashboard (U1, B58): quote feed dan candle dari cache daemon.
+
+Keduanya tanpa I/O jaringan: `market` menyalin quote terakhir yang sudah dipegang feed, `candles`
+hanya membaca `market.duckdb` (candle TERTUTUP yang sudah diambil daemon untuk strategi/ATR).
+Dashboard tidak pernah membuat daemon meminta data ke bursa.
+"""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from decimal import Decimal
+
+from taos.domain.types import Candle, PriceQuote
+from taos.marketdata.source import TIMEFRAMES, timeframe_delta
+from taos.runtime import TradingRuntime
+
+MAX_CANDLES = 1000
+DEFAULT_CANDLES = 200
+_MAX_SYMBOL = 64
+
+
+def _plain(value: Decimal) -> Decimal:
+    # DuckDB DECIMAL(38,18) mengembalikan 18 nol di belakang; nilainya sama, teksnya ringkas.
+    return value.normalize() if value != 0 else Decimal(0)
+
+
+def _quote(q: PriceQuote) -> dict[str, object]:
+    return {
+        "symbol": q.symbol, "bid": q.bid, "ask": q.ask, "last": q.last,
+        "source_ts": q.source_ts, "received_ts": q.received_ts,
+    }  # fmt: skip
+
+
+def market(runtime: TradingRuntime) -> dict[str, object]:
+    return {
+        "venue": runtime.venue.name,
+        "transport": {
+            "agent": runtime.feed.transport(),
+            "guardian": runtime.guardian_feed.transport(),
+        },
+        "quotes": [_quote(q) for q in runtime.feed.quotes()],
+    }
+
+
+def _text_param(params: dict[str, object], name: str) -> str:
+    value = params.get(name)
+    if not isinstance(value, str) or not value or len(value) > _MAX_SYMBOL:
+        raise ValueError(f"{name} must be a non-empty string")
+    return value
+
+
+def _limit(params: dict[str, object]) -> int:
+    value = params.get("limit", DEFAULT_CANDLES)
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_CANDLES:
+        raise ValueError(f"limit must be an integer 1..{MAX_CANDLES}")
+    return value
+
+
+def candles(
+    runtime: TradingRuntime, params: dict[str, object], clock: Callable[[], datetime]
+) -> dict[str, object]:
+    symbol = _text_param(params, "symbol")
+    timeframe = _text_param(params, "timeframe")
+    if timeframe not in TIMEFRAMES:
+        raise ValueError(f"timeframe must be one of {', '.join(TIMEFRAMES)}")
+    limit = _limit(params)
+    venue = runtime.market.source_venue
+    if params.get("venue") is not None:
+        venue = _text_param(params, "venue")
+    if runtime.cache is None:
+        raise ValueError("candle cache is not available in this daemon")
+    step = timeframe_delta(timeframe)
+    end = clock().astimezone(UTC)
+    rows = runtime.cache.candles(venue, symbol, timeframe, end - step * (limit + 1), end)
+    closed = [c for c in rows if c.closed and c.open_time + step <= end][-limit:]
+    return {
+        "venue": venue,
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "candles": [_candle(c) for c in closed],
+    }
+
+
+def _candle(c: Candle) -> dict[str, object]:
+    return {
+        "open_time": c.open_time, "open": _plain(c.open), "high": _plain(c.high),
+        "low": _plain(c.low), "close": _plain(c.close), "volume": _plain(c.volume),
+    }  # fmt: skip
