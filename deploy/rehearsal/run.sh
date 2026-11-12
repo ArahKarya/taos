@@ -64,8 +64,11 @@ docker build -q -t "$IMAGE" "$WORK/ctx" >/dev/null
 # --- 3. Pi palsu: systemd sebagai PID 1, tanpa jaringan ------------------------------------
 say "start container $NAME (systemd, --network none)"
 docker rm -f "$NAME" >/dev/null 2>&1 || true
+# /tmp boleh exec seperti di Pi: tmpfs Docker bawaan `noexec`, padahal test skrip provisi
+# (review U3 M6) menjalankan shim perintah root dari tmp_path (gagal "run as root" tanpa ini).
 docker run -d --name "$NAME" --hostname pi --privileged --cgroupns=private --network none \
-    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp "$IMAGE" >/dev/null
+    --tmpfs /run --tmpfs /run/lock --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777 \
+    "$IMAGE" >/dev/null
 for _ in $(seq 1 60); do
     state="$(docker exec "$NAME" systemctl is-system-running 2>/dev/null || true)"
     [[ "$state" == running || "$state" == degraded ]] && break
