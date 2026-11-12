@@ -1,0 +1,96 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Connect, Plugin } from "vite";
+import { handleMock, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
+
+const CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+function readBody(req: IncomingMessage): Promise<string> {
+  return new Promise((resolve) => {
+    let body = "";
+    req.on("data", (chunk: Buffer) => {
+      body += chunk.toString("utf8");
+    });
+    req.on("end", () => resolve(body));
+  });
+}
+
+function toMock(req: IncomingMessage, body: string | null): MockRequest {
+  return {
+    method: req.method ?? "GET",
+    url: req.url ?? "/",
+    cookie: req.headers.cookie ?? null,
+    body,
+    contentType: req.headers["content-type"] ?? null,
+  };
+}
+
+function stream(req: IncomingMessage, res: ServerResponse): void {
+  const mreq = toMock(req, null);
+  const visible = sessionProfiles(mreq);
+  if (scenarioOf(mreq) === "forbidden") {
+    res.writeHead(403, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"forbidden","message":"peer is not on the tailnet"}}');
+    return;
+  }
+  if (!visible) {
+    res.writeHead(401, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"unauthorized"}}');
+    return;
+  }
+  if (scenarioOf(mreq) === "busy") {
+    res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "30" });
+    res.end('{"ok":false,"error":{"code":"stream_busy","message":"stream cap reached"}}');
+    return;
+  }
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  let id = 0;
+  const send = (event: string, data: unknown) => {
+    id += 1;
+    res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+  res.write("retry: 5000\n\n");
+  send("hello", { profiles: [...visible], interval_s: 3, heartbeat_s: 15, max_duration_s: 900 });
+  const tick = () => {
+    for (const ev of streamOverviews(visible)) send("overview", ev);
+  };
+  tick();
+  const overviewTimer = setInterval(tick, 3000);
+  const heartbeat = setInterval(() => send("heartbeat", { server_time: new Date().toISOString() }), 15_000);
+  req.on("close", () => {
+    clearInterval(overviewTimer);
+    clearInterval(heartbeat);
+  });
+}
+
+function middleware(csp: boolean): Connect.NextHandleFunction {
+  return (req, res, next) => {
+    const url = req.url ?? "";
+    if (!url.startsWith("/api/v1/")) {
+      // Mirror the production headers on the SPA so CSP violations show up in tests.
+      if (csp && url.startsWith("/app")) res.setHeader("Content-Security-Policy", CSP);
+      next();
+      return;
+    }
+    if (url.startsWith("/api/v1/stream")) {
+      stream(req, res);
+      return;
+    }
+    void readBody(req).then((body) => {
+      const out = handleMock(toMock(req, body || null));
+      res.writeHead(out.status, out.headers);
+      res.end(JSON.stringify(out.body));
+    });
+  };
+}
+
+/** Serves the mock API from the Vite dev and preview servers (never part of the build output). */
+export function mockApiPlugin(): Plugin {
+  return {
+    name: "taos-mock-api",
+    configureServer(server) {
+      server.middlewares.use(middleware(false));
+    },
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware(true));
+    },
+  };
+}

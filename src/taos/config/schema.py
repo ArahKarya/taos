@@ -5,6 +5,7 @@
 
 import ipaddress
 from decimal import Decimal
+from pathlib import Path
 from typing import Annotated, Literal, Self, cast
 from urllib.parse import urlsplit
 
@@ -20,7 +21,7 @@ from pydantic import (
 
 from taos.config.automation_schema import SchedulerConfig, WebhookConfig
 from taos.config.marketdata_schema import MarketDataConfig
-from taos.config.net import HostName, trusted_plain_host
+from taos.config.net import TAILSCALE_RANGE, TAILSCALE_V6, HostName, trusted_plain_host
 from taos.config.signer_schema import SignerConfig
 from taos.domain.evm import DEFAULT_FEE_TIERS, UNISWAP_V3_FEE_TIERS, is_checksum_address
 from taos.domain.onchain import is_mint
@@ -593,6 +594,49 @@ class DashboardConfig(BaseModel):
         max_length=10,
         description="nama Host tambahan yang diterima, mis. nama MagicDNS Tailscale",
     )
+    # B58: TLS opsional karena browser ponsel memaksa https; akses tetap hanya lewat Tailscale.
+    tls_cert: Path | None = Field(default=None, description="sertifikat PEM (path absolut)")
+    tls_key: Path | None = Field(default=None, description="kunci PEM (path absolut, izin 600)")
+    # B58: `tailnet` = tanpa token/login; identitas hanya alamat peer socket Tailscale.
+    auth: Literal["token", "tailnet"] = Field(
+        default="token", description="token (per profil) atau tailnet (anggota Tailscale saja)"
+    )
+    allowed_peers: tuple[str, ...] = Field(
+        default=(),
+        max_length=50,
+        description="alamat Tailscale perangkat operator (mode tailnet); kosong = seluruh tailnet",
+    )
+
+    trust_loopback: bool = Field(
+        default=False,
+        description="mode tailnet: terima proses lokal (loopback/alamat sendiri); hanya untuk test"
+        " lokal atau proxy lokal yang disengaja",
+    )
+
+    @model_validator(mode="after")
+    def _peers_are_tailscale(self) -> Self:
+        for peer in self.allowed_peers:
+            try:
+                address = ipaddress.ip_address(peer)
+            except ValueError:
+                raise ValueError(
+                    f"dashboard.allowed_peers: {peer!r} is not an IP address"
+                ) from None
+            if address not in TAILSCALE_RANGE and address not in TAILSCALE_V6:
+                raise ValueError(
+                    f"dashboard.allowed_peers: {peer} is not a Tailscale address"
+                    " (100.64.0.0/10 or fd7a:115c:a1e0::/48)"
+                )
+        return self
+
+    @model_validator(mode="after")
+    def _tls_pair(self) -> Self:
+        if (self.tls_cert is None) != (self.tls_key is None):
+            raise ValueError("dashboard.tls_cert and dashboard.tls_key must be set both or neither")
+        for path in (self.tls_cert, self.tls_key):
+            if path is not None and not path.is_absolute():
+                raise ValueError(f"dashboard TLS path {path} must be absolute")
+        return self
 
     @model_validator(mode="after")
     def _loopback_or_tailscale(self) -> Self:

@@ -1,0 +1,20 @@
+/*
+ * JetBrains Mono NL (no ligatures: `->`, `!=`, `>=` must read as typed in a data tool).
+ * The full font is bundled rather than a Latin subset because the TUI relies on box drawing,
+ * block elements and geometric shapes being drawn on the same cell grid. OFL-1.1.
+ */
+@font-face {
+  font-family: "TAOS Mono";
+  src: url("../../node_modules/jetbrains-mono/fonts/webfonts/JetBrainsMonoNL-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TAOS Mono";
+  src: url("../../node_modules/jetbrains-mono/fonts/webfonts/JetBrainsMonoNL-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}

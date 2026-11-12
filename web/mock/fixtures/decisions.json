@@ -1,0 +1,71 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "d1",
+      "intent_id": "i1",
+      "decided_at": "2026-11-11T04:55:00Z",
+      "outcome": "rejected",
+      "failed_check": "R9",
+      "failure_category": "policy",
+      "intent": {
+        "venue": "paper",
+        "symbol": "BTC/USDT",
+        "side": "buy",
+        "type": "market",
+        "qty": "0.01",
+        "limit_price": null,
+        "trigger_price": null,
+        "stop_loss": "95",
+        "reduce_only": false,
+        "leverage": null,
+        "origin": "agent",
+        "rationale": "breakout above 24h high",
+        "created_at": "2026-11-11T04:55:00Z"
+      },
+      "strategy": "momentum",
+      "order_id": null,
+      "checks": [
+        {
+          "check": "R1",
+          "status": "passed",
+          "category": "policy",
+          "value": "",
+          "limit": "",
+          "detail": ""
+        },
+        {
+          "check": "R4",
+          "status": "passed",
+          "category": "transient",
+          "value": "2s",
+          "limit": "10s",
+          "detail": ""
+        },
+        {
+          "check": "R9",
+          "status": "failed",
+          "category": "policy",
+          "value": "41",
+          "limit": "40",
+          "detail": "exposure 41% > 40%"
+        },
+        {
+          "check": "R11",
+          "status": "skipped",
+          "category": "policy",
+          "value": "",
+          "limit": "",
+          "detail": "spot venue; no leverage"
+        }
+      ],
+      "config_hash": "h"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

@@ -1,0 +1,489 @@
+/* TUI primitives. Everything sits on one character cell: 1ch wide, 1lh tall. */
+
+html {
+  font-size: 13px;
+  -webkit-text-size-adjust: 100%;
+}
+@media (min-width: 56rem) {
+  html {
+    font-size: 14px;
+  }
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums slashed-zero;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: var(--pri);
+  color: var(--pri-ink);
+}
+
+/* Focus is the cursor of this UI: an inverse-phosphor outline, 3:1+ against every surface. */
+:focus-visible {
+  outline: 2px solid var(--pri);
+  outline-offset: 1px;
+}
+.focus-inset:focus-visible {
+  outline-offset: -2px;
+}
+
+a {
+  color: inherit;
+}
+
+.skip-link {
+  position: absolute;
+  left: 1ch;
+  top: -3lh;
+  z-index: 50;
+  background: var(--pri);
+  color: var(--pri-ink);
+  padding: 0 1ch;
+}
+.skip-link:focus {
+  top: 0.25lh;
+}
+
+/* ---------- pane: box with the title set into the top border ---------- */
+.pane {
+  position: relative;
+  border: 1px solid var(--line);
+  padding: 0.75lh 1ch 0.5lh;
+  margin-top: 0.5lh;
+  min-width: 0;
+}
+.pane[data-active="true"] {
+  border-color: var(--line-strong);
+}
+.pane-title {
+  position: absolute;
+  top: 0;
+  left: 1ch;
+  right: 1ch;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  line-height: 1;
+  pointer-events: none;
+}
+.pane-title > * {
+  pointer-events: auto;
+  background: var(--bg);
+  padding: 0 1ch;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+.pane-title .title-text {
+  flex-shrink: 0;
+  max-width: 100%;
+  color: var(--pri);
+  font-weight: 700;
+  text-transform: uppercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pane-title .title-key {
+  color: var(--muted);
+}
+.pane-title .title-aside {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--muted);
+}
+
+/* ---------- tables as aligned columns with rule lines ---------- */
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  white-space: nowrap;
+}
+.tbl th {
+  text-align: left;
+  font-weight: 400;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  padding: 0 2ch 0 0;
+}
+.tbl td {
+  padding: 0 2ch 0 0;
+}
+.tbl th.num,
+.tbl td.num {
+  text-align: right;
+}
+.tbl th:last-child,
+.tbl td:last-child {
+  padding-right: 0;
+}
+.tbl tbody tr[data-selected="true"] {
+  background: var(--bg-2);
+  box-shadow: inset 2px 0 0 var(--pri); /* the row cursor */
+}
+.tbl tbody tr.clickable {
+  cursor: pointer;
+}
+.tbl tbody tr.clickable:hover {
+  background: var(--bg-2);
+}
+.tbl-scroll {
+  overflow-x: auto;
+}
+
+/* Stacked "key: value" records for narrow screens. */
+.records > li {
+  border-bottom: 1px dashed var(--line);
+  padding: 0.25lh 0;
+}
+.records > li:last-child {
+  border-bottom: 0;
+}
+.kv {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  column-gap: 2ch;
+}
+.kv dt {
+  color: var(--muted);
+}
+.kv dd {
+  margin: 0;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- status tags: [ OK ] [FAIL] [WARN] ---------- */
+.tag {
+  white-space: pre;
+  font-weight: 700;
+  align-self: baseline;
+}
+.tag-ok {
+  color: var(--profit);
+}
+.tag-fail {
+  color: var(--loss);
+}
+.tag-skip,
+.tag-off {
+  color: var(--muted);
+}
+.tag-info {
+  color: var(--info);
+}
+.tag-warn {
+  background: var(--warn);
+  color: var(--warn-ink);
+}
+.tag-danger {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+}
+
+.up {
+  color: var(--profit);
+}
+.down {
+  color: var(--loss);
+}
+.flat {
+  color: var(--fg);
+}
+
+/* ---------- block meter [██████░░░░] ---------- */
+.meter {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: 1ch;
+  white-space: nowrap;
+}
+.meter-track {
+  display: inline-block;
+  position: relative;
+  height: 1em;
+  width: var(--cells, 20ch);
+  background: repeating-linear-gradient(
+    to right,
+    var(--line) 0 calc(1ch - 1px),
+    transparent calc(1ch - 1px) 1ch
+  );
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(
+    to right,
+    currentColor 0 calc(1ch - 1px),
+    transparent calc(1ch - 1px) 1ch
+  );
+}
+
+/* ---------- top status line & bottom key bar ---------- */
+.statusline {
+  background: var(--bg-1);
+  border-bottom: 1px solid var(--line);
+}
+.statusline[data-mode="live"] {
+  /* Live: the whole status line turns inverse red. Tailwind's --color-* tokens resolve at :root,
+     so both the raw and the utility tokens are overridden here. White on #b3201a is 6.7:1. */
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-bottom-color: var(--danger-bg);
+  --muted: #ffffff;
+  --fg: #ffffff;
+  --bright: #ffffff;
+  --pri: #ffffff;
+  --profit: #ffffff;
+  --loss: #ffffff;
+  --color-muted: #ffffff;
+  --color-fg: #ffffff;
+  --color-bright: #ffffff;
+  --color-pri: #ffffff;
+  --color-profit: #ffffff;
+  --color-loss: #ffffff;
+  --color-warn: #ffffff;
+}
+.statusline[data-mode="live"] .tag-danger,
+.statusline[data-mode="live"] .tag-fail,
+.statusline[data-mode="live"] .tag-warn {
+  background: #ffffff;
+  color: var(--danger-bg);
+}
+.statusline .seg + .seg::before {
+  content: "│";
+  color: var(--line-strong);
+  margin: 0 1ch;
+}
+@media (max-width: 39.99rem) {
+  /* Wrapped status segments would start a line with a stray separator; use spacing instead. */
+  .statusline .seg + .seg::before {
+    content: "";
+    margin: 0 0.5ch;
+  }
+}
+.statusline[data-mode="live"] .seg + .seg::before {
+  color: rgb(255 255 255 / 0.6);
+}
+
+.keybar {
+  background: var(--bg-1);
+  border-top: 1px solid var(--line);
+}
+.key {
+  color: var(--pri-ink);
+  background: var(--pri);
+  padding: 0 0.5ch;
+}
+.keycap {
+  color: var(--pri);
+  font-weight: 700;
+}
+
+/* ---------- motion ---------- */
+.cursor-block {
+  display: inline-block;
+  width: 1ch;
+  height: 1.1em;
+  vertical-align: text-bottom;
+  background: var(--pri);
+  animation: blink 1.06s steps(1) infinite;
+}
+@keyframes blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* A live value that changed flashes inverse once; widths never change, so no layout shift. */
+.flash-up {
+  animation: flash-up 0.9s ease-out;
+}
+.flash-down {
+  animation: flash-down 0.9s ease-out;
+}
+@keyframes flash-up {
+  0% {
+    background: color-mix(in srgb, var(--profit) 35%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+@keyframes flash-down {
+  0% {
+    background: color-mix(in srgb, var(--loss) 35%, transparent);
+  }
+  100% {
+    background: transparent;
+  }
+}
+
+.skeleton {
+  color: var(--line-strong);
+  animation: pulse-dim 1.4s ease-in-out infinite;
+}
+@keyframes pulse-dim {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.view-enter {
+  animation: view-in 0.14s ease-out;
+}
+@keyframes view-in {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Optional CRT scanlines, off by default; never under reduced motion. */
+:root[data-scanlines="on"] body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 100;
+  background: repeating-linear-gradient(to bottom, var(--scan) 0 1px, transparent 1px 3px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  :root[data-scanlines="on"] body::after {
+    display: none;
+  }
+}
+
+/* ---------- dialogs (command palette, help) ---------- */
+dialog.tui-dialog {
+  overflow: visible; /* the pane title sits in the dialog's top border */
+  background: var(--bg);
+  color: var(--fg);
+  border: 1px solid var(--pri);
+  padding: 0;
+  max-width: min(72ch, calc(100vw - 2ch));
+  width: 100%;
+  margin: 10vh auto auto;
+}
+dialog.tui-dialog::backdrop {
+  background: rgb(0 0 0 / 0.6);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 1ch;
+  border: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+  padding: 0 1ch;
+  min-height: 2lh;
+  cursor: pointer;
+}
+.btn:hover {
+  border-color: var(--pri);
+  color: var(--bright);
+}
+.btn-pri {
+  background: var(--pri);
+  color: var(--pri-ink);
+  border-color: var(--pri);
+  font-weight: 700;
+}
+.btn-pri:hover {
+  color: var(--pri-ink);
+}
+.btn[disabled] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+input.tui-input,
+select.tui-input {
+  font: inherit;
+  color: var(--bright);
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  padding: 0 1ch;
+  min-height: 2lh;
+  border-radius: 0;
+}
+input.tui-input::placeholder {
+  color: var(--muted);
+}
+
+/* ---------- tables reflow to stacked "key  value" records on narrow screens ---------- */
+/* Phones only: from a 768px tablet up the table stays a table (scrolling inside its pane). */
+@media (max-width: 47.99rem) {
+  .tbl-stack thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .tbl-stack,
+  .tbl-stack tbody,
+  .tbl-stack tr,
+  .tbl-stack td {
+    display: block;
+    width: 100%;
+  }
+  .tbl-stack tbody tr {
+    border-bottom: 1px dashed var(--line);
+    padding: 0.25lh 0;
+  }
+  .tbl-stack tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .tbl-stack td,
+  .tbl-stack td.num {
+    display: flex;
+    justify-content: space-between;
+    gap: 2ch;
+    padding: 0;
+    white-space: normal;
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .tbl-stack td::before {
+    content: attr(data-label);
+    color: var(--muted);
+    text-align: left;
+    flex-shrink: 0;
+  }
+  .tbl-stack td[data-primary] {
+    justify-content: flex-start;
+    text-align: left;
+    color: var(--bright);
+    font-weight: 700;
+  }
+  .tbl-stack td[data-primary]::before {
+    content: none;
+  }
+  .tbl-stack td:empty,
+  .tbl-stack td[data-hide-stacked] {
+    display: none;
+  }
+}

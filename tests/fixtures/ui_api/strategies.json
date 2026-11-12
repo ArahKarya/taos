@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "name": "momentum",
+      "version": "1.0.0",
+      "status": "active",
+      "decision_mode": "script",
+      "timeframe": "1h",
+      "schedule": "every 15 minutes",
+      "symbols": [
+        "BTC/USDT"
+      ],
+      "venues": [],
+      "sides": "long",
+      "leverage": null,
+      "last_signal": {
+        "at": "2026-11-11T04:55:00Z",
+        "symbol": "BTC/USDT",
+        "direction": "long",
+        "decision": "rejected"
+      }
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "load_errors": 0
+  }
+}

@@ -1,0 +1,62 @@
+{
+  "ok": true,
+  "data": {
+    "limits": [
+      {
+        "key": "daily_loss_pct",
+        "check": "R15",
+        "value": "3",
+        "unit": "pct",
+        "used": "0",
+        "note": null,
+        "note_code": null
+      },
+      {
+        "key": "max_drawdown_pct",
+        "check": "R16",
+        "value": "10",
+        "unit": "pct",
+        "used": "4.95",
+        "note": null,
+        "note_code": null
+      },
+      {
+        "key": "max_gross_exposure_pct",
+        "check": "R10",
+        "value": "100",
+        "unit": "pct",
+        "used": null,
+        "note": "Needs live prices; the daemon enforces this limit.",
+        "note_code": "needs_live_prices"
+      },
+      {
+        "key": "max_orders_per_day",
+        "check": "R14",
+        "value": "20",
+        "unit": "count",
+        "used": "1",
+        "note": null,
+        "note_code": null
+      },
+      {
+        "key": "require_stop_loss",
+        "check": "R18",
+        "value": "true",
+        "unit": "bool",
+        "used": null,
+        "note": null,
+        "note_code": null
+      }
+    ],
+    "allowlist": {
+      "paper": [
+        "BTC/USDT"
+      ]
+    },
+    "config_hash": "h"
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

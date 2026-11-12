@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "data": {
+    "range": "7d",
+    "total_usd": "0.1234",
+    "calls": 1,
+    "budget_today_usd": "5",
+    "spent_today_usd": "0.1234",
+    "by_day": [
+      {
+        "day": "2026-11-11",
+        "cost_usd": "0.1234",
+        "calls": 1
+      }
+    ],
+    "by_model": [
+      {
+        "model": "claude-x",
+        "cost_usd": "0.1234",
+        "calls": 1,
+        "input_tokens": 10,
+        "output_tokens": 10
+      }
+    ],
+    "by_task": [
+      {
+        "task": "scan",
+        "cost_usd": "0.1234",
+        "calls": 1
+      }
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

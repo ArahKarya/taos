@@ -629,8 +629,8 @@ def dashboard_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
             " or a trusted network; prefer an SSH tunnel.",
             err=True,
         )
-    typer.echo(f"Read-only dashboard for {', '.join(plan.app.profiles)} at {plan.url}")
-    typer.echo("Open it once with ?token=<dashboard.token>, or send 'Authorization: Bearer'.")
+    for line in plan.banner():
+        typer.echo(line)
     try:
         dashboard.serve(plan)
     except OSError as exc:

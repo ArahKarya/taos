@@ -15,6 +15,8 @@ dependencies = [
     "ccxt>=4.4,<5",
     "solders>=0.21,<1",
     "websockets>=14,<16",
+    # Sudah terpasang lewat ccxt; dideklarasikan karena dashboard (TLS, B58) mengimpornya langsung.
+    "cryptography>=43",
 ]
 
 [project.optional-dependencies]
@@ -43,6 +45,11 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/taos"]
+# Build SPA (U1) ikut di wheel walau folder itu suatu saat di-.gitignore.
+artifacts = ["src/taos/dashboard/webapp/**"]
+
+[tool.hatch.build.targets.sdist]
+artifacts = ["src/taos/dashboard/webapp/**"]
 
 [tool.ruff]
 line-length = 100

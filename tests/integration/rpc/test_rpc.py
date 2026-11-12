@@ -110,6 +110,8 @@ def test_only_read_and_emergency_methods_exist() -> None:
         "positions",
         "pnl",
         "why",
+        "market",
+        "candles",
         "kill",
         "panic",
         "resume",

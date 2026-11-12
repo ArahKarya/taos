@@ -3,18 +3,29 @@
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from typing import Literal
 
+from taos.dashboard.api import OverviewCache
 from taos.dashboard.auth import Authenticator, load_tokens
 from taos.dashboard.collect import CollectOptions, collect_profile
+from taos.dashboard.daemon import DaemonReader
 from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
+from taos.dashboard.static import WebApp
+from taos.dashboard.stream import StreamSettings
+from taos.dashboard.tls import TlsProvider
 from taos.dashboard.views import ProfileView
 
 REQUEST_TIMEOUT_S = 10.0
 # Tenggat total per koneksi (header + body + jawaban): pengumpulan data dibatasi DEFAULT_TIMEOUT_S
 # per profil, jadi 30 detik longgar untuk permintaan sah dan memutus klien yang menetes (B54 M1).
 REQUEST_DEADLINE_S = 30.0
-MAX_CONNECTIONS = 16
-MAX_PER_IP = 8  # setengah slot: satu alamat tidak bisa menutup dashboard bagi yang lain
+# Satu tab SPA memakai ~6 koneksi biasa (browser HTTP/1.1) + 1 stream. 24 per alamat = 4 tab per
+# perangkat; 48 total = dua perangkat sibuk penuh atau beberapa perangkat ringan. Thread murah,
+# tetapi tiap permintaan membuka satu pembaca SQLite `mode=ro` (WAL: pembaca tidak saling kunci,
+# memori kecil): 48 serentak masih ringan untuk Pi 5. Kelebihan dijawab 503 cepat, bukan ditutup.
+MAX_CONNECTIONS = 48
+MAX_PER_IP = 24
+type AuthMode = Literal["token", "tailnet"]
 
 
 def _utcnow() -> datetime:
@@ -33,6 +44,20 @@ class DashboardApp:
     request_deadline_s: float = REQUEST_DEADLINE_S
     max_per_ip: int = MAX_PER_IP
     clock: Callable[[], datetime] = field(default=_utcnow)
+    # U1 (B58): API v1, stream SSE, SPA, TLS opsional.
+    daemon: DaemonReader = field(default_factory=DaemonReader)
+    overviews: OverviewCache = field(default_factory=OverviewCache)
+    stream: StreamSettings = field(default_factory=StreamSettings)
+    webapp: WebApp = field(default_factory=WebApp.load)
+    tls: TlsProvider | None = None
+    # B58: `token` (bawaan, per-profil) atau `tailnet` (identitas = alamat peer Tailscale).
+    auth_mode: AuthMode = "token"
+    allowed_peers: tuple[str, ...] = ()
+    trust_loopback: bool = False
+
+    @property
+    def tailnet(self) -> bool:
+        return self.auth_mode == "tailnet"
 
     @classmethod
     def create(  # noqa: PLR0913 - opsi runtime, semua keyword-only
@@ -48,9 +73,17 @@ class DashboardApp:
         request_deadline_s: float = REQUEST_DEADLINE_S,
         max_per_ip: int = MAX_PER_IP,
         clock: Callable[[], datetime] = _utcnow,
+        daemon: DaemonReader | None = None,
+        stream: StreamSettings | None = None,
+        webapp: WebApp | None = None,
+        tls: TlsProvider | None = None,
+        auth_mode: AuthMode = "token",
+        allowed_peers: Sequence[str] = (),
+        trust_loopback: bool = False,
     ) -> "DashboardApp":
-        """Memuat token dari `dashboard.token` tiap profil; profil tanpa token = start ditolak."""
-        tokens = load_tokens(profiles)
+        """Mode token: memuat `dashboard.token` tiap profil (tanpa token = start ditolak). Mode
+        tailnet: berkas token tidak dibaca sama sekali."""
+        tokens = load_tokens(profiles) if auth_mode == "token" else {}
         return cls(
             profiles=tuple(profiles),
             auth=Authenticator(tokens, max_failures=max_failures),
@@ -62,6 +95,13 @@ class DashboardApp:
             request_deadline_s=request_deadline_s,
             max_per_ip=max_per_ip,
             clock=clock,
+            daemon=daemon or DaemonReader(),
+            stream=stream or StreamSettings(),
+            webapp=webapp or WebApp.load(),
+            tls=tls,
+            auth_mode=auth_mode,
+            allowed_peers=tuple(allowed_peers),
+            trust_loopback=trust_loopback,
         )
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:

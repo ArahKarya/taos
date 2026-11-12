@@ -13,3 +13,6 @@ __pycache__/
 htmlcov/
 dist/
 coverage.xml
+
+# Tangkapan layar UI dibuat ulang dengan `pnpm screenshots`; tidak disimpan di git (17 MB).
+web/screenshots/

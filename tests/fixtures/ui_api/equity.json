@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "data": {
+    "range": "7d",
+    "points": [
+      {
+        "at": "2026-11-11T04:30:00Z",
+        "equity": "1000",
+        "realized": "0",
+        "unrealized": "0"
+      },
+      {
+        "at": "2026-11-11T04:40:00Z",
+        "equity": "1100",
+        "realized": "0",
+        "unrealized": "0"
+      },
+      {
+        "at": "2026-11-11T04:50:00Z",
+        "equity": "1045.5",
+        "realized": "0",
+        "unrealized": "0"
+      }
+    ],
+    "source_points": 3,
+    "downsampled": false
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "f2",
+      "order_id": "o2",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "side": "sell",
+      "role": "close",
+      "qty": "0.01",
+      "price": "110",
+      "fee": "0.0011",
+      "fee_asset": "USDT",
+      "at": "2026-11-11T04:00:00Z",
+      "strategy": "momentum"
+    },
+    {
+      "id": "f1",
+      "order_id": "o1",
+      "venue": "paper",
+      "symbol": "BTC/USDT",
+      "side": "buy",
+      "role": "entry",
+      "qty": "0.01",
+      "price": "100",
+      "fee": "0.0009",
+      "fee_asset": "USDT",
+      "at": "2026-11-11T03:00:00Z",
+      "strategy": "momentum"
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null
+  }
+}

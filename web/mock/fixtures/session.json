@@ -1,0 +1,26 @@
+{
+  "ok": true,
+  "data": {
+    "profiles": [
+      "demo"
+    ],
+    "auth": "token",
+    "login_required": true,
+    "peer": "100.101.102.103",
+    "server_version": "0.1.0",
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z",
+    "tls": false,
+    "tls_status": null,
+    "stream": {
+      "interval_s": 5,
+      "heartbeat_s": 15,
+      "max_duration_s": 900
+    },
+    "poll_interval_s": 15
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

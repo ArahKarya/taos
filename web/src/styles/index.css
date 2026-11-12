@@ -1,0 +1,28 @@
+@import "tailwindcss";
+@import "./fonts.css";
+@import "./themes.css";
+@import "./tui.css" layer(components);
+
+@theme {
+  --font-mono: "TAOS Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-sans: var(--font-mono);
+  /* One spacing step is one character cell wide. Vertical rhythm uses `lh` directly. */
+  --spacing: 1ch;
+  --color-bg: var(--bg);
+  --color-bg-1: var(--bg-1);
+  --color-bg-2: var(--bg-2);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-bright: var(--bright);
+  --color-pri: var(--pri);
+  --color-profit: var(--profit);
+  --color-loss: var(--loss);
+  --color-warn: var(--warn-text);
+  --color-info: var(--info);
+  --breakpoint-sm: 40rem;
+  --breakpoint-md: 56rem;
+  --breakpoint-lg: 80rem;
+  --breakpoint-xl: 110rem;
+}

@@ -45,6 +45,11 @@ class _Latest:
         with self._lock:
             self._quotes[quote.symbol] = quote
 
+    def quotes(self) -> tuple[PriceQuote, ...]:
+        """Salinan quote terakhir semua simbol (urut simbol), untuk status operator/dashboard."""
+        with self._lock:
+            return tuple(self._quotes[s] for s in sorted(self._quotes))
+
     def is_stale(self, symbol: str, max_age: timedelta) -> bool:
         quote = self.latest(symbol)
         # Tidak ada data sama dengan basi: risk check gagal tertutup.

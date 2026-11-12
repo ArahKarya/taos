@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "error": {
+    "code": "login_not_used",
+    "message": "login is not used in tailnet mode"
+  }
+}
