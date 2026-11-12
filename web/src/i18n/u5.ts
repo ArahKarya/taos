@@ -70,6 +70,7 @@ export const u5 = {
       no_restart_pending: "tak ada restart tertunda",
       target_config_valid: "config mode tujuan valid",
       config_readable: "config.yaml terbaca",
+      no_recent_loosening: "tak ada pelonggaran dalam 24 jam (ditulis atau ditahan)",
     } as Record<string, string>,
     doctor: "doctor: {name}",
   },
@@ -119,7 +120,8 @@ export const u5 = {
   demote: {
     none: "Tidak ada mode lebih rendah yang boleh dari web.",
     button: "Turunkan ke {mode}…",
-    note: "Menurunkan risiko: tanpa masa tenang, tidak diblok kill switch/rekonsiliasi. Ditolak bila masih ada posisi terbuka (tutup dulu dengan panic).",
+    note: "Menurunkan risiko: tanpa masa tenang, tidak diblok kill switch/rekonsiliasi. Ditolak bila masih ada posisi terbuka (tutup dulu dengan panic). Pelonggaran setelan yang sedang ditahan TIDAK dibatalkan atau dipercepat.",
+    pending: "{n} pelonggaran setelan tetap ditahan dengan waktu jatuh temponya (demosi bukan jalan pintas).",
   },
   dialog: {
     titlePromote: "PROMOSI · {from} → {to}",

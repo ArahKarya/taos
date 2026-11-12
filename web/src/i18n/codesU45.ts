@@ -72,11 +72,14 @@ export const REFUSED_U45: Record<string, string> = {
   stage_not_found: "Tahap promosi tidak ditemukan.",
   stage_not_pending: "Tahap promosi sudah selesai atau dibatalkan.",
   not_demotable: "Mode tujuan penurunan tidak diizinkan.",
+  recent_loosening: "Ada pelonggaran setelan dalam 24 jam terakhir (atau masih ditahan); promosi baru boleh 24 jam setelahnya.",
+  venue_key_live_cli_only: "Kunci API venue tidak bisa diubah dari web saat mode live/live_micro; ubah lewat shell.",
   positions_open: "Masih ada posisi terbuka di mode berjalan: tutup dulu (panic), stop native tetap di venue.",
 };
 
 /** HTTP error codes (not refusals). */
 export const ERRORS_U45: Record<string, string> = {
+  venue_key_live_cli_only: "Kunci API venue tidak bisa diubah dari web saat mode live/live_micro; ubah lewat shell.",
   bad_secret_format: "Format kunci tidak sesuai aturan; nilai tidak dikirim balik atau dicatat.",
   stale_base: "config.yaml berubah sejak dimuat; muat ulang.",
   aborted: "Dibatalkan.",

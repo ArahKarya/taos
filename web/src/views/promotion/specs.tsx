@@ -111,5 +111,17 @@ export function demoteSpec(p: Promotion, target: string, openPositions: number |
     confirmLabel: d.confirmDemote,
     run: (a) => apiU5.demote(p.profile, target, a),
     invalidate: invalidateOf(p.profile),
+    // Review M2: a demotion never cancels or speeds up staged setting loosenings; say so.
+    describe: (r: ActionResult) => {
+      const pending = Array.isArray(r.result.pending_settings) ? r.result.pending_settings.length : 0;
+      const warning = typeof r.result.warning === "string" ? r.result.warning : null;
+      if (pending === 0 && !warning) return null;
+      return (
+        <p className="m-0 text-warn" data-testid="demote-pending">
+          {fmt(u5.demote.pending, { n: pending })}
+          {warning ? <span className="block text-muted">{warning}</span> : null}
+        </p>
+      );
+    },
   };
 }
