@@ -286,9 +286,8 @@ export const u2 = {
     entriesEmpty: "kosong",
     updated: "diperbarui {at}",
     truncated: "dipotong: sebagian entri tidak ditampilkan",
-    pending: "{n} usulan memori menunggu keputusan operator (lewat Telegram/CLI; UI ini hanya-baca)",
+    pending: "{n} usulan memori menunggu keputusan operator (lihat panel Usulan memori)",
     review: "tinjauan memori terakhir: {at} · {trades} trade · {status}",
     reviewNone: "belum ada tinjauan memori latar",
-    u3: "Tahap U3: transkrip turn per sesi, jejak tool-call per keputusan, dan tombol yang mengubah sesuatu (dengan konfirmasi).",
   },
 } as const;

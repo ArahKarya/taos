@@ -302,13 +302,17 @@ export const id = {
   },
   soon: {
     title: "Segera hadir",
-    body: "Layar ini belum ada di tahap U1 (hanya-baca, monitoring).",
+    body: "Layar ini belum dibuat. Pengaturan dijadwalkan untuk tahap U4; config profil, batas risiko, dan daftar operator tetap diubah lewat berkas/CLI di server.",
     plan: "Yang akan dibawa:",
     items: {
       strategies: ["daftar strategi + status (draft/active/watch/archived)", "sinyal terakhir per strategi", "riwayat versi dan hasil backtest"],
       agents: ["agent yang aktif dan sesi terakhirnya", "biaya dan token per agent", "jejak tool-call per keputusan"],
       research: ["run pipeline lengkap dengan DAG tugas", "pemutus sirkuit dan lease", "usulan riset (bukan order)"],
-      settings: ["tampilan config profil (hanya-baca)", "tema dan preferensi UI", "token sesi dan profil yang terlihat"],
+      settings: [
+        "tampilan config profil dan batas risiko (hanya-baca; mengubahnya tetap lewat CLI)",
+        "preferensi UI di satu tempat (tema, scanline, navigasi); sekarang lewat palet perintah (Ctrl/⌘ K) dan tombol t",
+        "identitas operator dan perangkat yang boleh bertindak (diatur di config dashboard, ditampilkan di sini)",
+      ],
       audit: ["jejak audit perubahan config dan kill switch", "ekspor journal", "verifikasi hash config"],
     } as Record<string, string[]>,
   },

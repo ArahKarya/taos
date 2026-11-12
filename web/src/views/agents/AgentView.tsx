@@ -1,7 +1,9 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 import { ApiError } from "../../api/client";
-import { useBadCursorReset } from "../../api/queries";
+import { useBadCursorReset, useOverview } from "../../api/queries";
+import { ChatPane } from "./ChatPane";
+import { ProposalsPane } from "./ProposalsPane";
 import { qkU2, useAgentMemory, useAgentSessions } from "../../api/queriesU2";
 import type { AgentSession, MemoryBlock } from "../../api/typesU2";
 import { useCurrentProfile } from "../../app/profile";
@@ -206,18 +208,20 @@ function Memory({ profile }: { profile: string }) {
 }
 
 export default function AgentView() {
-  const { current } = useCurrentProfile();
+  const { current, pollS } = useCurrentProfile();
+  const mode = useOverview(current, pollS).data?.data.mode ?? null;
   return (
     <div className="flex flex-col gap-[0.25lh]">
       <ViewTitle title={t.title} crumbs={current ? [current] : []} />
       {current ? (
         <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-          <Sessions profile={current} />
           <div className="flex min-w-0 flex-col gap-[0.25lh]">
+            <ChatPane profile={current} />
+            <Sessions profile={current} />
+          </div>
+          <div className="flex min-w-0 flex-col gap-[0.25lh]">
+            <ProposalsPane profile={current} mode={mode} />
             <Memory profile={current} />
-            <Pane title="U3" id="u3" aside={<span className="tag tag-skip">[{s.nav.soon.toUpperCase()}]</span>}>
-              <p className="m-0 text-muted">{t.u3}</p>
-            </Pane>
           </div>
         </div>
       ) : (

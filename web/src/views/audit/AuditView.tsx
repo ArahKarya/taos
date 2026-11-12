@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useSearchParams } from "react-router";
 import { Link } from "react-router";
 import { useBadCursorReset } from "../../api/queries";
 import { qkU2, useAudit } from "../../api/queriesU2";
@@ -88,6 +89,8 @@ function Head({ e }: { e: AuditEvent }) {
 function Feed({ profile }: { profile: string }) {
   const [kind, setKind] = useState("");
   const [actor, setActor] = useState("");
+  // ?id=<audit id>: opened from an action's outcome line; that row starts expanded.
+  const focus = useSearchParams()[0].get("id");
   const q = useAudit(profile, kind);
   const badCursor = useBadCursorReset(qkU2.audit(profile, kind), q.error);
   const all = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
@@ -133,6 +136,7 @@ function Feed({ profile }: { profile: string }) {
           label={t.pane}
           items={rows}
           itemKey={(e) => e.id}
+          initiallyOpen={focus}
           grid="grid-cols-[2ch_8ch_minmax(0,1fr)] md:grid-cols-[2ch_8ch_7ch_17ch_minmax(0,1fr)]"
           before={(e, prev) => (!prev || wibDay(prev.at) !== wibDay(e.at) ? <span>── {fmt(t.day, { day: wibDay(e.at) })}</span> : null)}
           head={(e) => <Head e={e} />}

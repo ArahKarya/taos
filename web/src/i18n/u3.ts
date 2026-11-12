@@ -189,7 +189,7 @@ export const u3 = {
     stop: "Berhenti menunggu",
     keys: "Enter kirim · Shift+Enter baris baru",
     busy: "Agent sedang mengerjakan giliran lain; pesan menunggu.",
-    budgetLeft: "budget LLM hari ini {spent} / {budget} USD",
+    budgetLeft: "LLM hari ini {spent}/{budget} USD",
     budgetOut: "Budget LLM hari ini habis: agent tidak bisa menjawab sampai besok (WIB).",
     daemonDown: "Daemon mati: tidak ada agent yang bisa menjawab.",
     empty: "Belum ada percakapan. Riwayat menyimpan chat dari web, Telegram, dan CLI.",

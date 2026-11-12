@@ -140,7 +140,7 @@ dialog.action-dialog .pane-title {
 }
 .chat-compose {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 1ch;
   border-top: 1px solid var(--line);
   padding-top: 0.25lh;
@@ -155,8 +155,8 @@ dialog.action-dialog .pane-title {
   color: var(--bright);
   caret-color: var(--pri);
   font: inherit;
-  padding: 0;
-  min-height: 2lh;
+  padding: 0.2lh 0;
+  min-height: 1.6lh;
   max-height: 8lh;
   outline: none;
   field-sizing: content;
