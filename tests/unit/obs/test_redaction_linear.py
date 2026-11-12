@@ -12,20 +12,25 @@ from taos.dashboard.apijson import redact_text, safe_clip, safe_text
 from taos.obs.logging import redact
 from taos.obs.redaction import redact_log
 
-ADVERSARIAL = {
-    "a.": "a." * 8000,
-    "a-": "a-" * 8000,
-    "underscores": "_" * 16000,
-    "alnum": "a" * 16000 + "!",
-    "urls": " ".join(f"https://h{i}.example.com/v1/p{i}/x?y={i}" for i in range(800)),
-    "ips": " ".join(f"10.0.{i % 255}.{i % 7}:80" for i in range(2000)),
-    "colons": "a:" * 8000,
-    "slashes": "/a" * 8000,
-    "equals": "secret=" * 2000,
-    "quotes": '"password": "' * 1500,
-    "mixed": "x-api-key_" * 1600,
-    "hex": "0x" + "f" * 15998,
-    "query": "?" + "&token=" * 2000,
+# Pembangun masukan adversarial: `n` = jumlah pengulangan; angka kedua = ukuran yang diuji, ~
+# 16 KB per masukan (sama dengan versi lama).
+BUILDERS: dict[str, tuple[Callable[[int], str], int]] = {
+    "a.": (lambda n: "a." * n, 8000),
+    "a-": (lambda n: "a-" * n, 8000),
+    "underscores": (lambda n: "_" * n, 16000),
+    "alnum": (lambda n: "a" * n + "!", 16000),
+    "urls": (
+        lambda n: " ".join(f"https://h{i}.example.com/v1/p{i}/x?y={i}" for i in range(n)),
+        800,
+    ),
+    "ips": (lambda n: " ".join(f"10.0.{i % 255}.{i % 7}:80" for i in range(n)), 2000),
+    "colons": (lambda n: "a:" * n, 8000),
+    "slashes": (lambda n: "/a" * n, 8000),
+    "equals": (lambda n: "secret=" * n, 2000),
+    "quotes": (lambda n: '"password": "' * n, 1500),
+    "mixed": (lambda n: "x-api-key_" * n, 1600),
+    "hex": (lambda n: "0x" + "f" * (n - 2), 16000),
+    "query": (lambda n: "?" + "&token=" * n, 2000),
 }
 FUNCS: dict[str, Callable[[str], object]] = {
     "obs.redact": redact,
@@ -36,16 +41,38 @@ FUNCS: dict[str, Callable[[str], object]] = {
 }
 
 
-@pytest.mark.parametrize("func", sorted(FUNCS))
-@pytest.mark.parametrize("name", sorted(ADVERSARIAL))
-def test_redaction_is_linear_on_adversarial_input(func: str, name: str) -> None:
-    text = ADVERSARIAL[name]
-    FUNCS[func](text)  # pemanasan cache regex
-    started = time.perf_counter()
-    FUNCS[func](text)
-    elapsed = time.perf_counter() - started
+# Waktu CPU proses (bukan wall time): xdist menjalankan banyak worker sekaligus, dan antrean CPU
+# menggelembungkan wall time tanpa ada kerja ekstra. Waktu CPU hanya menghitung kerja regex itu
+# sendiri, jadi batasnya tetap ketat. Pola kuadratik lama butuh DETIK pada ukuran ini.
+CPU_CEILING_S = 0.5  # ~25x kasus terburuk di laptop (~20 ms): cukup untuk Raspberry Pi sibuk
+# Linear: 4x masukan ~ 4x kerja; kuadratik ~ 16x. Batas 8x memisahkan keduanya dengan jelas;
+# kelonggaran absolut menyerap derau pengukuran ketika ukuran kecil hanya butuh sub-milidetik.
+GROWTH_LIMIT = 8.0
+GROWTH_SLACK_S = 0.005
+REPEATS = 3
 
-    assert elapsed < 0.1, f"{func} on {name}: {elapsed:.3f}s"
+
+def _cpu_seconds(func: Callable[[str], object], text: str) -> float:
+    func(text)  # pemanasan cache regex
+    best = float("inf")
+    for _ in range(REPEATS):  # minimum: buang lonjakan karena preempsi / GC
+        started = time.process_time()
+        func(text)
+        best = min(best, time.process_time() - started)
+    return best
+
+
+@pytest.mark.parametrize("func", sorted(FUNCS))
+@pytest.mark.parametrize("name", sorted(BUILDERS))
+def test_redaction_is_linear_on_adversarial_input(func: str, name: str) -> None:
+    build, big = BUILDERS[name]
+    small_s = _cpu_seconds(FUNCS[func], build(big // 4))
+    big_s = _cpu_seconds(FUNCS[func], build(big))
+
+    assert big_s < CPU_CEILING_S, f"{func} on {name}: {big_s:.3f}s CPU"
+    assert big_s <= GROWTH_LIMIT * small_s + GROWTH_SLACK_S, (
+        f"{func} on {name}: super-linear growth, {small_s:.4f}s -> {big_s:.4f}s CPU for 4x input"
+    )
 
 
 def test_very_long_text_is_redacted_in_bounded_chunks() -> None:
