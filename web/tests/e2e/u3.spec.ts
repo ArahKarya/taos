@@ -56,7 +56,7 @@ test("kill: status bar -> confirm -> outcome -> banner, then resume with reason"
   await expect(page.getByTestId("outcome-bar")).toContainText("Kill switch aktif");
 
   await page.getByTestId("kill-row-global").getByRole("button", { name: /Resume/ }).click();
-  const r = dialog(page, /RESUME · SEMUA VENUE/);
+  const r = dialog(page, /RESUME · GLOBAL \+ SEMUA VENUE/);
   await typeName(r, "demo");
   await expect(r.getByRole("button", { name: "Resume trading" })).toBeDisabled();
   await r.getByLabel(/^alasan$/).fill("false alarm, checked");
@@ -105,25 +105,31 @@ test("panic: cancel sends nothing; confirm on a live_micro venue shows the live 
   d = dialog(page, /PANIC · VENUE hl/);
   await typeName(d, "hl-micro");
   await d.getByRole("button", { name: "Jalankan panic" }).click();
-  await expectOk(d, /Panic berjalan/);
+  await expectOk(d, /Panic dijalankan/);
+  await expect(d.getByTestId("panic-remaining")).toContainText("BELUM tertutup");
   await closeDialog(page, d);
   await expect(row.getByText("[PANIC]")).toBeVisible();
   expect(problems).toEqual([]);
 });
 
-test("resume refused by the loss-limit rule is disabled with the rule's text", async ({ page }) => {
+test("resume of a loss-limit kill states the CLI rule and reports loss_limit_trip", async ({ page }) => {
+  const problems = watchConsole(page);
   await open(page);
   await go(page, "/risiko/hl-micro");
-  await expect(page.getByTestId("kill-row-hl")).toContainText(/Server menolak resume sampai/);
+  await expect(page.getByTestId("kill-row-hl")).toContainText(/R15/);
   await page.getByTestId("kill-row-hl").getByRole("button", { name: /Resume/ }).click();
   const d = dialog(page, /RESUME · VENUE hl/);
+  await expect(d.getByText(/Kill ini dari batas rugi \(R15\/R16\)/)).toBeVisible();
   await typeName(d, "hl-micro");
-  await d.getByLabel(/^alasan$/).fill("want to trade");
   await expect(d.getByRole("button", { name: "Resume trading" })).toBeDisabled();
-  await expect(d.getByText(/batas rugi \(R15\/R16\)/)).toBeVisible();
+  await d.getByLabel(/^alasan$/).fill("loss reviewed, limits unchanged");
   await noHorizontalOverflow(page);
-  await page.keyboard.press("Escape");
-  expect(posts).toEqual([]);
+  await d.getByRole("button", { name: "Resume trading" }).click();
+  await expectOk(d, /Kill switch dimatikan/);
+  await expect(d.getByTestId("loss-limit-note")).toBeVisible();
+  await closeDialog(page, d);
+  await expect(page.getByTestId("kill-row-hl")).toContainText("[OFF ]");
+  expect(problems).toEqual([]);
 });
 
 test("strategy pause / continue and a backtest from start to result, plus cancel", async ({ page }) => {
@@ -136,13 +142,13 @@ test("strategy pause / continue and a backtest from start to result, plus cancel
   await d.getByRole("button", { name: "Jeda strategi" }).click();
   await expectOk(d, /Strategi dijeda/);
   await closeDialog(page, d);
-  await expect(page.locator("#strategy-control")).toContainText("[DIJEDA]");
+  await expect(page.locator("#strategy-control")).toContainText("Status watch");
   await page.getByRole("button", { name: "Lanjutkan strategi…" }).click();
   d = dialog(page, /LANJUTKAN STRATEGI · momentum/);
+  await expect(d.getByLabel(/^alasan$/)).toHaveCount(0);
   await typeName(d, "demo");
-  await d.getByLabel(/^alasan$/).fill("regime is back");
   await d.getByRole("button", { name: "Lanjutkan strategi" }).click();
-  await expectOk(d, /Strategi dilanjutkan/);
+  await expectOk(d, /Strategi aktif lagi/);
   await closeDialog(page, d);
 
   await page.getByRole("button", { name: "Mulai backtest…" }).click();
@@ -153,7 +159,7 @@ test("strategy pause / continue and a backtest from start to result, plus cancel
   const job = page.getByTestId("backtest-job").first();
   await expect(job).toContainText(/\[(ANTRE|JALAN)\]/);
   await expect(job).toContainText("[DONE]", { timeout: 20_000 });
-  await expect(job).toContainText("profit factor");
+  await expect(job).toContainText("max drawdown");
   await expect(page.getByText(/tidak disimpan/)).toHaveCount(0);
 
   await page.getByRole("button", { name: "Mulai backtest…" }).click();
@@ -162,14 +168,14 @@ test("strategy pause / continue and a backtest from start to result, plus cancel
   await page.getByTestId("backtest-job").first().getByRole("button", { name: "Hentikan job…" }).click();
   d = dialog(page, /HENTIKAN BACKTEST/);
   await d.getByRole("button", { name: "Hentikan job", exact: true }).click();
-  await expectOk(d, /Backtest dibatalkan/);
+  await expectOk(d, /Backtest dihentikan/);
   await closeDialog(page, d);
   await expect(page.getByTestId("backtest-job").first()).toContainText("[BATAL]");
   await noHorizontalOverflow(page);
   expect(problems).toEqual([]);
 });
 
-test("pipeline run, memory accept/reject, fee waiver; outcome links to the audit row", async ({ page }) => {
+test("pipeline run, memory accept/reject; outcome links to the audit row; fee waiver stays CLI", async ({ page }) => {
   const problems = watchConsole(page);
   await open(page);
   await go(page, "/riset/demo");
@@ -178,12 +184,13 @@ test("pipeline run, memory accept/reject, fee waiver; outcome links to the audit
   await d.getByRole("button", { name: "Jalankan pipeline" }).click();
   await expectOk(d, /Run pipeline masuk antrean/);
   await closeDialog(page, d);
-  await expect(page).toHaveURL(/run=run-u3-/);
+  await expect(page).toHaveURL(/run=p-[0-9a-f]+/);
 
   await go(page, "/agent/demo");
   await expect(page.getByTestId("proposal")).toHaveCount(2);
   await page.getByTestId("proposal").first().getByRole("button", { name: "Terima…" }).click();
-  d = dialog(page, /TERIMA USULAN MEMORI/);
+  d = dialog(page, /TERIMA USULAN MEMORI #4/);
+  await expect(d.getByText("a1b2c3").first()).toBeVisible();
   await d.getByRole("button", { name: "Terima" }).click();
   await expectOk(d, /Usulan memori diterima/);
   await closeDialog(page, d);
@@ -195,20 +202,19 @@ test("pipeline run, memory accept/reject, fee waiver; outcome links to the audit
   await closeDialog(page, d);
   await expect(page.getByText("Tidak ada usulan yang menunggu keputusan.")).toBeVisible();
 
-  await go(page, "/risiko/demo");
-  await page.locator("#fees").getByRole("button", { name: "Bebaskan fee…" }).click();
-  d = dialog(page, /BEBASKAN FEE/);
-  await typeName(d, "demo");
-  await d.getByLabel(/^alasan$/).fill("RPC history pruned");
-  await d.getByRole("button", { name: "Bebaskan fee" }).click();
-  await expectOk(d, /Fee dibebaskan/);
-  await d.getByRole("link", { name: /lihat audit/ }).click();
-  await expect(page).toHaveURL(/\/audit\/demo\?id=tx_fee_waiver/);
+  // The outcome line under the status bar links to the audit row of the last action.
+  await page.getByTestId("outcome-bar").getByRole("link", { name: /lihat audit/ }).click();
+  await expect(page).toHaveURL(/\/audit\/demo\?id=web_action/);
   await expect(page.locator("#audit button[aria-expanded='true']").first()).toBeVisible();
+
+  // Fee waiver is CLI-only (needs taos run stopped): an instruction, not a button.
+  await go(page, "/risiko/demo");
+  await expect(page.locator("#fees")).toContainText("taos dex waive-fee");
+  await expect(page.locator("#fees").getByRole("button")).toHaveCount(0);
   expect(problems).toEqual([]);
 });
 
-test("operator chat streams a reply; works without horizontal scroll", async ({ page }) => {
+test("operator chat: the reply arrives by long-poll; works without horizontal scroll", async ({ page }) => {
   const problems = watchConsole(page);
   await open(page);
   await go(page, "/agent/demo");
@@ -217,6 +223,7 @@ test("operator chat streams a reply; works without horizontal scroll", async ({ 
   await box.fill("ringkas posisi");
   await box.press("Enter");
   await expect(page.locator("#chat .cursor-block")).toBeVisible();
+  await expect(page.getByRole("log", { name: "Chat operator" })).toContainText(/agent mengerjakan/);
   await expect(page.getByRole("log", { name: "Chat operator" })).toContainText(/Diterima: "ringkas posisi"\. Untuk demo/, { timeout: 10_000 });
   await expect(page.getByRole("button", { name: "Kirim" })).toBeVisible({ timeout: 10_000 });
   await noHorizontalOverflow(page);

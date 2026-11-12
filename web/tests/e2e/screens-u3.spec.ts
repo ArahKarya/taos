@@ -47,7 +47,7 @@ for (const { scheme, vp, size } of SHOTS) {
     const resume = page.getByRole("dialog", { name: /RESUME/ });
     await resume.getByLabel(/ketik nama profil/).fill("hl-micro");
     await resume.getByLabel(/^alasan$/).fill("loss reviewed");
-    await shoot(page, `32-resume-blocked-${tag}`);
+    await shoot(page, `32-resume-loss-rule-${tag}`);
     await page.keyboard.press("Escape");
 
     // Kill outcome on paper profile: dialog outcome + outcome bar + banner.
