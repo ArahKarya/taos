@@ -145,7 +145,7 @@ def test_unknown_login_is_403_and_audited(r: Rig) -> None:
 
 
 def test_no_whois_is_403_identity_unavailable(r: Rig) -> None:
-    r.api.answers.clear()  # tailscaled tidak mengenal peer ini
+    r.api.clear()  # tailscaled tidak mengenal peer ini
 
     response = _kill(r)
 
