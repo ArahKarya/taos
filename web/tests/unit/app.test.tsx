@@ -96,7 +96,7 @@ describe("decisions view", () => {
     await user.click(rejected as HTMLElement);
     expect(rejected).toHaveAttribute("aria-expanded", "true");
     const list = screen.getByRole("list", { name: "Pemeriksaan" });
-    expect(within(list).getAllByRole("listitem")).toHaveLength(19);
+    expect(within(list).getAllByRole("listitem")).toHaveLength(21);
     expect(screen.getByText(/Kenapa ditolak/)).toBeInTheDocument();
   });
 

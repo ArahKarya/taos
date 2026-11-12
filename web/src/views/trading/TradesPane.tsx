@@ -4,20 +4,13 @@ import type { Trade, TradeState } from "../../api/types";
 import { s } from "../../i18n";
 import { fmtNum, fmtPrice } from "../../lib/decimal";
 import { fmtAgeSeconds, fmtDateTime } from "../../lib/time";
-import { FilterInput, Segmented } from "../../ui/FilterInput";
+import { Segmented } from "../../ui/FilterInput";
 import { Pane } from "../../ui/Pane";
 import { Signed } from "../../ui/Signed";
 import { Empty, ErrorState, Skeleton } from "../../ui/States";
 import { Table, type Column } from "../../ui/Table";
 import { LoadMore } from "./DecisionsPane";
 import { SideText } from "./PositionsPane";
-
-export function tradeMatches(t: Trade, query: string): boolean {
-  const q = query.trim().toLowerCase();
-  if (!q) return true;
-  const hay = `${t.symbol} ${t.venue} ${t.strategy ?? ""} ${t.side}`.toLowerCase();
-  return q.split(/\s+/).every((part) => hay.includes(part));
-}
 
 function duration(t: Trade): string {
   if (!t.opened_at || !t.closed_at) return "-";
@@ -40,17 +33,44 @@ function columns(base: string): Column<Trade>[] {
       render: (t) => (t.fees.length ? <span className="text-muted">{t.fees.map((f) => `${fmtNum(f.amount)} ${f.asset}`).join(" + ")}</span> : <span className="text-muted">-</span>),
     },
     { key: "dur", label: "durasi", num: true, render: (t) => <span className="text-muted">{duration(t)}</span> },
-    { key: "strategy", label: "strategi", render: (t) => t.strategy ?? <span className="text-muted">-</span> },
+    { key: "strategy", label: "strategi", empty: (t) => t.strategy === null, render: (t) => t.strategy ?? <span className="text-muted">-</span> },
   ];
 }
 
-export function TradesPane({ profile, base }: { profile: string; base: string }) {
+interface SelectProps {
+  label: string;
+  value: string;
+  allLabel: string;
+  options: readonly string[];
+  onChange: (v: string) => void;
+}
+
+/** Native select styled as a TUI field: keyboard and touch work everywhere. */
+function FilterSelect({ label, value, allLabel, options, onChange }: SelectProps) {
+  return (
+    <label className="flex items-center gap-1">
+      <span className="text-muted">{label}</span>
+      <select className="tui-input min-h-[2lh] md:min-h-[1.5lh]" value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">{allLabel}</option>
+        {options.map((o) => (
+          <option key={o} value={o}>
+            {o}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+export function TradesPane({ profile, base, symbols, strategies }: { profile: string; base: string; symbols: readonly string[]; strategies: readonly string[] }) {
   const [state, setState] = useState<TradeState>("closed");
-  const [filter, setFilter] = useState("");
-  const q = useTrades(profile, state);
-  const all = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
-  const rows = useMemo(() => all.filter((t) => tradeMatches(t, filter)), [all, filter]);
+  const [symbol, setSymbol] = useState("");
+  const [strategy, setStrategy] = useState("");
+  // Server-side exact-match filters (contract 3.7): pagination stays correct.
+  const q = useTrades(profile, state, { symbol: symbol || undefined, strategy: strategy || undefined });
+  const rows = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
   const cols = useMemo(() => columns(base), [base]);
+  const filtered = symbol !== "" || strategy !== "";
   return (
     <Pane title={s.trading.trades} id="trades">
       <div className="mb-[0.25lh] flex flex-wrap items-center gap-x-2 gap-y-[0.25lh]">
@@ -64,14 +84,26 @@ export function TradesPane({ profile, base }: { profile: string; base: string })
             { value: "all", label: s.trading.state.all },
           ]}
         />
-        <FilterInput value={filter} onChange={setFilter} label={`${s.common.filter} ${s.trading.trades}`} />
+        <FilterSelect label="simbol" value={symbol} allLabel={s.trading.allSymbols} options={symbols} onChange={setSymbol} />
+        <FilterSelect label="strategi" value={strategy} allLabel={s.trading.allStrategies} options={strategies} onChange={setStrategy} />
+        {filtered ? (
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setSymbol("");
+              setStrategy("");
+            }}
+          >
+            {s.common.clear}
+          </button>
+        ) : null}
       </div>
       {q.isPending ? <Skeleton lines={5} width={80} /> : null}
       {q.error && !q.data ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
-      {q.data && all.length === 0 ? <Empty>{s.trading.tradesEmpty}</Empty> : null}
-      {q.data && all.length > 0 && rows.length === 0 ? <Empty>{s.trading.tradesFilteredEmpty}</Empty> : null}
+      {q.data && rows.length === 0 ? <Empty>{filtered ? s.trading.tradesFilteredEmpty : s.trading.tradesEmpty}</Empty> : null}
       {rows.length > 0 ? <Table caption={s.trading.trades} columns={cols} rows={rows} rowKey={(t) => t.id} /> : null}
-      <LoadMore loaded={rows.length} total={all.length} hasMore={!!q.hasNextPage} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} filtered={filter.length > 0} />
+      <LoadMore loaded={rows.length} total={rows.length} hasMore={!!q.hasNextPage} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} filtered={false} />
     </Pane>
   );
 }

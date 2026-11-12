@@ -77,7 +77,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
       if (vp === "desktop") {
         await page.goto("/app/");
         await page.keyboard.press("Control+k");
-        await page.getByRole("combobox").fill("profil");
+        await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").fill("profil");
         await shoot(page, `09-palette-${scheme}-${vp}`, false);
         await page.keyboard.press("Escape");
         await page.keyboard.press("?");

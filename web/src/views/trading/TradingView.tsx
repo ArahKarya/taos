@@ -4,15 +4,18 @@ import { useCurrentProfile } from "../../app/profile";
 import { s } from "../../i18n";
 import { ModeBadge } from "../../ui/ModeBadge";
 import { Empty, ErrorState, Skeleton } from "../../ui/States";
-import { ChartPane } from "./ChartPane";
+import { CHART_TIMEFRAMES, ChartPane } from "./ChartPane";
 import { DecisionsPane } from "./DecisionsPane";
 import { OrdersPane } from "./OrdersPane";
 import { PositionsPane } from "./PositionsPane";
 import { TradesPane } from "./TradesPane";
 
-/** Symbols worth charting: open positions first, then what the daemon quotes, then strategy symbols. */
+/**
+ * Symbols worth charting: what the daemon quotes first (its candle cache can only hold those),
+ * then open positions, then strategy symbols.
+ */
 export function chartSymbols(positions: readonly string[], quotes: readonly string[], strategies: readonly string[]): string[] {
-  return [...new Set([...positions, ...quotes, ...strategies])];
+  return [...new Set([...quotes, ...positions, ...strategies])];
 }
 
 function Trading({ profile }: { profile: string }) {
@@ -23,7 +26,7 @@ function Trading({ profile }: { profile: string }) {
   const positions = useMemo(() => positionsQ.data?.items ?? [], [positionsQ.data]);
   const strategies = useMemo(() => strategiesQ.data?.items ?? [], [strategiesQ.data]);
   const [picked, setPicked] = useState<string | null>(null);
-  const [timeframe, setTimeframe] = useState("1h");
+  const [pickedTf, setTimeframe] = useState<string | null>(null);
   const symbols = useMemo(
     () =>
       chartSymbols(
@@ -34,6 +37,9 @@ function Trading({ profile }: { profile: string }) {
     [positions, ov.data, strategies],
   );
   const symbol = picked ?? symbols[0] ?? null;
+  // Default to the timeframe the active strategy trades: that is what the daemon caches.
+  const strategyTf = strategies.find((st) => st.status === "active" && (CHART_TIMEFRAMES as readonly string[]).includes(st.timeframe))?.timeframe;
+  const timeframe = pickedTf ?? strategyTf ?? "1h";
   const base = ov.data?.data.base_currency ?? "";
 
   if (ov.isPending) return <Skeleton lines={8} />;
@@ -59,7 +65,7 @@ function Trading({ profile }: { profile: string }) {
         />
         <DecisionsPane profile={profile} />
       </div>
-      <TradesPane profile={profile} base={base} />
+      <TradesPane profile={profile} base={base} symbols={symbols} strategies={strategies.map((st) => st.name)} />
     </div>
   );
 }

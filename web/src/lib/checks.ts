@@ -22,10 +22,12 @@ export function decisiveCheck(d: Decision): RiskCheck | null {
   return d.checks.find((c) => c.check === d.failed_check) ?? d.checks.find((c) => c.status === "failed") ?? null;
 }
 
-/** The engine runs R1..R19 in order; sort defensively in case rows arrive out of order. */
-export function orderedChecks(checks: readonly RiskCheck[]): RiskCheck[] {
-  const n = (c: RiskCheck) => Number.parseInt(c.check.replace(/^R/, ""), 10) || 99;
-  return [...checks].sort((a, b) => n(a) - n(b));
+/**
+ * Checks exactly in engine order, as the API sends them. The real engine interleaves non-R
+ * gates (SANITY, COOLDOWN) with R1..R19, so this must not re-sort by number.
+ */
+export function orderedChecks(checks: readonly RiskCheck[]): readonly RiskCheck[] {
+  return checks;
 }
 
 /** Free-text filter used by `/` on the decisions list. */

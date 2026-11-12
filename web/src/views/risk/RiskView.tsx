@@ -1,24 +1,30 @@
-import { useOverview, useRisk } from "../../api/queries";
-import type { RiskLimit } from "../../api/types";
+import { useKillHistory, useOverview, useRisk } from "../../api/queries";
+import type { KillEvent, RiskLimit } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
 import { checkName, padCheck, s } from "../../i18n";
-import { fmtNum, isDecimal } from "../../lib/decimal";
+import { fmtNum, fmtPct, isDecimal, normalize } from "../../lib/decimal";
 import { Meter } from "../../ui/Meter";
 import { ModeBadge } from "../../ui/ModeBadge";
 import { Pane } from "../../ui/Pane";
-import { Empty, NotAvailable, QueryView } from "../../ui/States";
+import { Empty, ErrorState, QueryView, Skeleton } from "../../ui/States";
+import { fmtDateTime } from "../../lib/time";
+import { LoadMore } from "../trading/DecisionsPane";
 import { Table, type Column } from "../../ui/Table";
 import { Tag } from "../../ui/Tag";
 
-const UNIT: Record<string, string> = { pct: "%", quote: " quote", usd: " USD", x: "x", s: " s", count: "", bool: "" };
+const UNIT: Record<string, string> = { pct: "%", quote: " quote", usd: " USD", x: "x", s: " s", count: "", bool: "", value: "" };
 
-export function limitText(value: string, unit: string): string {
+export function limitText(value: string | null, unit: string): string {
+  if (value === null) return "-";
   if (unit === "bool") return value === "true" ? s.common.yes : value === "false" ? s.common.no : value;
   if (!isDecimal(value)) return value;
-  return `${fmtNum(value)}${UNIT[unit] ?? ` ${unit}`}`;
+  // Usage percentages arrive unrounded ("4.9545454545..."); two decimals are plenty for a meter.
+  const shown = unit === "pct" ? normalize(fmtPct(value, 2).replace("%", "").replace(/,/g, "")) : value;
+  return `${fmtNum(shown)}${UNIT[unit] ?? ` ${unit}`}`;
 }
 
 function Usage({ l }: { l: RiskLimit }) {
+  if (l.value === null) return <span className="text-muted">{s.risk.notSet}</span>;
   if (l.used === null || l.unit === "bool") {
     return <span className="text-muted">{l.note ?? (l.unit === "bool" ? "" : s.risk.notComputable)}</span>;
   }
@@ -40,6 +46,33 @@ const columns: Column<RiskLimit>[] = [
   { key: "value", label: "batas", num: true, render: (l) => <span className="text-bright">{limitText(l.value, l.unit)}</span> },
   { key: "used", label: s.risk.usage, render: (l) => <Usage l={l} /> },
 ];
+
+const killColumns: Column<KillEvent>[] = [
+  { key: "at", label: "waktu", render: (k) => <time dateTime={k.at} className="text-muted">{fmtDateTime(k.at, true)}</time> },
+  {
+    key: "action",
+    label: "aksi",
+    primary: true,
+    render: (k) => (k.action === "on" ? <span className="tag tag-danger">[{k.mode.toUpperCase()} ON]</span> : <span className="tag tag-ok">[{k.mode.toUpperCase()} OFF]</span>),
+  },
+  { key: "scope", label: "cakupan", render: (k) => (k.scope === "global" ? s.risk.global : `${s.risk.venue} ${k.venue ?? "?"}`) },
+  { key: "trigger", label: "pemicu", render: (k) => <span className={/^R\d+$/.test(k.trigger) ? "text-pri" : ""}>{k.trigger}{/^R\d+$/.test(k.trigger) ? ` ${checkName(k.trigger)}` : ""}</span> },
+  { key: "actor", label: "aktor", render: (k) => <span className="text-muted">{k.actor}</span> },
+];
+
+function KillHistory({ profile }: { profile: string }) {
+  const q = useKillHistory(profile);
+  const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
+  return (
+    <Pane title={s.risk.killHistory} id="kill-history">
+      {q.isPending ? <Skeleton lines={3} width={60} /> : null}
+      {q.error && !q.data ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
+      {q.data && rows.length === 0 ? <Empty>{s.risk.killHistoryEmpty}</Empty> : null}
+      {rows.length > 0 ? <Table caption={s.risk.killHistory} columns={killColumns} rows={rows} rowKey={(k) => k.id} /> : null}
+      <LoadMore loaded={rows.length} total={rows.length} hasMore={!!q.hasNextPage} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} filtered={false} />
+    </Pane>
+  );
+}
 
 function Risk({ profile }: { profile: string }) {
   const { pollS } = useCurrentProfile();
@@ -83,10 +116,6 @@ function Risk({ profile }: { profile: string }) {
                     ))}
                 </dl>
                 {!data.kill_switch.active ? <p className="m-0 mt-[0.25lh] text-muted">{s.risk.killOff}</p> : null}
-                <div className="mt-[0.5lh] text-muted" aria-hidden="true">
-                  ── {s.risk.killHistory}
-                </div>
-                <NotAvailable>{s.risk.killHistoryNa}</NotAvailable>
               </div>
             )}
           </QueryView>
@@ -110,6 +139,7 @@ function Risk({ profile }: { profile: string }) {
           </QueryView>
         </Pane>
       </div>
+      <KillHistory profile={profile} />
       <Pane title={s.risk.limits} id="limits" aside={risk.data?.data.config_hash ? <span>{s.risk.configHash} {risk.data.data.config_hash}</span> : null}>
         <QueryView query={risk} lines={6} isEmpty={(r) => r.data.limits.length === 0} empty={s.risk.limitsEmpty}>
           {({ data }) => <Table caption={s.risk.limits} columns={columns} rows={data.limits} rowKey={(l) => `${l.check}-${l.key}`} />}

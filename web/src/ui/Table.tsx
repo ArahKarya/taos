@@ -8,6 +8,8 @@ export interface Column<T> {
   /** The record's title line when the table is stacked on a phone. */
   primary?: boolean;
   hideStacked?: boolean;
+  /** When every row is empty for this column, the column is dropped (keeps tables narrow). */
+  empty?: (row: T) => boolean;
   render: (row: T) => ReactNode;
 }
 
@@ -25,7 +27,8 @@ interface TableProps<T> {
  * Aligned monospace columns with a header rule. j/k/arrows move the row cursor, Enter selects.
  * Below 56rem the same DOM reflows into stacked `label  value` records (see .tbl-stack).
  */
-export function Table<T>({ caption, columns, rows, rowKey, selectedKey, onSelect, rowClass }: TableProps<T>) {
+export function Table<T>({ caption, columns: allColumns, rows, rowKey, selectedKey, onSelect, rowClass }: TableProps<T>) {
+  const columns = allColumns.filter((c) => !c.empty || rows.some((r) => !c.empty?.(r)));
   const cursor = useListCursor(rows.length, onSelect ? (i) => rows[i] && onSelect(rows[i]) : undefined);
   return (
     <div className="tbl-scroll" onKeyDown={cursor.onKeyDown}>

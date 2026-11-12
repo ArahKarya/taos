@@ -27,14 +27,14 @@ test("open → overview → trading → decision → theme → palette (tailnet,
   await row.click();
   await expect(row).toHaveAttribute("aria-expanded", "true");
   await expect(decisions.getByText(/Kenapa ditolak/).first()).toBeVisible();
-  await expect(decisions.getByRole("list", { name: "Pemeriksaan" }).first().getByRole("listitem")).toHaveCount(19);
+  await expect(decisions.getByRole("list", { name: "Pemeriksaan" }).first().getByRole("listitem")).toHaveCount(21);
 
   // Theme toggle
   const before = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
   if (isMobile) {
     await page.getByRole("button", { name: /Lainnya/ }).click();
-    await page.getByRole("combobox").fill("ganti tema");
-    await page.getByRole("combobox").press("Enter");
+    await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").fill("ganti tema");
+    await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").press("Enter");
   } else {
     await page.keyboard.press("t");
   }
@@ -48,8 +48,8 @@ test("open → overview → trading → decision → theme → palette (tailnet,
   }
   const palette = page.getByRole("dialog", { name: "Palet perintah" });
   await expect(palette).toBeVisible();
-  await page.getByRole("combobox").fill("risiko");
-  await page.getByRole("combobox").press("Enter");
+  await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").fill("risiko");
+  await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").press("Enter");
   await expect(page).toHaveURL(/\/app\/risiko\/demo$/);
   await expect(page.getByRole("heading", { name: "Batas risiko" })).toBeVisible();
 

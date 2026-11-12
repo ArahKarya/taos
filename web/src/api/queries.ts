@@ -74,10 +74,10 @@ export function useFills(profile: string, limit = 20) {
   return useQuery({ queryKey: qk.fills(profile), queryFn: () => api.fills(profile, { limit }), refetchInterval: TABLE_REFRESH_MS });
 }
 
-export function useTrades(profile: string, state: TradeState, limit = 25) {
+export function useTrades(profile: string, state: TradeState, filters: { symbol?: string; strategy?: string } = {}, limit = 25) {
   return useInfiniteQuery({
-    queryKey: qk.trades(profile, state),
-    queryFn: ({ pageParam }) => api.trades(profile, state, { cursor: pageParam, limit }),
+    queryKey: qk.trades(profile, state, filters.symbol, filters.strategy),
+    queryFn: ({ pageParam }) => api.trades(profile, state, { cursor: pageParam, limit, ...filters }),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
   });
@@ -90,6 +90,16 @@ export function useDecisions(profile: string, outcome: Outcome | "all", limit = 
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.nextCursor,
     refetchInterval: TABLE_REFRESH_MS,
+  });
+}
+
+export function useKillHistory(profile: string, limit = 20) {
+  return useInfiniteQuery({
+    queryKey: qk.kill(profile),
+    queryFn: ({ pageParam }) => api.killSwitch(profile, { cursor: pageParam, limit }),
+    initialPageParam: null as string | null,
+    getNextPageParam: (last) => last.nextCursor,
+    refetchInterval: 30_000,
   });
 }
 

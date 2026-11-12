@@ -55,9 +55,3 @@ export function severityTag(severity: Severity | string): TagKind {
 export function severityRank(severity: Severity | string): number {
   return severity === "critical" ? 0 : severity === "warning" ? 1 : 2;
 }
-
-/** The last quote price the daemon holds for a symbol (used as the mark in the positions table). */
-export function markFor(md: MarketData | undefined, symbol: string): string | null {
-  const q = md?.quotes.find((x) => x.symbol === symbol);
-  return q?.last ?? null;
-}

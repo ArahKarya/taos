@@ -16,8 +16,9 @@ function Line({ item, showProfile }: { item: ActivityItem; showProfile: boolean 
   if (item.kind === "fill") {
     const f = item.fill;
     return (
-      <li className="flex flex-wrap gap-x-1">
+      <li className="grid grid-cols-[9ch_minmax(0,1fr)]">
         {time}
+        <span className="flex flex-wrap gap-x-1">
         {who}
         <span className="tag tag-info">FILL </span>
         <span className={f.side === "buy" ? "up" : "down"}>{f.side.padEnd(4, " ")}</span>
@@ -26,6 +27,7 @@ function Line({ item, showProfile }: { item: ActivityItem; showProfile: boolean 
         <span className="text-muted">@</span>
         <span className="text-bright">{fmtPrice(f.price, f.symbol)}</span>
         <span className="text-muted">{f.role}</span>
+        </span>
       </li>
     );
   }
@@ -33,8 +35,9 @@ function Line({ item, showProfile }: { item: ActivityItem; showProfile: boolean 
   const rejected = d.outcome === "rejected";
   const failed = d.checks.find((c) => c.check === d.failed_check);
   return (
-    <li className="flex flex-wrap gap-x-1">
+    <li className="grid grid-cols-[9ch_minmax(0,1fr)]">
       {time}
+      <span className="flex flex-wrap gap-x-1">
       {who}
       <span className={`tag ${rejected ? "tag-fail" : "tag-ok"}`}>{rejected ? s.trading.rejected : s.trading.approved}</span>
       {rejected && d.failed_check ? <span className="text-loss font-bold">{d.failed_check}</span> : null}
@@ -42,6 +45,7 @@ function Line({ item, showProfile }: { item: ActivityItem; showProfile: boolean 
       <span className="text-bright">{fmtNum(d.intent.qty)}</span>
       <span>{d.intent.symbol}</span>
       {rejected && failed?.detail ? <span className="min-w-0 text-muted">{failed.detail}</span> : null}
+      </span>
     </li>
   );
 }

@@ -171,6 +171,20 @@ export interface Position {
   strategy: string | null;
   opened_at: Iso | null;
   updated_at: Iso | null;
+  /** Daemon quote `last` for this symbol on the same venue, only when fresh (R4); else null. */
+  mark_price: Dec | null;
+  mark_age_s: number | null;
+}
+
+export interface KillEvent {
+  id: string;
+  scope: "global" | "venue";
+  venue: string | null;
+  mode: KillLevel;
+  action: "on" | "off";
+  trigger: string;
+  actor: string;
+  at: Iso;
 }
 
 export interface Order {
@@ -356,7 +370,8 @@ export type LimitUnit = "pct" | "quote" | "usd" | "x" | "s" | "count" | "bool";
 export interface RiskLimit {
   key: string;
   check: string;
-  value: string;
+  /** null when the limit is not set in the config. */
+  value: string | null;
   unit: LimitUnit | string;
   used: string | null;
   note: string | null;

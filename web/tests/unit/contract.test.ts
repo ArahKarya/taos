@@ -52,6 +52,7 @@ const ROUTES: Record<string, string> = {
   pipeline: "/api/v1/profiles/demo/pipeline",
   llm_costs: "/api/v1/profiles/demo/llm-costs",
   risk: "/api/v1/profiles/demo/risk",
+  kill_switch: "/api/v1/profiles/hl-micro/kill-switch",
   candles: "/api/v1/profiles/demo/candles?symbol=BTC/USDT&timeframe=1h",
 };
 

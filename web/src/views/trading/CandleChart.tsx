@@ -19,8 +19,10 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Candle, CandleSeries, Position } from "../../api/types";
 import { usePrefs } from "../../app/prefs";
-import { fmtNum, fmtPrice } from "../../lib/decimal";
+import Big from "big.js";
+import { fmtNum, fmtPrice, toBig } from "../../lib/decimal";
 import { fmtDateTime } from "../../lib/time";
+import { s } from "../../i18n";
 
 function css(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -55,6 +57,24 @@ function snap(candles: readonly Candle[], iso: string): UTCTimestamp | null {
     else break;
   }
   return found;
+}
+
+/** True when a price lies within the candle range widened by one range on each side. */
+function inRange(candles: readonly Candle[]): (price: string) => boolean {
+  let lo: Big | null = null;
+  let hi: Big | null = null;
+  for (const c of candles) {
+    const l = toBig(c.low);
+    const h = toBig(c.high);
+    if (l && (lo === null || l.lt(lo))) lo = l;
+    if (h && (hi === null || h.gt(hi))) hi = h;
+  }
+  return (price) => {
+    const p = toBig(price);
+    if (!p || lo === null || hi === null) return false;
+    const span = hi.minus(lo);
+    return p.gte(lo.minus(span)) && p.lte(hi.plus(span));
+  };
 }
 
 function themeOptions() {
@@ -150,14 +170,16 @@ export default function CandleChart({ series, position }: Props) {
     }
     markers.sort((a, b) => (a.time as number) - (b.time as number));
     const plugin = createSeriesMarkers(s, markers);
+    // Price lines far outside the candles would squash or mislabel the axis; list them instead.
+    const visible = inRange(series.candles);
     const lines = [
       ...series.markers
-        .filter((m) => m.kind === "stop")
+        .filter((m) => m.kind === "stop" && visible(m.price))
         .map((m) => s.createPriceLine({ price: geom(m.price), color: css("--loss"), lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelVisible: true, title: "stop" })),
-      ...(position?.avg_entry
+      ...(position?.avg_entry && visible(position.avg_entry)
         ? [s.createPriceLine({ price: geom(position.avg_entry), color: css("--pri"), lineStyle: LineStyle.Dotted, lineWidth: 1, axisLabelVisible: true, title: `entry ${position.side}` })]
         : []),
-      ...(position?.liquidation_price
+      ...(position?.liquidation_price && visible(position.liquidation_price)
         ? [s.createPriceLine({ price: geom(position.liquidation_price), color: css("--warn"), lineStyle: LineStyle.SparseDotted, lineWidth: 1, axisLabelVisible: true, title: "liq" })]
         : []),
     ];
@@ -173,6 +195,11 @@ export default function CandleChart({ series, position }: Props) {
   }, [series, position, prefs.scheme]);
 
   const shown = hover ?? last;
+  const visible = useMemo(() => inRange(series.candles), [series.candles]);
+  const offRange = [
+    ...series.markers.filter((m) => m.kind === "stop" && !visible(m.price)).map((m) => `stop ${fmtPrice(m.price, series.symbol)}`),
+    ...(position?.avg_entry && !visible(position.avg_entry) ? [`entry ${fmtPrice(position.avg_entry, series.symbol)}`] : []),
+  ];
   return (
     <div>
       <div className="flex flex-wrap gap-x-2 text-muted" aria-live="off">
@@ -199,6 +226,11 @@ export default function CandleChart({ series, position }: Props) {
           </>
         ) : null}
       </div>
+      {offRange.length ? (
+        <p className="m-0 text-muted">
+          <span className="text-warn">⚠</span> {s.trading.offRange}: {offRange.join(" · ")}
+        </p>
+      ) : null}
       <div ref={box} className="h-[22lh] w-full md:h-[24lh]" role="img" aria-label={`Grafik candle ${series.symbol} ${series.timeframe}, ${series.candles.length} candle`} />
     </div>
   );

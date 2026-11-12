@@ -8,6 +8,7 @@ import type {
   EquityPoint,
   Fill,
   Job,
+  KillEvent,
   LlmCosts,
   Order,
   Overview,
@@ -27,6 +28,7 @@ const HOUR = 60 * MIN;
 
 export interface ProfileData {
   def: ProfileDef;
+  kills: KillEvent[];
   equity: EquityPoint[];
   positions: Position[];
   orders: Order[];
@@ -85,6 +87,9 @@ function positions(def: ProfileDef, now: number): Position[] {
       strategy: def.strategies[i % def.strategies.length] ?? null,
       opened_at: iso(now - (5 + i * 7) * HOUR),
       updated_at: iso(now - 20_000),
+      // perp profile: no fresh same-venue quote for the second symbol, as the API reports it
+      mark_price: perp && i === 1 ? null : sym.price,
+      mark_age_s: perp && i === 1 ? null : 2,
     };
   });
 }
@@ -158,7 +163,8 @@ function trades(def: ProfileDef, now: number): { trades: Trade[]; fills: Fill[] 
   return { trades: out, fills };
 }
 
-export const CHECK_IDS = Array.from({ length: 19 }, (_, i) => `R${i + 1}`);
+/** Engine order as the real RiskEngine records it: SANITY first, COOLDOWN right after R1. */
+export const CHECK_IDS = ["SANITY", "R1", "COOLDOWN", ...Array.from({ length: 18 }, (_, i) => `R${i + 2}`)];
 
 const CATEGORY: Record<string, "policy" | "transient"> = { R4: "transient", R5: "transient", R7: "transient", R13: "transient" };
 
@@ -180,6 +186,8 @@ const FAILURES: Failure[] = [
 
 function passCheck(id: string, perp: boolean, reducing: boolean): RiskCheck {
   const base = { check: id, status: "passed" as const, category: CATEGORY[id] ?? "policy", value: "", limit: "", detail: "" };
+  if (id === "SANITY") return { ...base, status: reducing ? "passed" : "skipped", detail: reducing ? "" : "opening order" };
+  if (id === "COOLDOWN") return { ...base, category: "transient" };
   if ((id === "R11" || id === "R12") && !perp) return { ...base, status: "skipped", detail: "spot venue; no leverage" };
   if (reducing && ["R5", "R8", "R9", "R10", "R18", "R19"].includes(id)) {
     return { ...base, status: "skipped", detail: "not applied to risk-reducing orders" };
@@ -393,6 +401,19 @@ function risk(def: ProfileDef, dailyUsed: string, ddUsed: string, ordersToday: n
   };
 }
 
+function killEvents(def: ProfileDef, now: number): KillEvent[] {
+  if (def.name === "spot-live") return [];
+  const ev = (i: number, partial: Omit<KillEvent, "id">): KillEvent => ({ id: `k-${def.name}-${i}`, ...partial });
+  const venue = def.venues[0]?.name ?? null;
+  const out: KillEvent[] = [
+    ev(4, { scope: "venue", venue, mode: "kill", action: "on", trigger: "R15", actor: "risk", at: iso(now - 37 * MIN) }),
+    ev(3, { scope: "global", venue: null, mode: "kill", action: "off", trigger: "operator", actor: "operator", at: iso(now - 26 * HOUR) }),
+    ev(2, { scope: "global", venue: null, mode: "panic", action: "on", trigger: "stop_failure", actor: "guardian", at: iso(now - 27 * HOUR) }),
+    ev(1, { scope: "venue", venue, mode: "kill", action: "off", trigger: "operator", actor: "operator", at: iso(now - 3 * 24 * HOUR) }),
+  ];
+  return def.kill.active ? out : out.slice(1);
+}
+
 export function buildProfile(def: ProfileDef, now: number): ProfileData {
   const equity = equityCurve(def, now);
   const pos = positions(def, now);
@@ -403,6 +424,7 @@ export function buildProfile(def: ProfileDef, now: number): ProfileData {
   const daily = def.name === "hl-micro" ? "1.71" : def.name === "spot-live" ? "0" : "0.42";
   return {
     def,
+    kills: killEvents(def, now),
     equity,
     positions: pos,
     orders: orders(def, pos, now),

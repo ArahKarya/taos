@@ -14,7 +14,7 @@ const columns: Column<Order>[] = [
   { key: "side", label: "sisi", render: (o) => <SideText side={o.side} /> },
   { key: "type", label: "tipe", render: (o) => <span className="text-muted">{o.type}</span> },
   { key: "qty", label: "qty", num: true, render: (o) => <span className="text-bright">{fmtNum(o.qty)}</span> },
-  { key: "filled", label: "terisi", num: true, render: (o) => fmtNum(o.filled_qty) },
+  { key: "filled", label: "terisi", num: true, empty: (o) => o.filled_qty === null, render: (o) => fmtNum(o.filled_qty) },
   {
     key: "price",
     label: "harga",

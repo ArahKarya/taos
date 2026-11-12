@@ -433,7 +433,8 @@ input.tui-input::placeholder {
 }
 
 /* ---------- tables reflow to stacked "key  value" records on narrow screens ---------- */
-@media (max-width: 55.99rem) {
+/* Phones only: from a 768px tablet up the table stays a table (scrolling inside its pane). */
+@media (max-width: 47.99rem) {
   .tbl-stack thead {
     position: absolute;
     width: 1px;

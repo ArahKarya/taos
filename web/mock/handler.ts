@@ -138,7 +138,10 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "trades": {
       const state = q.get("state") ?? "closed";
       const open = data.positions.map((p, i) => ({ id: `t-open-${i}`, venue: p.venue, symbol: p.symbol, strategy: p.strategy, side: p.side, qty: p.qty, entry_price: p.avg_entry, exit_price: null, opened_at: p.opened_at, closed_at: null, realized_pnl: null, fees: [] }));
-      const items = state === "open" ? open : state === "all" ? [...open, ...data.trades] : data.trades;
+      const all = state === "open" ? open : state === "all" ? [...open, ...data.trades] : data.trades;
+      const sym = q.get("symbol");
+      const strat = q.get("strategy");
+      const items = all.filter((t) => (!sym || t.symbol === sym) && (!strat || t.strategy === strat));
       return page(empty ? [] : items, q);
     }
     case "fills":
@@ -157,6 +160,8 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       return ok(empty ? { available: false, note: "board not created yet", runs: [], breakers: [], proposal: null } : data.pipeline, { limit: 10, next_cursor: null });
     case "llm-costs":
       return ok(empty ? { ...data.llm, total_usd: "0", calls: 0, by_day: [], by_model: [], by_task: [] } : data.llm);
+    case "kill-switch":
+      return page(empty ? [] : data.kills, q);
     case "risk":
       return ok(data.risk);
     case "candles": {

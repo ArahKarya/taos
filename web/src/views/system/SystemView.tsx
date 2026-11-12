@@ -83,6 +83,14 @@ function Server() {
             </dd>
             <dt>polling</dt>
             <dd className="text-muted">{data.poll_interval_s}s</dd>
+            <dt>legacy</dt>
+            <dd>
+              {/* Full page load on purpose: /legacy is server-rendered, outside the SPA. */}
+              <a href="/legacy" className="text-pri">
+                /legacy
+              </a>{" "}
+              <span className="text-muted">{s.system.legacy}</span>
+            </dd>
           </dl>
         )}
       </QueryView>

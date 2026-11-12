@@ -1,9 +1,8 @@
-import { useOverview, usePositions } from "../../api/queries";
+import { usePositions } from "../../api/queries";
 import type { Position } from "../../api/types";
-import { useCurrentProfile } from "../../app/profile";
 import { s } from "../../i18n";
 import { fmtNum, fmtPrice } from "../../lib/decimal";
-import { markFor } from "../../lib/health";
+import { fmtAgeSeconds } from "../../lib/time";
 import { Pane } from "../../ui/Pane";
 import { Signed } from "../../ui/Signed";
 import { QueryView } from "../../ui/States";
@@ -28,9 +27,7 @@ interface Props {
 }
 
 export function PositionsPane({ profile, base, selected, onSelect }: Props) {
-  const { pollS } = useCurrentProfile();
   const q = usePositions(profile);
-  const md = useOverview(profile, pollS).data?.data.market_data;
   const columns: Column<Position>[] = [
     { key: "symbol", label: "simbol", primary: true, render: (p) => p.symbol },
     { key: "side", label: "sisi", render: (p) => <SideText side={p.side} /> },
@@ -40,16 +37,23 @@ export function PositionsPane({ profile, base, selected, onSelect }: Props) {
       key: "mark",
       label: s.trading.mark,
       num: true,
-      render: (p) => {
-        const mark = markFor(md, p.symbol);
-        return mark ? <span title={s.trading.markNote}>{fmtPrice(mark, p.symbol)}</span> : <span className="text-muted">-</span>;
-      },
+      render: (p) =>
+        p.mark_price ? (
+          <span title={`${s.trading.markNote} · ${fmtAgeSeconds(p.mark_age_s)}`}>
+            {fmtPrice(p.mark_price, p.symbol)}
+            <span className="text-muted"> {fmtAgeSeconds(p.mark_age_s)}</span>
+          </span>
+        ) : (
+          <span className="text-muted" title={s.trading.markNone}>
+            -
+          </span>
+        ),
     },
     { key: "upnl", label: "uPnL", num: true, render: (p) => <Signed value={p.unrealized_pnl} currency={base} /> },
     { key: "stop", label: s.trading.stop, num: true, render: (p) => (p.stop_price ? fmtPrice(p.stop_price, p.symbol) : <span className="text-loss">-</span>) },
-    { key: "lev", label: "lev", num: true, render: (p) => (p.leverage ? `${fmtNum(p.leverage)}x` : <span className="text-muted">-</span>) },
-    { key: "liq", label: "likuidasi", num: true, hideStacked: false, render: (p) => (p.liquidation_price ? fmtPrice(p.liquidation_price, p.symbol) : <span className="text-muted">-</span>) },
-    { key: "strategy", label: "strategi", render: (p) => p.strategy ?? <span className="text-muted">-</span> },
+    { key: "lev", label: "lev", num: true, empty: (p) => p.leverage === null, render: (p) => (p.leverage ? `${fmtNum(p.leverage)}x` : <span className="text-muted">-</span>) },
+    { key: "liq", label: "likuidasi", num: true, empty: (p) => p.liquidation_price === null, render: (p) => (p.liquidation_price ? fmtPrice(p.liquidation_price, p.symbol) : <span className="text-muted">-</span>) },
+    { key: "strategy", label: "strategi", empty: (p) => p.strategy === null, render: (p) => p.strategy ?? <span className="text-muted">-</span> },
     {
       key: "protect",
       label: "proteksi",

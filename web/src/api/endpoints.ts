@@ -5,6 +5,7 @@ import type {
   EquitySeries,
   Fill,
   Job,
+  KillEvent,
   LlmCosts,
   Order,
   Outcome,
@@ -39,8 +40,9 @@ export const api = {
   positions: (profile: string, a: PageArgs = {}) => getPage<Position>(`${p(profile)}/positions`, { ...a }),
   orders: (profile: string, state: "open" | "all", a: PageArgs = {}) =>
     getPage<Order>(`${p(profile)}/orders`, { state, ...a }),
-  trades: (profile: string, state: TradeState, a: PageArgs = {}) =>
+  trades: (profile: string, state: TradeState, a: PageArgs & { symbol?: string; strategy?: string } = {}) =>
     getPage<Trade>(`${p(profile)}/trades`, { state, ...a }),
+  killSwitch: (profile: string, a: PageArgs = {}) => getPage<KillEvent>(`${p(profile)}/kill-switch`, { ...a }),
   fills: (profile: string, a: PageArgs & { symbol?: string } = {}) => getPage<Fill>(`${p(profile)}/fills`, { ...a }),
   decisions: (profile: string, outcome: Outcome | "all", a: PageArgs = {}) =>
     getPage<Decision>(`${p(profile)}/decisions`, { outcome, ...a }),

@@ -62,6 +62,14 @@ describe("api client", () => {
     expect(second.items[0]?.id).not.toBe(first.items[0]?.id);
   });
 
+  it("sends server-side trade filters and reads kill switch history", async () => {
+    const page = await api.trades("demo", "closed", { symbol: "ETH/USDT", limit: 50 });
+    expect(page.items.length).toBeGreaterThan(0);
+    expect(page.items.every((t) => t.symbol === "ETH/USDT")).toBe(true);
+    const kills = await api.killSwitch("hl-micro");
+    expect(kills.items[0]).toMatchObject({ action: "on", scope: "venue" });
+  });
+
   it("treats 503 as unavailable with the server message", async () => {
     jar.scenario = "error";
     const err = (await get("/profiles/demo/jobs").catch((e: unknown) => e)) as ApiError;

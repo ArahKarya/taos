@@ -14,10 +14,11 @@ import { useListCursor } from "../../ui/useListCursor";
 export function CheckStrip({ checks }: { checks: readonly RiskCheck[] }) {
   const ordered = orderedChecks(checks);
   const sum = summarize(ordered);
+  if (ordered.length === 0) return <span className="text-muted">{"·".repeat(3)} ?</span>;
   return (
     <span role="img" aria-label={fmt(s.trading.checkSummary, { p: sum.passed, f: sum.failed, s: sum.skipped })} className="whitespace-nowrap">
-      {ordered.map((c) => (
-        <span key={c.check} className={CHECK_CLASS[c.status]} aria-hidden="true">
+      {ordered.map((c, i) => (
+        <span key={`${c.check}-${i}`} className={CHECK_CLASS[c.status]} aria-hidden="true">
           {CHECK_GLYPH[c.status]}
         </span>
       ))}
@@ -29,7 +30,7 @@ function CheckLine({ c, decisive }: { c: RiskCheck; decisive: boolean }) {
   const valueLimit = c.value || c.limit ? `${c.value || "-"}${c.limit ? ` / ${c.limit}` : ""}` : "";
   return (
     <li
-      className={`grid grid-cols-[4ch_2ch_minmax(0,1fr)_auto] gap-x-1 md:grid-cols-[4ch_2ch_17ch_minmax(10ch,18ch)_minmax(0,1fr)] ${decisive ? "bg-bg-2 shadow-[inset_2px_0_0_var(--loss)]" : ""}`}
+      className={`grid grid-cols-[8ch_2ch_minmax(0,1fr)_auto] gap-x-1 md:grid-cols-[8ch_2ch_17ch_minmax(10ch,18ch)_minmax(0,1fr)] ${decisive ? "bg-bg-2 shadow-[inset_2px_0_0_var(--loss)]" : ""}`}
     >
       <span className={c.status === "failed" ? "text-loss font-bold" : "text-fg"}>{padCheck(c.check)}</span>
       <span className={CHECK_CLASS[c.status]}>
@@ -80,11 +81,15 @@ function Detail({ d }: { d: Decision }) {
         <dt>{s.trading.checks}</dt>
         <dd className="text-muted">{fmt(s.trading.checkSummary, { p: sum.passed, f: sum.failed, s: sum.skipped })}</dd>
       </dl>
-      <ol className="m-0 mt-[0.25lh] list-none p-0" aria-label={s.trading.checks}>
-        {orderedChecks(d.checks).map((c) => (
-          <CheckLine key={c.check} c={c} decisive={c.check === failed?.check} />
-        ))}
-      </ol>
+      {d.checks.length === 0 ? (
+        <p className="m-0 mt-[0.25lh] text-muted">{s.trading.noCheckDetails}</p>
+      ) : (
+        <ol className="m-0 mt-[0.25lh] list-none p-0" aria-label={s.trading.checks}>
+          {orderedChecks(d.checks).map((c, i) => (
+            <CheckLine key={`${c.check}-${i}`} c={c} decisive={c.check === failed?.check} />
+          ))}
+        </ol>
+      )}
       <p className="m-0 mt-[0.25lh] text-muted">
         {fmtDateTime(d.decided_at, true)} WIB · {s.trading.configHash} {d.config_hash ?? "-"} · {d.order_id ? `${s.trading.orderCreated} ${d.order_id}` : s.trading.noOrder}
       </p>
@@ -104,7 +109,7 @@ function Row({ d, open, onToggle, tabIndex }: { d: Decision; open: boolean; onTo
         aria-expanded={open}
         aria-controls={detailId}
         onClick={onToggle}
-        className={`focus-inset grid w-full cursor-pointer grid-cols-[2ch_8ch_7ch_minmax(0,1fr)] items-baseline gap-x-1 border-0 bg-transparent p-0 text-left font-[inherit] text-fg hover:bg-bg-2 md:grid-cols-[2ch_8ch_7ch_4ch_minmax(0,1fr)_19ch] ${open ? "bg-bg-2" : ""}`}
+        className={`focus-inset grid w-full cursor-pointer grid-cols-[2ch_8ch_7ch_minmax(0,1fr)] items-baseline gap-x-1 border-0 bg-transparent p-0 text-left font-[inherit] text-fg hover:bg-bg-2 md:grid-cols-[2ch_8ch_7ch_4ch_minmax(0,1fr)_21ch] ${open ? "bg-bg-2" : ""}`}
       >
         <span className="text-muted" aria-hidden="true">
           {open ? "▾" : "▸"}
@@ -148,7 +153,7 @@ export function DecisionsPane({ profile }: { profile: string }) {
   const cursor = useListCursor(rows.length, (i) => rows[i] && toggle(rows[i].id));
 
   return (
-    <Pane title={s.trading.decisions} id="decisions" aside={<span>R1-R19</span>}>
+    <Pane title={s.trading.decisions} id="decisions" aside={<span>Risk Engine</span>}>
       <div className="mb-[0.25lh] flex flex-wrap items-center gap-x-2 gap-y-[0.25lh]">
         <Segmented
           label={s.trading.decisions}

@@ -16,6 +16,22 @@ import { Empty, ErrorState, Skeleton } from "../../ui/States";
 import { Tag } from "../../ui/Tag";
 import { useFlash } from "../../ui/useFlash";
 
+/** The API flags `stale_pnl` after 10 minutes; colour the age the same way. */
+const SNAPSHOT_STALE_S = 600;
+/** Fewer points than this make a misleading blob, not a curve. */
+const MIN_CURVE_POINTS = 6;
+
+function UsageLine({ used, limit, label }: { used: string | null; limit: string | null; label: string }) {
+  if (used === null) {
+    return (
+      <span className="text-muted">
+        {s.overview.noUsage} · {s.overview.limit} {fmtPct(limit, 1)}
+      </span>
+    );
+  }
+  return <Meter used={used} limit={limit} label={label} cells={16} caption={`${fmtPct(used)} / ${fmtPct(limit, 1)}`} />;
+}
+
 function EquityLine({ ov }: { ov: Overview }) {
   const eq = ov.equity;
   const flash = useFlash(eq.value);
@@ -30,17 +46,31 @@ function EquityLine({ ov }: { ov: Overview }) {
           <span className={`text-[1.5em] font-bold leading-[1.2] text-bright ${flash}`}>{fmtAmount(eq.value, ov.base_currency)}</span>{" "}
           <span className="text-muted">{ov.base_currency}</span>
         </div>
-        <div className="text-muted">{fmt(s.overview.snapshotAge, { age: fmtAgeSeconds(eq.age_s) })}</div>
+        <div className={eq.age_s !== null && eq.age_s > SNAPSHOT_STALE_S ? "text-warn" : "text-muted"}>
+          {fmt(s.overview.snapshotAge, { age: fmtAgeSeconds(eq.age_s) })}
+        </div>
       </div>
       <div className="min-w-0">
         <div className="text-muted">{s.overview.pnlToday}</div>
         <div className="flex flex-wrap gap-x-2">
-          <Signed value={eq.pnl_today} currency={ov.base_currency} className="font-bold" />
-          {pct !== null ? <Signed value={pct} pct glyph={false} /> : null}
+          {eq.pnl_today === null ? (
+            <span className="text-muted">{s.overview.noDayStart}</span>
+          ) : (
+            <>
+              <Signed value={eq.pnl_today} currency={ov.base_currency} className="font-bold" />
+              {pct !== null ? <Signed value={pct} pct glyph={false} /> : null}
+            </>
+          )}
         </div>
         <div className="overflow-hidden whitespace-nowrap" title={s.overview.curve}>
-          <Spark values={series} cells={28} label={`${s.overview.curve}`} tone={direction(eq.pnl_today)} />{" "}
-          <span className="text-muted">{s.overview.curve}</span>
+          {series.length >= MIN_CURVE_POINTS ? (
+            <>
+              <Spark values={series} cells={28} label={`${s.overview.curve}`} tone={direction(eq.pnl_today)} />{" "}
+              <span className="text-muted">{s.overview.curve}</span>
+            </>
+          ) : (
+            <span className="text-muted">{fmt(s.overview.curveShort, { n: series.length })}</span>
+          )}
         </div>
       </div>
     </div>
@@ -94,11 +124,11 @@ function Body({ ov }: { ov: Overview }) {
         </dd>
         <dt>{s.overview.dailyLoss}</dt>
         <dd>
-          <Meter used={ov.daily_loss.used_pct} limit={ov.daily_loss.limit_pct} label={`${s.overview.dailyLoss} R15`} cells={16} caption={`${fmtPct(ov.daily_loss.used_pct)} / ${fmtPct(ov.daily_loss.limit_pct, 1)}`} />
+          <UsageLine used={ov.daily_loss.used_pct} limit={ov.daily_loss.limit_pct} label={`${s.overview.dailyLoss} R15`} />
         </dd>
         <dt>{s.overview.drawdown}</dt>
         <dd>
-          <Meter used={ov.drawdown.used_pct} limit={ov.drawdown.limit_pct} label={`${s.overview.drawdown} R16`} cells={16} caption={`${fmtPct(ov.drawdown.used_pct)} / ${fmtPct(ov.drawdown.limit_pct, 1)}`} />
+          <UsageLine used={ov.drawdown.used_pct} limit={ov.drawdown.limit_pct} label={`${s.overview.drawdown} R16`} />
         </dd>
         <dt>{s.overview.kill}</dt>
         <dd>{kill.active ? <span className="tag tag-danger">[{killText(kill).toUpperCase()}]</span> : <Tag kind="off" label="OFF" />}</dd>
