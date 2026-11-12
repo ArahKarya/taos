@@ -5,10 +5,13 @@ mana pun (aturan #3): angka keuangan yang lolos sebagai float adalah bug, bukan 
 """
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
+
+from taos.obs.logging import redact
 
 API_VERSION = "1"
 JSON_TYPE = "application/json; charset=utf-8"
@@ -39,6 +42,19 @@ def dec(value: Decimal | None) -> str | None:
         return "0"
     text = format(value.normalize(), "f")
     return text
+
+
+_ABSOLUTE_PATH = re.compile(r"(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
+MAX_TEXT = 4000
+
+
+def safe_text(value: object) -> str | None:
+    """Teks bebas dari journal/state (detail, error, alasan, rationale, usulan): rahasia disensor
+    dan path absolut diringkas ke nama berkasnya sebelum dikirim ke browser (B58)."""
+    if value is None:
+        return None
+    text = _ABSOLUTE_PATH.sub(r"\1", str(value)[:MAX_TEXT])
+    return redact(text)
 
 
 def iso(value: datetime | str | None) -> str | None:

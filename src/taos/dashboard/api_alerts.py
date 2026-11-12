@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from taos.dashboard.apictx import ProfileContext
-from taos.dashboard.apijson import age_s
+from taos.dashboard.apijson import age_s, safe_text
 from taos.risk.killswitch import KillState
 
 type Json = dict[str, object]
@@ -74,7 +74,7 @@ def _alert(
     return {
         "code": code,
         "severity": severity,
-        "message": message,
+        "message": safe_text(message),
         "venue": venue,
         "symbol": symbol,
     }

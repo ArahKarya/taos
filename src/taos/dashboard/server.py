@@ -28,7 +28,7 @@ from taos.dashboard.guards import (
     MAX_REQUEST_LINE,
     cross_site,
     host_allowed,
-    peer_allowed,
+    tailnet_verdict,
 )
 from taos.dashboard.httpresp import (
     HSTS,
@@ -118,12 +118,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             self.send_error(HTTPStatus.REQUEST_HEADER_FIELDS_TOO_LARGE)
             return False
-        if self.app.tailnet and not peer_allowed(self.client_address[0], self.app.allowed_peers):
-            # Mode tailnet: peer socket bukan Tailscale/allowlist -> 403 sebelum apa pun.
+        if self.app.tailnet and self._verdict() != "accept":
+            # Peer `reject` sudah ditutup di jalur accept server; yang sampai di sini adalah
+            # perangkat tailnet di luar `allowed_peers`: 403 ramah sebelum apa pun.
             self.close_connection = True
             self._send(self._peer_refused(), head=self.command == "HEAD")
             return False
         return True
+
+    def _verdict(self) -> str:
+        local = cast("tuple[str, int]", self.connection.getsockname())[0]
+        return tailnet_verdict(self.client_address[0], local, self.app.allowed_peers,
+                               trust_loopback=self.app.trust_loopback)  # fmt: skip
 
     def _peer_refused(self) -> Response:
         path = urlsplit(self.path).path
@@ -143,7 +149,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def _pre_auth(self, path: str) -> Response | None:
         """Host allowlist, Fetch Metadata, dan lockout, sebelum kredensial apa pun dibaca."""
-        if not host_allowed(self.headers.get("Host"), self.bound_host, self.app.allowed_hosts):
+        loopback_names = not self.app.tailnet or self.app.trust_loopback
+        host = self.headers.get("Host")
+        if not host_allowed(
+            host, self.bound_host, self.app.allowed_hosts, loopback_names=loopback_names
+        ):
             return text(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed\n")
         if cross_site(self.headers.get("Sec-Fetch-Site")):
             if _is_api(path):
@@ -192,7 +202,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
             peer = self.client_address[0]
             reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer)
             return Response(reply.status, reply.body, JSON_TYPE)
-        if query_token is not None:
+        if query_token is not None and not self.app.tailnet:
+            # Mode tailnet: `?token=` diabaikan sepenuhnya (tidak ada cookie sesi dibuat).
             return self._login_redirect(url.path, credentials.profiles)
         return self._route(url.path, credentials.profiles)
 
@@ -357,4 +368,15 @@ def make_server(app: DashboardApp, host: str, port: int) -> BoundedServer:
     return bounded_server(
         host, port, handler, max_connections=app.max_connections, max_per_ip=app.max_per_ip,
         deadline_s=app.request_deadline_s, streams=streams, tls=app.tls,
+        peer_filter=_peer_filter(app) if app.tailnet else None,
     )  # fmt: skip
+
+
+def _peer_filter(app: DashboardApp) -> Callable[[str, str], bool]:
+    """Dipanggil di jalur accept (sebelum thread/parse): peer `reject` tidak memakan apa pun."""
+
+    def admit(peer: str, local: str) -> bool:
+        verdict = tailnet_verdict(peer, local, app.allowed_peers, trust_loopback=app.trust_loopback)
+        return verdict != "reject"
+
+    return admit

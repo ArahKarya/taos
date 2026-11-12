@@ -607,6 +607,12 @@ class DashboardConfig(BaseModel):
         description="alamat Tailscale perangkat operator (mode tailnet); kosong = seluruh tailnet",
     )
 
+    trust_loopback: bool = Field(
+        default=False,
+        description="mode tailnet: terima proses lokal (loopback/alamat sendiri); hanya untuk test"
+        " lokal atau proxy lokal yang disengaja",
+    )
+
     @model_validator(mode="after")
     def _peers_are_tailscale(self) -> Self:
         for peer in self.allowed_peers:

@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from taos.dashboard.app import DashboardApp
-from taos.dashboard.guards import peer_allowed
+from taos.dashboard.guards import host_allowed, tailnet_verdict
 from tests.integration.dashboard.seed import TOKEN, make_profile, seed_journal
 from tests.integration.dashboard.test_server import serving
 
@@ -21,7 +21,8 @@ from tests.integration.dashboard.test_server import serving
 def url() -> Iterator[str]:
     seed_journal(make_profile("demo", token=None))  # tanpa dashboard.token sama sekali
     seed_journal(make_profile("live", token=None))
-    with serving(("demo", "live"), auth_mode="tailnet") as base:
+    # Test berjalan dari loopback: perlu opt-in eksplisit (bawaan: loopback = ditolak).
+    with serving(("demo", "live"), auth_mode="tailnet", trust_loopback=True) as base:
         yield base
 
 
@@ -37,14 +38,17 @@ def test_no_token_needed_and_all_profiles_visible(url: str) -> None:
 
 
 def test_login_is_not_used_and_logout_is_a_noop(url: str) -> None:
-    login = httpx.post(f"{url}/api/v1/login", json={"token": TOKEN})
-    logout = httpx.post(f"{url}/api/v1/logout")
+    origin = {"Origin": url}
+    login = httpx.post(f"{url}/api/v1/login", json={"token": TOKEN}, headers=origin)
+    logout = httpx.post(f"{url}/api/v1/logout", json={}, headers=origin)
+    no_origin = httpx.post(f"{url}/api/v1/logout", json={})
 
     assert login.status_code == 409
     assert login.json()["error"]["code"] == "login_not_used"
     assert "set-cookie" not in login.headers
     assert logout.status_code == 200
     assert logout.json()["data"] == {"logged_out": True}
+    assert no_origin.status_code == 403  # tailnet: tanpa Bearer, Origin wajib
 
 
 ROUTES = ["/", "/api/summary.json", "/api/v1/session", "/api/v1/profiles/demo/overview",
@@ -87,44 +91,69 @@ def test_forwarded_headers_never_change_the_peer(url: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("peer", "allowed", "expected"),
+    ("peer", "local", "allowed", "trust", "expected"),
     [
-        ("127.0.0.1", (), True),
-        ("::1", (), True),
-        ("100.101.102.103", (), True),
-        ("::ffff:100.101.102.103", (), True),
-        ("fd7a:115c:a1e0::1234", (), True),
-        ("192.168.1.20", (), False),
-        ("10.0.0.5", (), False),
-        ("100.63.255.255", (), False),
-        ("8.8.8.8", (), False),
-        ("fd7a:115c:a1e1::1", (), False),
-        ("garbage", (), False),
-        ("100.101.102.103", ("100.101.102.103",), True),
-        ("100.101.102.104", ("100.101.102.103",), False),
-        ("127.0.0.1", ("100.101.102.103",), True),
+        ("100.101.102.103", "100.101.1.2", (), False, "accept"),
+        ("::ffff:100.101.102.103", "100.101.1.2", (), False, "accept"),
+        ("fd7a:115c:a1e0::1234", "fd7a:115c:a1e0::1", (), False, "accept"),
+        ("127.0.0.1", "127.0.0.1", (), False, "reject"),
+        ("::1", "::1", (), False, "reject"),
+        ("127.0.0.1", "127.0.0.1", (), True, "accept"),
+        # Proses lokal yang menyambung ke IP Tailscale milik Pi sendiri = bukan operator.
+        ("100.101.1.2", "100.101.1.2", (), False, "reject"),
+        ("100.101.1.2", "100.101.1.2", (), True, "accept"),
+        ("192.168.1.20", "100.101.1.2", (), False, "reject"),
+        ("100.63.255.255", "100.101.1.2", (), False, "reject"),
+        ("fd7a:115c:a1e1::1", "fd7a:115c:a1e0::1", (), False, "reject"),
+        ("garbage", "100.101.1.2", (), False, "reject"),
+        ("100.101.102.103", "100.101.1.2", ("100.101.102.103",), False, "accept"),
+        ("100.101.102.104", "100.101.1.2", ("100.101.102.103",), False, "exclude"),
+        ("127.0.0.1", "127.0.0.1", ("100.101.102.103",), True, "accept"),
     ],
 )
-def test_peer_rules(peer: str, allowed: tuple[str, ...], expected: bool) -> None:
-    assert peer_allowed(peer, allowed) is expected
+def test_peer_verdicts(
+    peer: str, local: str, allowed: tuple[str, ...], trust: bool, expected: str
+) -> None:
+    assert tailnet_verdict(peer, local, allowed, trust_loopback=trust) == expected
+
+
+def test_localhost_host_is_refused_in_tailnet_mode_without_trust() -> None:
+    bound = "100.101.1.2"
+    strict = {"bound": bound, "allowed": ("pi.tail1.ts.net",), "loopback_names": False}
+
+    assert not host_allowed("localhost", **strict)
+    assert not host_allowed("127.0.0.1:8787", **strict)
+    assert not host_allowed("100.101.1.3", **strict)
+    assert host_allowed("100.101.1.2:8787", **strict)
+    assert host_allowed("pi.tail1.ts.net", **strict)
+    assert host_allowed("localhost", bound, (), loopback_names=True)
 
 
 def _raw_get(url: str, path: str) -> bytes:
     parts = urlsplit(url)
     with socket.create_connection((parts.hostname or "", parts.port or 0), timeout=5) as sock:
-        sock.sendall(
-            f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n".encode()
-        )
-        data = b""
-        while chunk := sock.recv(65536):
-            data += chunk
+        request = f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        try:
+            sock.sendall(request.encode())
+            data = b""
+            while chunk := sock.recv(65536):
+                data += chunk
+        except ConnectionResetError:
+            return b""
     return data
 
 
-def test_peer_outside_allowlist_is_403_before_anything(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_loopback_peer_is_closed_silently_by_default() -> None:
     seed_journal(make_profile("demo", token=None))
-    # Loopback pun ditolak bila dianggap bukan peer sah: simulasikan peer LAN lewat penjaga.
-    monkeypatch.setattr("taos.dashboard.server.peer_allowed", lambda _p, _a: False)
+    with serving(("demo",), auth_mode="tailnet") as base:
+        replies = [_raw_get(base, path) for path in ROUTES]
+
+    assert replies == [b""] * len(ROUTES)  # tanpa status, tanpa header: peer tidak belajar apa pun
+
+
+def test_excluded_tailnet_peer_gets_a_friendly_403(monkeypatch: pytest.MonkeyPatch) -> None:
+    seed_journal(make_profile("demo", token=None))
+    monkeypatch.setattr("taos.dashboard.server.tailnet_verdict", lambda *_a, **_k: "exclude")
     with serving(("demo",), auth_mode="tailnet") as base:
         for path in ROUTES:
             reply = _raw_get(base, path)
@@ -137,7 +166,10 @@ def test_allowed_peers_config_reaches_the_guard() -> None:
     app = DashboardApp.create(("demo",), auth_mode="tailnet", allowed_peers=("100.101.102.103",))
 
     assert app.allowed_peers == ("100.101.102.103",)
-    assert not peer_allowed("100.101.102.104", app.allowed_peers)
+    assert not app.trust_loopback
+    verdict = tailnet_verdict("100.101.102.104", "100.101.1.2", app.allowed_peers,
+                              trust_loopback=False)  # fmt: skip
+    assert verdict == "exclude"
 
 
 def test_token_mode_is_unchanged() -> None:

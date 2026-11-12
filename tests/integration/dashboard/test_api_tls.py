@@ -57,6 +57,10 @@ def test_https_login_sets_secure_cookie_and_hsts(
     assert "includeSubDomains" not in hsts
     assert "preload" not in hsts
     assert session["data"]["tls"] is True
+    status = session["data"]["tls_status"]
+    assert status["days_left"] >= 58
+    assert status["not_after"].endswith("Z")
+    assert status["last_reload_error"] is None
 
 
 def test_plain_http_to_tls_port_just_fails(tls_server: tuple[str, Path, DashboardApp]) -> None:

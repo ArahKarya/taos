@@ -15,6 +15,8 @@ PAGE_SECURITY = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
     ("Cache-Control", "no-store"),
 )  # fmt: skip
 # SPA ter-bundle (U1): semua dari origin sendiri, tanpa skrip/style inline, tanpa CDN.
@@ -28,6 +30,8 @@ APP_SECURITY = (
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
+    ("Cross-Origin-Resource-Policy", "same-origin"),
+    ("Cross-Origin-Opener-Policy", "same-origin"),
 )
 # HSTS sederhana (hanya dengan TLS): tanpa includeSubDomains/preload, nama tailnet bukan milik kita.
 HSTS = ("Strict-Transport-Security", "max-age=86400")

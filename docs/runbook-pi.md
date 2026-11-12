@@ -1086,7 +1086,11 @@ SPA ada di `src/taos/dashboard/webapp/` (ikut terpasang lewat `uv sync`), `/` me
 
 **Akses hanya lewat Tailscale** (atau SSH tunnel). Jangan pernah membuka port dashboard ke
 internet/Wi-Fi umum. Unit systemd sudah membatasi sumber ke loopback + `100.64.0.0/10`
-(`IPAddressAllow`): itu lapisan kedua, jangan dilebarkan.
+(`IPAddressAllow`): itu lapisan kedua, jangan dilebarkan. **Asumsi firewall:** tidak ada
+port-forward/NAT ke port dashboard dan firewall host (nftables/ufw) tidak membuka port itu di
+antarmuka selain `tailscale0`; mode tailnet juga menolak start bila alamat bind bukan milik
+antarmuka `tailscale*` (di Linux; platform lain hanya peringatan), karena 100.64.0.0/10 juga dipakai
+CGNAT ISP.
 
 **Mode akses** (`dashboard.auth` di config profil pertama):
 
@@ -1104,6 +1108,14 @@ internet/Wi-Fi umum. Unit systemd sudah membatasi sumber ke loopback + `100.64.0
     allowed_hosts: [pi.tailnet-xxxx.ts.net]
     allowed_peers: [100.101.102.103]     # opsional: hanya perangkat Anda (lihat `tailscale status`)
   ```
+
+  Proses lokal Pi (harness agent lain, proxy, daemon tunnel) **bukan** operator: peer loopback dan
+  alamat Tailscale milik Pi sendiri ditolak (koneksi ditutup tanpa jawaban), begitu pula `Host:
+  localhost`. Hanya untuk test lokal atau proxy lokal yang disengaja: `trust_loopback: true`.
+  `taos doctor` tidak memerlukan akses ke dashboard. Bila beberapa profil dilayani satu proses,
+  `auth`, `bind`, `port`, `allowed_peers`, `allowed_hosts`, `trust_loopback`, dan path TLS wajib
+  sama di semua config profil itu (start ditolak bila beda); baris `effective:` saat start
+  menampilkan nilai yang berlaku.
 
   Konsekuensi: setiap perangkat di tailnet (termasuk perangkat yang di-*share* ke tailnet) adalah
   "operator" kecuali `allowed_peers` diisi; ponsel yang hilang dalam keadaan tidak terkunci =
@@ -1137,7 +1149,27 @@ Sertifikat Let's Encrypt untuk nama yang menunjuk IP privat (Tailscale) hanya bi
 2. Terbitkan dengan klien ACME yang mendukung DNS-01 untuk penyedia DNS Anda (mis. `certbot
    --preferred-challenges dns` + plugin DNS, atau `lego`/`acme.sh`), token API DNS disimpan di
    luar repo dan di luar profil TAOS.
-3. Salin hasil ke folder milik `taos`: `sudo install -d -o taos -g taos -m 700 /var/lib/taos/tls`,
+3. Klien ACME menulis symlink (`/etc/letsencrypt/live/...`) dan kunci milik root; dashboard menolak
+   keduanya. Pasang **hook deploy** yang menyalin pasangan cert+kunci ke folder milik `taos`
+   secara atomik (tulis ke berkas sementara di folder yang sama, `chmod 600`/`644`, lalu `mv`
+   kunci dan sertifikat berurutan dalam satu hook; dashboard memuat ulang setelah keduanya
+   berubah, dan pasangan yang belum cocok cukup membuat sertifikat lama tetap dipakai), mis.
+   `/etc/letsencrypt/renewal-hooks/deploy/taos-dashboard`:
+
+   ```sh
+   #!/bin/sh
+   set -eu
+   dst=/var/lib/taos/tls
+   install -d -o taos -g taos -m 700 "$dst"
+   install -o taos -g taos -m 600 "$RENEWED_LINEAGE/privkey.pem" "$dst/.privkey.pem.new"
+   install -o taos -g taos -m 644 "$RENEWED_LINEAGE/fullchain.pem" "$dst/.fullchain.pem.new"
+   mv "$dst/.privkey.pem.new" "$dst/privkey.pem"
+   mv "$dst/.fullchain.pem.new" "$dst/fullchain.pem"
+   ```
+
+   `/api/v1/session` (`tls_status`) dan `taos doctor` (`dashboard:tls`) menampilkan sisa hari dan
+   error muat ulang terakhir, jadi sertifikat kedaluwarsa/gagal dimuat terlihat di UI.
+   Penyalinan pertama secara manual: salin hasil ke folder milik `taos`: `sudo install -d -o taos -g taos -m 700 /var/lib/taos/tls`,
    lalu `sudo install -o taos -g taos -m 644 fullchain.pem /var/lib/taos/tls/` dan
    `sudo install -o taos -g taos -m 600 privkey.pem /var/lib/taos/tls/` (bukan symlink ke
    `/etc/letsencrypt/live`; pakai hook deploy klien ACME untuk menyalin ulang saat renew).

@@ -10,7 +10,7 @@ from typing import cast
 
 from taos.dashboard.api_journal import Json, Result, Row, text
 from taos.dashboard.apictx import ProfileContext, open_db, unavailable
-from taos.dashboard.apijson import dec, iso
+from taos.dashboard.apijson import dec, iso, safe_text
 from taos.dashboard.board import NOT_CREATED, NOT_MIGRATED, PROPOSAL_MAX
 from taos.dashboard.paging import decode_cursor, paginate
 from taos.pipeline.codec import loads
@@ -39,7 +39,7 @@ def _job_json(row: Row) -> Json:
             "status": str(status),
             "slot": iso(text(slot)) or text(slot),
             "attempts": int(str(attempts)),
-            "detail": str(detail),
+            "detail": safe_text(detail),
             "started_at": iso(text(started)),
             "finished_at": iso(text(finished)),
         }
@@ -55,7 +55,7 @@ def _job_json(row: Row) -> Json:
 def jobs(ctx: ProfileContext) -> Result:
     limit = ctx.query.limit()
     cursor = ctx.query.get("cursor")
-    after = str(decode_cursor("jobs", cursor)[0]) if cursor is not None else ""
+    after = str(decode_cursor("jobs", cursor, shape="s")[0]) if cursor is not None else ""
     with open_db(ctx.paths.state_db, "state", ctx.timeout_s) as conn:
         rows = _read(conn, _JOBS, (after, limit + 1))
     page = paginate("jobs", rows, limit=limit, key=lambda r: (str(r[0]),))
@@ -81,7 +81,7 @@ def _task_json(conn: sqlite3.Connection, run_id: str) -> list[Json]:
             "status": t.status,
             "attempts": t.attempts,
             "max_attempts": t.max_attempts,
-            "error": (t.error or None) if t.status != "done" else None,
+            "error": safe_text(t.error or None) if t.status != "done" else None,
         }
         for t in run_tasks(conn, run_id)
     ]
@@ -119,7 +119,7 @@ def _proposal(conn: sqlite3.Connection) -> Json | None:
     if not proposal:
         return None
     return {
-        "text": proposal,
+        "text": safe_text(proposal),
         "run_id": str(row[0]),
         "at": iso(text(row[2])),
         "label": PROPOSAL_LABEL,
@@ -131,7 +131,10 @@ def _board(ctx: ProfileContext, conn: sqlite3.Connection) -> Result:
     cursor = ctx.query.get("cursor")
     clause, params = "1 = 1", ()
     if cursor is not None:
-        clause, params = "(created_at, rowid) < (?, ?)", tuple(decode_cursor("pipeline", cursor))
+        clause, params = (
+            "(created_at, rowid) < (?, ?)",
+            tuple(decode_cursor("pipeline", cursor, shape="si")),
+        )
     rows = conn.execute(_RUNS.format(cursor=clause), (*params, limit + 1)).fetchall()
     page = paginate(
         "pipeline", rows, limit=limit, key=lambda r: (str(r[1]), int(cast("int", r[0])))
@@ -195,7 +198,7 @@ def strategies(ctx: ProfileContext) -> Result:
     specs = sorted((s.spec for s in report.strategies), key=lambda s: s.name)
     cursor = ctx.query.get("cursor")
     if cursor is not None:
-        after = str(decode_cursor("strategies", cursor)[0])
+        after = str(decode_cursor("strategies", cursor, shape="s")[0])
         specs = [s for s in specs if s.name > after]
     page = paginate("strategies", specs, limit=ctx.query.limit(), key=lambda s: (s.name,))
     items = [

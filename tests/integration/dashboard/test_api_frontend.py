@@ -130,7 +130,7 @@ def test_forbidden_peer_gets_403_page_for_browser_navigation(
 ) -> None:
     make_profile("demo", token=None)
     webapp = WebApp.load(_bundle(tmp_path / "webapp"))
-    monkeypatch.setattr("taos.dashboard.server.peer_allowed", lambda _p, _a: False)
+    monkeypatch.setattr("taos.dashboard.server.tailnet_verdict", lambda *_a, **_k: "exclude")
     html = {"Accept": "text/html,application/xhtml+xml"}
     with serving(("demo",), auth_mode="tailnet", webapp=webapp) as base:
         page = httpx.get(base + "/app/positions", headers=html)
@@ -173,3 +173,19 @@ def test_kill_switch_history(url: str) -> None:
     assert data[0]["mode"] == "kill"
     assert data[0]["trigger"] == "R15"
     assert data[0]["at"].endswith("Z")
+
+
+def test_candles_refuse_unknown_symbol_or_venue_before_any_rpc(tmp_path: Path) -> None:
+    paths = make_profile("demo")
+    seed_api(paths)
+    calls: list[str] = []
+    reader = DaemonReader(caller=fake_daemon(calls))
+    with profile_lock(paths), serving(("demo",), daemon=reader) as base:
+        api = f"{base}/api/v1/profiles/demo/candles"
+        symbol = httpx.get(f"{api}?symbol=DOGE/USDT&timeframe=1h", headers=AUTH)
+        venue = httpx.get(f"{api}?symbol=BTC/USDT&timeframe=1h&venue=evil", headers=AUTH)
+        known = httpx.get(f"{api}?symbol=BTC/USDT&timeframe=1h&venue=paper", headers=AUTH)
+
+    assert symbol.status_code == venue.status_code == 400
+    assert known.status_code == 200
+    assert calls == ["candles"]  # hanya permintaan yang sah sampai ke daemon

@@ -99,6 +99,7 @@ def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime, pe
         "api_version": API_VERSION,
         "server_time": iso(now),
         "tls": app.tls is not None,
+        "tls_status": app.tls.health() if app.tls is not None else None,
         "stream": {
             "interval_s": app.stream.interval_s,
             "heartbeat_s": app.stream.heartbeat_s,

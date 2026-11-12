@@ -5,9 +5,12 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now taos-dashboard@<profil>
 #
-# Bind mengikuti `dashboard:` di config profil (default 127.0.0.1:8787). Start ditolak bila
-# <profil>/dashboard.token (izin 600, milik user layanan ini) belum ada. Dashboard tidak membaca
-# .env profil (kunci API).
+# Bind mengikuti `dashboard:` di config profil (default 127.0.0.1:8787). Mode `auth: token`
+# (bawaan): start ditolak bila <profil>/dashboard.token (izin 600, milik user layanan ini) belum
+# ada. Mode `auth: tailnet` (B58): tanpa token/login, identitas = alamat peer Tailscale; bind wajib
+# di antarmuka tailscale*. Dashboard tidak membaca .env profil (kunci API) dan tidak punya internet
+# (IPAddressDeny); data daemon lewat rpc.sock (metode baca saja). TLS opsional lewat
+# `dashboard.tls_cert/tls_key` (berkas biasa milik user layanan, kunci 600).
 #
 # Opsional, isolasi lebih ketat: jalankan sebagai user terpisah (mis. `taos-dash`) yang hanya
 # punya akses baca ke config.yaml, skills/, dan journal profil, plus berkas dashboard.token

@@ -59,7 +59,7 @@ def test_logout_invalidates_the_session_server_side(url: str) -> None:
     with httpx.Client() as client:
         _login(client, url, TOKEN)
         stolen = client.cookies.get("taos_dash")
-        out = client.post(f"{url}/api/v1/logout", headers=_origin(url))
+        out = client.post(f"{url}/api/v1/logout", json={}, headers=_origin(url))
         after = httpx.get(f"{url}/api/v1/session", cookies={"taos_dash": stolen or ""})
 
     assert out.status_code == 200
@@ -146,10 +146,12 @@ def test_get_on_login_is_405(url: str) -> None:
 
 def test_truncated_body_does_not_hang_or_authenticate(url: str) -> None:
     parts = urlsplit(url)
+    host = f"127.0.0.1:{parts.port}"
     with socket.create_connection((parts.hostname or "", parts.port or 0), timeout=15) as sock:
         sock.sendall(
-            b"POST /api/v1/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
-            b'Content-Length: 100\r\n\r\n{"token": "x'
+            f"POST /api/v1/login HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\n"
+            "Content-Type: application/json\r\nContent-Length: 100\r\n\r\n".encode()
+            + b'{"token": "x'
         )
         sock.shutdown(socket.SHUT_WR)
         reply = sock.recv(4096)
@@ -165,3 +167,31 @@ def test_token_never_logged(url: str, capfd: pytest.CaptureFixture[str]) -> None
 
     captured = capfd.readouterr()
     assert TOKEN not in captured.err + captured.out
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},  # tanpa Origin dan tanpa Bearer
+        {"Sec-Fetch-Site": "same-origin"},
+        {"Origin": "http://127.0.0.1"},  # tanpa port: origin lain
+    ],
+)
+def test_login_requires_exact_own_origin(url: str, headers: dict[str, str]) -> None:
+    response = httpx.post(f"{url}/api/v1/login", json={"token": TOKEN}, headers=headers)
+
+    assert response.status_code == 403
+    assert "set-cookie" not in response.headers
+
+
+def test_bearer_script_may_post_without_origin(url: str) -> None:
+    auth = {"Authorization": f"Bearer {TOKEN}"}
+    response = httpx.post(f"{url}/api/v1/logout", json={}, headers=auth)
+
+    assert response.status_code == 200
+
+
+def test_logout_requires_json_content_type(url: str) -> None:
+    response = httpx.post(f"{url}/api/v1/logout", headers=_origin(url))
+
+    assert response.status_code == 415

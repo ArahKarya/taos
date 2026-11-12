@@ -7,12 +7,14 @@ baris baru tidak menggeser halaman lama, dan query tetap memakai indeks (`WHERE 
 import base64
 import binascii
 import json
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
 from taos.dashboard.apijson import ApiError
 
+_DIGITS = re.compile(r"[0-9]{1,4}")  # ASCII saja: `isdigit()` menerima '²' dan angka non-Latin
 DEFAULT_LIMIT = 50
 MAX_LIMIT = 200
 _MAX_CURSOR = 512
@@ -23,7 +25,7 @@ type Key = Sequence[str | int]
 def parse_limit(raw: str | None, *, default: int = DEFAULT_LIMIT, maximum: int = MAX_LIMIT) -> int:
     if raw is None:
         return default
-    if not raw.isdigit() or not 1 <= int(raw) <= maximum:
+    if not _DIGITS.fullmatch(raw) or not 1 <= int(raw) <= maximum:
         raise ApiError(400, "bad_request", f"limit must be an integer 1..{maximum}")
     return int(raw)
 
@@ -34,10 +36,24 @@ def encode_cursor(scope: str, key: Key) -> str:
 
 
 def _bad() -> ApiError:
-    return ApiError(400, "bad_request", "cursor is not valid for this request")
+    return ApiError(400, "bad_cursor", "cursor is not valid for this request")
 
 
-def decode_cursor(scope: str, cursor: str) -> list[str | int]:
+def _fits(parts: list[object], shape: str | None) -> bool:
+    """`shape` = satu huruf per bagian kunci: `s` string, `i` bilangan bulat (bukan bool)."""
+    if shape is None:
+        return True
+    if len(parts) != len(shape):
+        return False
+    for part, kind in zip(parts, shape, strict=True):
+        if kind == "s" and not isinstance(part, str):
+            return False
+        if kind == "i" and (isinstance(part, bool) or not isinstance(part, int)):
+            return False
+    return True
+
+
+def decode_cursor(scope: str, cursor: str, *, shape: str | None = None) -> list[str | int]:
     if len(cursor) > _MAX_CURSOR:
         raise _bad()
     try:
@@ -52,6 +68,8 @@ def decode_cursor(scope: str, cursor: str) -> list[str | int]:
         raise _bad()
     parts = cast("list[object]", key)
     if not parts or not all(isinstance(p, str | int) and not isinstance(p, bool) for p in parts):
+        raise _bad()
+    if not _fits(parts, shape):
         raise _bad()
     return cast("list[str | int]", parts)
 

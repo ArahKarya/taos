@@ -148,3 +148,7 @@ def test_broken_new_files_keep_the_old_context(
 
     assert kept is first
     assert "TLS reload failed" in caplog.text
+    health = provider.health()
+    assert health["last_reload_error"] is not None
+    assert "PEM" in str(health["last_reload_error"])
+    assert isinstance(health["days_left"], int)

@@ -21,6 +21,7 @@ from taos.rpc.server import socket_path
 
 READ_METHODS = frozenset({"market", "candles"})
 RPC_TIMEOUT_S = 2.0
+BACKOFF_S = 15.0  # daemon gagal/timeout: profil itu tidak ditanya lagi selama ini
 type Caller = Callable[..., dict[str, Any]]
 
 
@@ -39,6 +40,7 @@ class DaemonReader:
         default_factory=dict[tuple[str, str, str], tuple[float, dict[str, Any]]]
     )
     _guard: threading.Lock = field(default_factory=threading.Lock)
+    _failed: dict[str, tuple[float, str]] = field(default_factory=dict[str, tuple[float, str]])
 
     def read(
         self,
@@ -57,11 +59,28 @@ class DaemonReader:
             ttl = self.ttl_s if ttl_s is None else ttl_s
             if cached is not None and self.clock() - cached[0] < ttl:
                 return cached[1]
-            result = self._call(paths, method, dict(params or {}))
+            self._check_backoff(paths.name)
+            try:
+                result = self._call(paths, method, dict(params or {}))
+            except DaemonReadError as exc:
+                with self._guard:
+                    self._failed[paths.name] = (self.clock(), str(exc))
+                raise
+            with self._guard:
+                self._failed.pop(paths.name, None)
             with self._guard:
                 self._prune()
                 self._cache[key] = (self.clock(), result)
             return result
+
+    def _check_backoff(self, name: str) -> None:
+        with self._guard:
+            failed = self._failed.get(name)
+        if failed is None:
+            return
+        left = BACKOFF_S - (self.clock() - failed[0])
+        if left > 0:
+            raise DaemonReadError(f"{failed[1]} (not retried for {int(left) + 1}s)")
 
     def _lock(self, name: str) -> threading.Lock:
         with self._guard:
