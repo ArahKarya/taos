@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "panic_on",
+    "replayed": false,
+    "result": {
+      "scope": "venue",
+      "venue": "binance",
+      "cancelled": 1,
+      "closed": 1,
+      "remaining_positions": 0
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

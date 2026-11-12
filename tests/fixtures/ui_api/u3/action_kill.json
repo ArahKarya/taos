@@ -1,0 +1,18 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "kill_on",
+    "replayed": false,
+    "result": {
+      "scope": "global",
+      "venue": null,
+      "cancelled": 2
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

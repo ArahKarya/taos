@@ -1,0 +1,7 @@
+{
+  "ok": false,
+  "error": {
+    "code": "daemon_no_ui_socket",
+    "message": "the running daemon has no UI socket; restart taos run"
+  }
+}

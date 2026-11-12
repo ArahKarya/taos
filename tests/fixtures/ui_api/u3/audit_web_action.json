@@ -1,0 +1,39 @@
+{
+  "ok": true,
+  "data": [
+    {
+      "id": "web_action:a-3f9c2b1d4e5f6a7b",
+      "at": "2026-11-12T04:59:00Z",
+      "kind": "web_action",
+      "summary_code": "web_action_done",
+      "actor": "web:alice@example.com",
+      "profile": "demo",
+      "venue": null,
+      "symbol": null,
+      "ref": {
+        "type": "ui_action",
+        "id": "a-3f9c2b1d4e5f6a7b"
+      },
+      "fields": {
+        "action": "kill",
+        "result_code": "kill_on",
+        "login": "alice@example.com",
+        "node": "alice-phone",
+        "node_id": "nX1yZ2CNTRL",
+        "peer": "100.101.102.103",
+        "detail": null
+      }
+    }
+  ],
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z",
+    "limit": 50,
+    "next_cursor": null,
+    "kinds": [
+      "kill_switch",
+      "web_action"
+    ],
+    "state_available": true
+  }
+}
