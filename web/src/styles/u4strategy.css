@@ -1,0 +1,132 @@
+/* U4b strategy editor. Same cell grid as tui.css. */
+
+/* ---------- editor: gutter + textarea, long lines scroll inside the box ---------- */
+.code-editor {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  border: 1px solid var(--line-strong);
+  height: min(60dvh, 32lh);
+  min-height: 12lh;
+  background: var(--bg);
+}
+.code-editor:focus-within {
+  border-color: var(--pri);
+}
+.code-editor[data-readonly="true"] {
+  border-style: dashed;
+}
+.code-gutter {
+  overflow: hidden;
+  padding: 0.25lh 1ch 0.25lh 0.5ch;
+  border-right: 1px solid var(--line);
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  white-space: pre;
+  font-variant-numeric: tabular-nums;
+}
+.code-gutter .code-mark {
+  display: inline-block;
+  width: 1ch;
+  margin-right: 0.5ch;
+  color: var(--loss);
+  font-weight: 700;
+}
+.code-gutter .code-line-bad {
+  background: var(--bg-2);
+  color: var(--loss);
+}
+.code-area {
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  resize: none;
+  border: 0;
+  margin: 0;
+  padding: 0.25lh 1ch;
+  background: transparent;
+  color: var(--bright);
+  caret-color: var(--pri);
+  font: inherit;
+  line-height: inherit;
+  white-space: pre;
+  overflow: auto;
+  overscroll-behavior: contain;
+  tab-size: 2;
+  outline: none;
+}
+.code-area[readonly] {
+  color: var(--fg);
+}
+@media (pointer: coarse) {
+  .code-area {
+    font-size: max(1em, 16px);
+  }
+}
+
+/* ---------- exact text in the activation dialog ---------- */
+.exact-text {
+  margin: 0;
+  max-height: 16lh;
+  overflow: auto;
+  white-space: pre;
+  border: 1px solid var(--line-strong);
+  padding: 0.25lh 1ch;
+  color: var(--bright);
+  font: inherit;
+  overscroll-behavior: contain;
+}
+
+/* ---------- diff ---------- */
+.diff-box {
+  overflow-x: auto;
+  max-height: 40lh;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  overscroll-behavior: contain;
+}
+.diff-table {
+  border-collapse: collapse;
+  min-width: 100%;
+  white-space: pre;
+}
+.diff-table td {
+  padding: 0 1ch;
+  vertical-align: top;
+}
+.diff-table td.diff-no {
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  width: 1%;
+}
+.diff-table tr[data-kind="add"] td.diff-text,
+.diff-table td[data-kind="add"] {
+  color: var(--profit);
+  background: var(--bg-2);
+}
+.diff-table tr[data-kind="del"] td.diff-text,
+.diff-table td[data-kind="del"] {
+  color: var(--loss);
+  background: var(--bg-2);
+}
+.diff-table tr[data-kind="hunk"] td,
+.diff-table tr[data-kind="meta"] td {
+  color: var(--info);
+}
+.diff-table td.diff-split {
+  border-left: 1px solid var(--line);
+}
+
+/* ---------- template picker ---------- */
+.template-option {
+  display: flex;
+  gap: 1ch;
+  align-items: baseline;
+  cursor: pointer;
+  padding: 0.1lh 0;
+}
+.template-option:has(input:checked) {
+  background: var(--bg-2);
+  box-shadow: inset 2px 0 0 var(--pri);
+}

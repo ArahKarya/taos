@@ -42,6 +42,7 @@ export const u4 = {
     dueNow: "jatuh tempo, menunggu daemon (cek tiap 15 detik)",
     by: "oleh {who}",
     cancel: "Batalkan",
+    cancelConfirm: "Batalkan pelonggaran",
     titleCancel: "BATALKAN PELONGGARAN · {path}",
     effectCancel: "Perubahan tertunda {path} → {value} dibuang. Nilai di berkas tetap {old}. Tidak ada yang ditulis.",
   },

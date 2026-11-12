@@ -1,4 +1,6 @@
 import { useState } from "react";
+import { Link } from "react-router";
+import { u4s } from "../../i18n/u4strategy";
 import { useActions } from "../../actions/ActionsProvider";
 import { Identity } from "../../actions/Identity";
 import { useActor } from "../../actions/actor";
@@ -49,7 +51,7 @@ export function Summary({ s }: { s: Record<string, string> }) {
 
 function paramsText(p: Record<string, unknown>): string {
   const range = `${String(p.from ?? "?")} → ${String(p.to ?? "?")}`;
-  const extra = ["train", "test", "fee_bps", "slippage_bps"].filter((k) => p[k] !== undefined && p[k] !== null).map((k) => `${k} ${String(p[k])}`);
+  const extra = ["train", "test", "fee_bps", "slippage_bps", "version_id"].filter((k) => p[k] !== undefined && p[k] !== null).map((k) => `${k} ${String(p[k])}`);
   return [range, ...extra].join(" · ");
 }
 
@@ -140,10 +142,17 @@ function Form({ onStart, disabled, busy }: { onStart: (f: BacktestForm) => void;
   );
 }
 
-const toParams = (name: string, f: BacktestForm): BacktestParams => ({ strategy: name, mode: f.mode, from: f.from, to: f.to, ...(f.mode === "walkforward" ? { train: f.train, test: f.test } : {}) });
+const toParams = (name: string, f: BacktestForm, versionId: number | null = null): BacktestParams => ({
+  strategy: name,
+  mode: f.mode,
+  from: f.from,
+  to: f.to,
+  ...(f.mode === "walkforward" ? { train: f.train, test: f.test } : {}),
+  ...(versionId !== null ? { version_id: versionId } : {}),
+});
 
 /** Backtests of one strategy: run form (server rules), persisted jobs with live elapsed time, cancel. */
-export function BacktestPane({ profile, name, mode }: { profile: string; name: string; mode: Mode | null }) {
+export function BacktestPane({ profile, name, mode, versionId = null }: { profile: string; name: string; mode: Mode | null; versionId?: number | null }) {
   const actions = useActions();
   const actor = useActor(profile);
   const now = useNow(1000);
@@ -166,9 +175,11 @@ export function BacktestPane({ profile, name, mode }: { profile: string; name: s
         { label: u3.dialog.strategy, value: name },
         { label: t.mode, value: t.modes[f.mode] ?? f.mode },
         { label: t.from, value: paramsText(toParams(name, f) as unknown as Record<string, unknown>) },
+        ...(versionId !== null ? [{ label: u4s.dialog.version, value: `#${versionId}`, tone: "warn" as const }] : []),
       ],
+      rules: versionId !== null ? <p className="m-0 text-muted">{fmt(u4s.backtestVersion, { id: versionId })}</p> : undefined,
       confirmLabel: t.start,
-      run: (a) => apiU3.backtest(profile, toParams(name, f), a),
+      run: (a) => apiU3.backtest(profile, toParams(name, f, versionId), a),
       invalidate,
     });
   const cancel = (j: BacktestJob) =>
@@ -192,6 +203,14 @@ export function BacktestPane({ profile, name, mode }: { profile: string; name: s
     <Pane title={t.pane} id="backtest" aside={items.length ? <span>{items.length}</span> : null}>
       <div className="grid gap-x-3 gap-y-[0.5lh] lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <div className="flex min-w-0 flex-col gap-[0.5lh]">
+          {versionId !== null ? (
+            <p className="m-0 text-warn" data-testid="backtest-version">
+              {fmt(u4s.backtestVersion, { id: versionId })}{" "}
+              <Link to={`/strategi/${encodeURIComponent(profile)}/${encodeURIComponent(name)}#backtest`} className="text-pri">
+                {u4s.backtestVersionClear}
+              </Link>
+            </p>
+          ) : null}
           <Form onStart={start} disabled={!actor.canAct} busy={busy} />
           <Identity actor={actor} />
           <p className="m-0 text-muted">

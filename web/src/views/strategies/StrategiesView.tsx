@@ -6,6 +6,7 @@ import type { Strategy } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
 import { fmt, s } from "../../i18n";
 import { u2 } from "../../i18n/u2";
+import { u4s } from "../../i18n/u4strategy";
 import { fmtDateTime } from "../../lib/time";
 import { Pane } from "../../ui/Pane";
 import { Empty, QueryView } from "../../ui/States";
@@ -90,7 +91,18 @@ function List({ profile }: { profile: string }) {
   const loadErrors = q.data?.meta.load_errors ?? 0;
   return (
     <>
-      <Pane title={t.list} id="strategies" aside={q.data ? <span>{q.data.items.length}</span> : null}>
+      <Pane
+        title={t.list}
+        id="strategies"
+        aside={
+          <span className="flex gap-x-2">
+            {q.data ? <span>{q.data.items.length}</span> : null}
+            <Link to={strategyHref(profile, NEW_STRATEGY)} className="text-pri">
+              + {u4s.newStrategy}
+            </Link>
+          </span>
+        }
+      >
         <QueryView query={q} lines={4} isEmpty={(d) => d.items.length === 0} empty={t.listEmpty}>
           {(d) => <Table caption={t.list} columns={columns(profile)} rows={d.items} rowKey={(x) => x.name} onSelect={(x) => navigate(strategyHref(profile, x.name))} />}
         </QueryView>

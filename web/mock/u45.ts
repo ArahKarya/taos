@@ -40,6 +40,9 @@ export function readU45(def: ProfileDef, rest: string, q: URLSearchParams): Mock
 /** POST strategies/validate (not an action, but CSRF-protected like one). */
 export const validateStrategy = strategy.validate;
 
+/** The profile definition with web-created strategies added (detail route, backtests). */
+export const defWithCreatedU4 = strategy.defWithCreated;
+
 /** Runs a U4/U5 action after the U3 checks passed (identity, body keys, confirm, idempotency). */
 export function runU45(req: ActionReq, def: ProfileDef, actionId: string): ActionOut | null {
   return settings.run(req, def, actionId) ?? strategy.run(req, def, actionId) ?? promotion.run(req, def, actionId);

@@ -35,7 +35,7 @@ function StagedRow({ profile, settings, row, receivedAt, label }: RowProps) {
       title: fmt(t.titleCancel, { path: label }),
       effect: fmt(t.effectCancel, { path: row.path, value, old: valueText(row.old) }),
       facts: [...baseFacts(profile, mode), { label: "id", value: row.id }],
-      confirmLabel: t.cancel,
+      confirmLabel: t.cancelConfirm,
       run: (a) => apiU4.settingsCancel(profile, row.id, a),
       invalidate: settingsInvalidate(profile),
     });

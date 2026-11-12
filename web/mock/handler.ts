@@ -8,7 +8,7 @@
  * Auth mode (cookie `taos_auth`): tailnet (default; no login, every profile visible) | token.
  */
 import { fail, meta, ok, page, type MockResponse } from "./respond";
-import { auditU45, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
+import { auditU45, defWithCreatedU4, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
 import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
@@ -216,7 +216,7 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
   const strategy = /^strategies\/([^/]+)$/.exec(rest);
   if (strategy?.[1]) {
     const sname = decodeURIComponent(strategy[1]);
-    const detail = strategyDetail(data.def, sname, startedAt);
+    const detail = strategyDetail(defWithCreatedU4(data.def), sname, startedAt);
     if (!detail) return fail(404, "not_found", "not found");
     const recent = backtestsOf(name).filter((j) => j.strategy === sname).slice(0, 5).map(jobItem);
     return ok({ ...detail, status: strategyStatusU45(name, sname) ?? statusOverlay(name, sname) ?? detail.status, backtests: { persisted: true, note_code: null, recent } });

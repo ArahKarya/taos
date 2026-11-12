@@ -1,5 +1,5 @@
 import { Fragment } from "react";
-import { Link } from "react-router";
+import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../api/client";
 import { useOverview, useRisk } from "../../api/queries";
 import { useCurrentProfile } from "../../app/profile";
@@ -19,7 +19,8 @@ import { Signed } from "../../ui/Signed";
 import { Empty, ErrorState, NotAvailable, QueryView, Skeleton } from "../../ui/States";
 import { Table, type Column } from "../../ui/Table";
 import { Tag, type TagKind } from "../../ui/Tag";
-import { StatusTag } from "./bits";
+import { StatusTag, strategyHref } from "./bits";
+import { u4s } from "../../i18n/u4strategy";
 
 const t = u2.strategies;
 
@@ -291,12 +292,22 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
   const q = useStrategyDetail(profile, name);
   const { pollS } = useCurrentProfile();
   const mode = useOverview(profile, pollS).data?.data.mode ?? null;
+  const [search] = useSearchParams();
+  const btVersion = Number(search.get("bt")) || null;
   if (q.isPending) return <Skeleton lines={10} width={70} />;
   if (q.error instanceof ApiError && q.error.status === 404) return <NotAvailable>{t.notFound}</NotAvailable>;
   if (q.error || !q.data) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   const d = q.data.data;
   return (
     <>
+      <nav aria-label={u4s.editTitle} className="flex flex-wrap gap-x-2">
+        <Link to={strategyHref(profile, d.name, "edit")} className="btn btn-sm no-underline">
+          {u4s.edit} SKILL.md
+        </Link>
+        <Link to={strategyHref(profile, d.name, "versi")} className="btn btn-sm no-underline">
+          {u4s.versions}
+        </Link>
+      </nav>
       <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Spec d={d} />
         <div className="flex min-w-0 flex-col gap-[0.25lh]">
@@ -311,7 +322,7 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
           <CurationPane d={d} />
         </div>
       </div>
-      <BacktestPane profile={profile} name={d.name} mode={mode} />
+      <BacktestPane profile={profile} name={d.name} mode={mode} versionId={btVersion} />
       <Recent profile={profile} name={name} />
     </>
   );

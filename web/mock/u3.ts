@@ -15,7 +15,7 @@ import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
 import { mockSha } from "./respond";
 import { LIMITS_U45, runU45, SPECS_U45 } from "./u45";
-import { hasVersion, pauseU4, statusOf as statusU4, unpauseU4 } from "./u4strategy";
+import { defWithCreated, hasVersion, pauseU4, statusOf as statusU4, unpauseU4 } from "./u4strategy";
 
 export const MOCK_IDENTITY: Identity = { login: "operator@example.com", display_name: "Operator", node: "mock-laptop", node_id: "nMOCK1CNTRL", tags: [], source: "tailscale_whois" };
 
@@ -403,7 +403,7 @@ function strategy(st: ProfileState, def: ProfileDef, id: string, name: string, s
 function backtest(st: ProfileState, def: ProfileDef, id: string, req: ActionReq): ActionOut {
   const b = req.body;
   const day = /^\d{4}-\d{2}-\d{2}$/;
-  if (typeof b.strategy !== "string" || !def.strategies.includes(b.strategy)) return err(400, "bad_request");
+  if (typeof b.strategy !== "string" || !defWithCreated(def).strategies.includes(b.strategy)) return err(400, "bad_request");
   if ((b.mode !== "run" && b.mode !== "walkforward") || typeof b.from !== "string" || typeof b.to !== "string" || !day.test(b.from) || !day.test(b.to) || b.from >= b.to) return err(400, "bad_request");
   if (b.mode === "walkforward" && (typeof b.train !== "string" || typeof b.test !== "string")) return err(400, "bad_request");
   if (b.version_id !== undefined && (typeof b.version_id !== "number" || !Number.isInteger(b.version_id))) return err(400, "bad_request");

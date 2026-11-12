@@ -138,5 +138,6 @@ test("live_micro: loud band, demote refused with open positions; paper and daemo
   await noHorizontalOverflow(page);
   await go(page, "/sistem/hl-shadow");
   await expect(page.getByRole("link", { name: /Buka promosi/ })).toBeVisible();
-  expect(problems).toEqual([]);
+  // The demote refusal is an expected 409 in the console.
+  expect(problems.filter((p) => !/status of 409/.test(p))).toEqual([]);
 });
