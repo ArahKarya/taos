@@ -25,19 +25,23 @@ kode deterministik memutuskan.**
    muncul di log, error, hasil tool, atau prompt.
 6. `risk/` tidak boleh mengimpor `llm/`. Objek domain immutable (dataclass `frozen` / Pydantic
    `frozen`).
-7. Test tidak pernah menulis ke `~/.taos`; gunakan `TAOS_HOME` sementara.
+7. Test tidak pernah menulis ke `~/.taos`; gunakan `TAOS_HOME` sementara. Test harus lulus
+   paralel (`-n auto`): path dari `tmp_path`, port 0, socket Unix di direktori pendek unik.
 8. Tidak ada dependensi GPL/LGPL/AGPL.
 
 ## Perintah
 
 ```bash
 uv sync                      # pasang dependensi
-uv run pytest                # semua test
+uv run pytest -q -n auto     # semua test, paralel (pytest-xdist, worksteal): ~1-2 menit, serial ~6-7 menit
+uv run pytest -q -n auto --cov  # + coverage; data tiap worker digabung otomatis
+uv run pytest                # semua test, serial: untuk debug (urutan & output deterministik)
 uv run pytest tests/unit -q  # cepat
 uv run ruff check . && uv run ruff format --check .
 uv run pyright
 uv run taos doctor --profile <nama>
 scripts/ci.sh <ref> --pr <N> # CI lokal = gerbang merge selama GitHub Actions tak tersedia
+TAOS_TEST_WORKERS=0 scripts/ci.sh <ref>  # CI lokal dengan test serial (default: -n auto)
 uv run python scripts/check_coverage.py  # setelah pytest --cov: risk/ dan oms/ >= 95% (NFR-05)
 uv run python scripts/audit_deps.py      # pip-audit atas uv.lock (FR-SEC-06); offline = skip
 ```

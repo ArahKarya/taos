@@ -10,6 +10,10 @@
 # $TAOS_CI_LOG (default: <tmp>/taos-ci-last.log) dan path-nya dicetak di akhir, agar exit code
 # yang tidak terjelaskan bisa ditelusuri: tiap langkah ditandai `== step: <nama>` dan
 # `== exit <kode>: <nama>` di log.
+#
+# Test dijalankan paralel dengan pytest-xdist. TAOS_TEST_WORKERS mengatur jumlah worker:
+# `auto` (default, satu per inti CPU), angka (mis. 6), atau `0` untuk run serial tanpa xdist
+# (berguna saat men-debug test yang gagal hanya di salah satu mode).
 set -uo pipefail
 
 REF="HEAD"
@@ -40,6 +44,12 @@ trap cleanup EXIT
 git -C "$ROOT" worktree add --detach "$WORK/src" "$SHA" >>"$LOG" 2>&1 || {
   echo "cannot create worktree for $SHA (log: $KEEP_LOG)" >&2; exit 2; }
 cd "$WORK/src" || exit 2
+
+WORKERS="${TAOS_TEST_WORKERS:-auto}"
+declare -a XDIST=()
+if [[ "$WORKERS" != "0" ]]; then
+  XDIST=(-n "$WORKERS")
+fi
 
 declare -a RESULTS=()
 declare -a FAILED_STEPS=()
@@ -75,8 +85,11 @@ for py in 3.12 3.14; do
   # Pengaman yang sama dengan CI: test tidak boleh menyentuh ~/.taos. Coverage di bawah
   # fail_under membuat langkah ini gagal walau semua test lulus: lihat baris "FAIL Required".
   # Baris "nanobind: leaked ..." saat interpreter keluar (duckdb 2.0) tidak mengubah exit code.
+  # Dengan xdist, pytest-cov menggabungkan data tiap worker ke satu .coverage sebelum laporan.
+  # Bentuk ${XDIST[@]+...}: bash 3.2 (macOS) menganggap array kosong "unbound" di bawah set -u.
   job "Test + coverage (Python $py)" env TAOS_HOME="$WORK/taos-home-guard-$py" \
-    uv run --no-sync pytest -q -p no:cacheprovider --cov --cov-report=term
+    uv run --no-sync pytest -q -p no:cacheprovider ${XDIST[@]+"${XDIST[@]}"} \
+    --cov --cov-report=term
   # NFR-05: ambang coverage per paket (scripts/check_coverage.py membaca .coverage di atas).
   job "Coverage per package (Python $py, NFR-05)" uv run --no-sync python scripts/check_coverage.py
   job "CLI smoke: taos --version (Python $py)" uv run --no-sync taos --version
