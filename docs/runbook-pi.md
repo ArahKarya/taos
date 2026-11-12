@@ -1363,9 +1363,9 @@ menulis apa pun. Agent, tool LLM, chat Telegram/web tetap TIDAK bisa mengubah co
 cd /opt/taos && git pull && uv sync
 sudo install -m 644 deploy/taos-run@.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl restart taos-run@binance-live      # migrasi state 0015 + socket UI baru (ui.config)
+sudo systemctl restart taos-run@binance-live      # migrasi state 0015..0018 + socket UI (ui.config)
 sudo systemctl restart taos-dashboard@binance-live
-systemctl cat taos-run@binance-live | grep -E "config-recover|RestartForceExitStatus"
+systemctl cat taos-run@binance-live | grep -E "config-recover|RestartForceExitStatus|LimitCORE"
 ```
 
 **Alur di layar Settings.** (1) Ubah nilai → (2) ketik nama profil → (3) daemon menolak bila
@@ -1385,22 +1385,54 @@ atau budget (batas lebih besar, `require_stop_loss: false`, simbol baru di allow
 besar, budget LLM lebih besar) tidak ditulis ke berkas; ia "staged" dan baru ditulis daemon 30
 menit kemudian (lalu butuh restart). Mengubah path yang sama lagi = jam mulai dari nol. Membatalkan
 (tombol Cancel / aksi `settings-cancel`) dan semua pengetatan (batas lebih kecil, hapus simbol)
-langsung. Di paper/shadow tidak ada tunda. Lihat yang tertunda: layar Settings atau
+langsung. Di paper/shadow tidak ada tunda — **kecuali** daemon yang sedang berjalan masih
+live/live_micro (mis. sesudah demosi, sebelum restart) atau ada stage promosi ke live_micro: maka
+tetap ditunda (review M2). Menurunkan `notify_level` (lebih sedikit notifikasi) juga dihitung
+pelonggaran (review L1). Saat jatuh tempo, bila nilai path itu di berkas sudah berbeda dari nilai
+saat ditunda (mis. Anda mengetatkannya lewat shell), pelonggaran **tidak ditulis**: status
+`stale`, Audit `settings_staged_stale` (review M1). Lihat yang tertunda: layar Settings atau
 `sqlite3 -readonly state.db "SELECT path, value, due_at, status FROM settings_staged ORDER BY created_at DESC LIMIT 20"`.
 
 **Kunci API.** `secret-set` hanya menerima nama di daftar rahasia yang dikenal dan nilai berbentuk
 benar (mis. Binance 64 huruf/angka; tanpa spasi/kutip/`#`/`$`/newline/`=`, kecuali `=` di query
 URL RPC/heartbeat). Nilai tidak pernah ditampilkan lagi, tidak di log, tidak di audit (hanya nama +
 siapa + kapan). `.env` ditulis ulang per baris (baris lain dan komentar tetap), 0600 milik `taos`,
-backup di `.settings-backup/.env.<waktu>` (0600, 10 terakhir). Kunci baru berlaku setelah restart.
+backup di `.settings-backup/.env.<waktu>` (0600, **2 terakhir**; `secret-unset` juga menghapus
+baris kunci itu dari semua backup). Kunci baru berlaku setelah restart.
+
+**Kunci venue di profil live/live_micro hanya lewat shell** (review L3): `secret-set` untuk
+`BINANCE_*`, `HYPERLIQUID_*`, `SOLANA_RPC_URL` ditolak `venue_key_live_cli_only`. Menghapus kunci
+dari web tetap bisa (pencabutan darurat). Ganti kunci:
+
+```bash
+sudo systemctl stop taos-run@binance-live
+sudo -u taos nano /var/lib/taos/profiles/binance-live/.env      # tetap 0600
+sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live --live
+sudo systemctl start taos-run@binance-live
+```
+
+`HEARTBEAT_URL`/`SOLANA_RPC_URL` dari web harus host publik (tanpa `localhost`, `.local`,
+`.internal`, IP privat/loopback/link-local/100.64.0.0/10).
 
 **Config buruk tidak membuat layanan mati total.** Setiap tulis dari web meninggalkan penanda
 `.settings-backup/pending.json`. Di setiap start, `taos config-recover` (ExecStartPre pertama,
-sebelum doctor) dan `taos run` sendiri memeriksa: bila berkas dari web gagal dimuat/doctor gagal,
-atau start sebelumnya dengan berkas itu tidak pernah selesai, **backup terakhir yang terbukti jalan
-dikembalikan otomatis** dan dicatat (Audit `config_rolled_back`, layar Settings "recovery").
-Paling banyak satu start gagal (~15 s). Edit lewat shell sesudah tulis web tidak pernah
-dikembalikan (penanda dibuang bila hash berkas berbeda).
+sebelum doctor) dan `taos run` sendiri memeriksa (review M3):
+
+- **Hanya bila berkas SEKARANG memang tidak bisa start** — `config.yaml` gagal dimuat/validasi,
+  mode tidak bisa dijalankan `taos run`, atau pemeriksaan doctor yang bergantung pada berkas gagal
+  (izin `.env`, kunci wajib hilang, kunci Hyperliquid, bursa tanpa adapter live) —
+  `config.yaml` dipulihkan ke **backup web terbaru yang bisa start**, dengan setiap pengetatan
+  berkas sekarang tetap berlaku (batas yang lebih kecil, simbol yang dihapus, mode yang lebih
+  rendah tidak pernah dibatalkan). Audit `config_rolled_back` berisi tiap nilai yang berubah.
+- **Kegagalan sementara tidak memulihkan apa pun**: jaringan putus, doctor `--live`, OOM, folder
+  log, DB, TLS dashboard, crash setelah config dimuat. Layanan dicoba ulang systemd dengan berkas
+  yang sama sampai penyebabnya hilang — pengetatan Anda tetap utuh.
+- **`.env` tidak pernah dikembalikan**: rotasi atau penghapusan kunci selalu berlaku (kunci yang
+  dicabut tidak kembali). Bila daemon tidak bisa start karena kunci dihapus dari web, guard
+  mencatat `config_rollback_skipped` dan tidak mengubah apa pun: isi kunci lewat shell (di atas).
+
+Paling banyak satu start gagal (~15 s) untuk berkas yang memang rusak. Edit lewat shell sesudah
+tulis web tidak pernah dikembalikan (entri penanda dibuang bila hash berkas berbeda).
 
 ```bash
 sudo -u taos /opt/taos/.venv/bin/taos config-recover --profile binance-live   # manual, aman diulang
@@ -1443,8 +1475,9 @@ ulang); versi staged tidak menyentuh versi yang sudah ditinjau.
 Pulihkan hanya ke `watch` atau `draft`, tidak pernah langsung `active`; ingat strategi `watch`
 bisa dinaikkan kurator ke `active` (B28) kecuali `pinned: true`.
 
-**Riwayat.** Maks. 30 versi per strategi (`baseline` = isi sebelum tulisan web pertama, termasuk
-edit dari shell/agent). Pulihkan versi lama = buka versinya lalu Simpan. Backtest versi tertentu:
+**Riwayat.** Per strategi: 30 versi `staged` terbaru dan 30 versi simpan/buat/pulihkan terbaru;
+`activated`, `baseline` (= isi sebelum tulisan web pertama, termasuk edit dari shell/agent), dan
+`archived` tidak pernah dipangkas (review L5). Pulihkan versi lama = buka versinya lalu Simpan. Backtest versi tertentu:
 job U3 dengan `version_id` (isi ditulis ke folder sementara privat, berkas profil tidak disentuh).
 Audit: jenis `strategy_version` + `web_action`.
 
@@ -1485,7 +1518,14 @@ yang merah, perbaiki penyebabnya atau pakai CLI/shell secara sadar.
 **Demosi** (live_micro → shadow): ketik nama profil, tanpa jeda, tidak terhalang kill switch atau
 rekonsiliasi. Ditolak bila masih ada posisi terbuka (`positions_open`): tutup dulu (panic; stop
 native tetap di venue), karena di shadow TAOS tidak lagi mengelola posisi sungguhan. Lalu restart
-daemon. Paper → shadow tetap CLI: profil baru (`taos init <p>-shadow`, kunci di `.env`).
+daemon. Demosi **tidak** membatalkan atau mempercepat pelonggaran setelan yang tertunda (hasil
+menyebut `pending_settings`); batalkan sendiri di layar Settings bila perlu (review M2).
+
+**Gerbang 24 jam (review M2).** Promosi ke live_micro ditolak (`recent_loosening`, item
+`no_recent_loosening`) bila ada setelan yang dilonggarkan atau ditunda untuk dilonggarkan dalam 24
+jam terakhir, atau masih ada pelonggaran tertunda. Jadi "demosi → longgarkan di shadow → promosi
+lagi" tidak bisa memotong tunda 30 menit: tunggu 24 jam sejak pelonggaran terakhir. `GET
+promotion` dibatasi 30 per menit per perangkat (review L2). Paper → shadow tetap CLI: profil baru (`taos init <p>-shadow`, kunci di `.env`).
 
 **Jejak.** Riwayat: layar promosi atau Audit (filter `promotion`); CLI `--yes` juga tercatat
 (`source: cli`). Migrasi state `0017_promotions` dijalankan `taos run` saat start; sebelum itu
