@@ -81,11 +81,21 @@ RULES = (
     # chat (Telegram/web), papan, memori, dan LLM tidak punya jalur ke penulis setelan.
     *(
         (package, writer)
-        for package in ("taos.tools", "taos.core", "taos.agents", "taos.gateway", "taos.skills",
-                        "taos.pipeline", "taos.memory", "taos.llm", "taos.prompt", "taos.context",
-                        "taos.research")
+        for package in (
+            "taos.tools",
+            "taos.core",
+            "taos.agents",
+            "taos.gateway",
+            "taos.skills",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.llm",
+            "taos.prompt",
+            "taos.context",
+            "taos.research",
+        )
         for writer in ("taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops")
-    ),  # fmt: skip
+    ),
     # Dashboard hanya membaca model setelan; penulis (berkas, .env, guard, tabel) milik daemon.
     ("taos.dashboard", "taos.settings.files"),
     ("taos.dashboard", "taos.settings.envfile"),

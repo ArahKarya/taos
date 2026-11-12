@@ -36,7 +36,7 @@ _LENGTH = re.compile(r"[0-9]{1,9}")
 _DAEMON_CODES = {
     "idempotency_conflict": 409, "in_progress": 409, "rate_limited": 429,
     "bad_request": 400, "confirm_mismatch": 400, "reason_required": 400,
-    "mode_not_allowed": 400,
+    "mode_not_allowed": 400, "bad_secret_format": 400,
 }  # fmt: skip
 _IDENTITY_CODES = frozenset({
     "token_mode", "identity_unavailable", "tagged_node", "no_operators_configured",

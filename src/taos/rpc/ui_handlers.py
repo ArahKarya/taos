@@ -2,10 +2,10 @@
 
 Dashboard berjalan sebagai user unix lain dan hanya bisa menyambung ke socket ini. Isinya:
 bacaan U1 (`market`, `candles`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`, plus
-`ui.refusal` yang hanya mencatat penolakan). Tidak ada `kill`/`panic`/`resume`/`reconcile`
-mentah, dan tidak ada metode yang mengubah config, batas risiko, allowlist, kunci, atau
-mengaktifkan/mengedit strategi: daemon memvalidasi ulang semua aksi (identitas dari config-nya
-sendiri, konfirmasi, idempotensi).
+`ui.refusal` yang hanya mencatat penolakan), plus `ui.config` (U4a: hash config berjalan +
+boolean rahasia, tanpa nilai). Tidak ada `kill`/`panic`/`resume`/`reconcile` mentah. Perubahan
+config/kunci (U4a, B61) hanya lewat aksi operator `ui.action` yang divalidasi ulang daemon
+(identitas dari config-nya sendiri, konfirmasi, idempotensi, delay pelonggaran).
 """
 
 from collections.abc import Callable, Mapping

@@ -135,7 +135,7 @@ def daemon_alive(paths: ProfilePaths) -> bool:
 
 # --- U3 (B60): aksi tulis lewat socket UI -------------------------------------------------
 
-ACTION_METHODS = frozenset({"ui.action", "ui.refusal", "ui.hello"})
+ACTION_METHODS = frozenset({"ui.action", "ui.refusal", "ui.hello", "ui.config"})
 # Panic menutup posisi di venue (jaringan): di atas batas CLI (PANIC_RPC_TIMEOUT_S = 20).
 ACTION_TIMEOUT_S = {"panic": 25.0, "kill": 10.0, "resume": 10.0}
 DEFAULT_ACTION_TIMEOUT_S = 8.0
@@ -198,6 +198,13 @@ class DaemonActions:
         with self._guard:
             self._hello[paths.name] = (self.clock(), found)
         return found
+
+    def config(self, paths: ProfilePaths) -> dict[str, Any] | None:
+        """U4a `ui.config` (hash berjalan + boolean rahasia); None = daemon tidak menjawab."""
+        try:
+            return self._call(paths, "ui.config", {}, 2.0)
+        except DaemonActionError:
+            return None
 
     def act(self, paths: ProfilePaths, action: str, params: dict[str, object]) -> dict[str, Any]:
         timeout = ACTION_TIMEOUT_S.get(action, DEFAULT_ACTION_TIMEOUT_S)

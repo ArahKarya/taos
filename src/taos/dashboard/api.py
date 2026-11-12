@@ -24,6 +24,7 @@ from taos.dashboard import (
     api_overview,
     api_research,
     api_series,
+    api_settings,
     api_state,
     api_strategy,
     api_trades,
@@ -224,7 +225,7 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
 
 
 # U3: route yang bergantung pada identitas peminta (kemampuan aksi, chat milik login sendiri).
-ACTOR_ROUTES = frozenset({"actions", "chat"})
+ACTOR_ROUTES = frozenset({"actions", "chat", "settings", "secrets"})
 
 
 def actor_result(  # noqa: PLR0913, PLR0917 - konteks permintaan
@@ -237,6 +238,10 @@ def actor_result(  # noqa: PLR0913, PLR0917 - konteks permintaan
 ) -> Result:
     if route == ("actions",):
         return api_u3.capabilities(app, name, actor)
+    if route == ("settings",):  # U4a (B61): config (0640) + state.db + `ui.config` daemon
+        return api_settings.settings(app, name, now)
+    if route == ("secrets",):
+        return api_settings.secrets_status(app, name)
     if route[:2] != ("chat", "turns") or len(route) > 3:
         raise NOT_FOUND
     turn = route[2] if len(route) == 3 else None
