@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import cast
 
 from pydantic import BaseModel
@@ -222,5 +222,7 @@ def _scalar(value: object) -> str:
         return format(value.normalize(), "f")
     if isinstance(value, tuple):
         return json.dumps(list(cast("tuple[object, ...]", value)))
+    if isinstance(value, PurePath):
+        return json.dumps(str(value))
     # JSON untuk bool/None/int/str adalah scalar YAML yang valid dan aman dari karakter khusus.
     return json.dumps(value)

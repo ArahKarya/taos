@@ -8,7 +8,7 @@ Sesi LLM hanya dibuat jika ada strategi `llm_filter` / `llm_full`.
 import logging
 import signal
 import threading
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,9 +22,11 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
+from taos.config.share import is_shared, share_profile
 from taos.core.session_store import SessionStore
 from taos.event_wiring import build_event_source
 from taos.gateway.agent_chat import AgentDesk, build_agent_factory, restricted_toolsets
+from taos.gateway.base import MessageChannel
 from taos.gateway.commands import CommandRouter
 from taos.gateway.notifier import Notifier
 from taos.gateway.outbox import Outbox, queue_and_wait, queue_texts
@@ -41,7 +43,14 @@ from taos.obs.logging import configure_logging, shutdown_logging
 from taos.oms.clock_drift import CLOCK_CHECK_INTERVAL_S, ClockDriftMonitor
 from taos.pipeline.wiring import serve_board
 from taos.rpc.handlers import DaemonControl, daemon_handlers
-from taos.rpc.server import RpcServer, RpcUnavailableError, socket_path
+from taos.rpc.server import (
+    UI_MAX_CONNECTIONS,
+    RpcServer,
+    RpcUnavailableError,
+    socket_path,
+    ui_socket_path,
+)
+from taos.rpc.ui_handlers import ui_handlers
 from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime, profile_lock
 from taos.scheduler.daemon import serve_scheduler
 from taos.scheduler.ledger import RunLedger
@@ -51,6 +60,8 @@ from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_ind
 from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
+from taos.webactions.chat import WebChannel
+from taos.webactions.wiring import WebParts, build_web_actions, web_enabled
 from taos.webhook.wiring import serve_webhook
 
 _log = logging.getLogger("taos.run")
@@ -178,8 +189,10 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
         # Didaftarkan di sini (LIFO): berjalan setelah scheduler/gateway berhenti, sebelum runtime.
         stack.callback(lambda: _cancel_entries_on_shutdown(runtime, write))
     _serve_rpc(paths, runtime, stack, write)
+    # U3 (B60): chat web memakai desk operator yang sama dengan Telegram (kanal bersama).
+    channel = WebChannel(paths.state_db) if web_enabled(config) else None
     desk = _serve_gateway(paths, config, runtime, stack, write, client=clients.telegram,
-                          model=model)  # fmt: skip
+                          model=model, web=channel)  # fmt: skip
     scheduler = serve_scheduler(
         paths, config, runtime, stack, write=write, desk=desk,
         on_status_change=runner.update_status,
@@ -192,6 +205,10 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
                                                                   model=model)  # fmt: skip
     serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
+    _serve_web(paths, config, runtime, stack, write, parts=WebParts(
+        desk=desk, channel=channel, interrupt=desk.interrupt if desk is not None else None,
+        on_status_change=runner.update_status,
+    ))  # fmt: skip
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
     # diantrikan selagi outbox Telegram masih hidup.
@@ -199,6 +216,31 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
                               notify=_shutdown_notify(paths, config))  # fmt: skip
     stack.callback(warning.capture)
     return runner, warning
+
+
+def _serve_web(  # noqa: PLR0913 - titik perakitan proses
+    paths: ProfilePaths,
+    config: TaosConfig,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    write: Callable[[str], None],
+    *,
+    parts: WebParts,
+) -> None:
+    """Socket UI; aksi web hanya bila config daemon sendiri mengizinkan (tailnet + operators)."""
+    if not web_enabled(config):
+        serve_ui_rpc(paths, runtime, stack, write)
+        return
+    try:
+        web = build_web_actions(paths, config, runtime, stack, parts)
+    except Exception as exc:  # aksi web tidak boleh menghentikan trading
+        _log.exception("web actions could not start")
+        write(f"Web actions off: {type(exc).__name__} (see logs); the dashboard stays read-only")
+        serve_ui_rpc(paths, runtime, stack, write)
+        return
+    if serve_ui_rpc(paths, runtime, stack, write, web.handlers(), web.info) is not None:
+        write(f"Web actions on for {len(config.dashboard.operators)} Tailscale operator(s)"
+              " (through rpc-ui.sock; taos kill from the CLI always works)")  # fmt: skip
 
 
 @dataclass(frozen=True)
@@ -260,21 +302,25 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
     *,
     client: httpx.Client | None,
     model: ModelClient | None = None,
+    web: WebChannel | None = None,
 ) -> AgentDesk | None:
     """Gateway Telegram (F4-3) bila ada operator di allowlist. Tanpa token atau jaringan:
     peringatan saja; trading tidak pernah bergantung pada gateway. Mengembalikan desk agent
-    (untuk dibangunkan mode monitor), atau None."""
+    (untuk dibangunkan mode monitor), atau None. Dengan `web` (U3) desk yang SAMA juga melayani
+    chat web, juga bila Telegram tidak dipakai."""
     telegram = config.gateway.telegram
     if not telegram.allowed_user_ids:
-        return None
+        return _web_only_desk(paths, config, runtime, stack, web, model)
     try:
         token = load_secrets(paths.env).get("TELEGRAM_BOT_TOKEN")
     except (SecretsError, KeyError):
         write(f"Telegram gateway off: TELEGRAM_BOT_TOKEN missing in {paths.env}")
-        return None
+        return _web_only_desk(paths, config, runtime, stack, web, model)
     adapter = TelegramAdapter(token, base_url=telegram.base_url, client=client)
     stack.callback(adapter.close)
-    desk = _agent_desk(paths, config, runtime, adapter, model)
+    if web is not None:
+        web.attach_telegram(adapter)
+    desk = _agent_desk(paths, config, runtime, web or adapter, model)
     if desk is not None:
         desk.start()
         stack.callback(desk.stop)
@@ -288,6 +334,23 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
     stack.callback(service.stop)  # LIFO: loop berhenti dulu, lalu desk, lalu klien HTTP
     chat = "free chat on" if desk is not None else "free chat off (no LLM key)"
     write(f"Telegram gateway on ({len(telegram.allowed_user_ids)} operator(s), {chat})")
+    return desk
+
+
+def _web_only_desk(  # noqa: PLR0913, PLR0917 - titik perakitan proses
+    paths: ProfilePaths,
+    config: TaosConfig,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    web: WebChannel | None,
+    model: ModelClient | None,
+) -> AgentDesk | None:
+    if web is None:
+        return None
+    desk = _agent_desk(paths, config, runtime, web, model)
+    if desk is not None:
+        desk.start()
+        stack.callback(desk.stop)
     return desk
 
 
@@ -338,7 +401,7 @@ def _agent_desk(
     paths: ProfilePaths,
     config: TaosConfig,
     runtime: TradingRuntime,
-    adapter: TelegramAdapter,
+    adapter: MessageChannel,
     model: ModelClient | None,
 ) -> AgentDesk | None:
     if model is None:
@@ -351,12 +414,15 @@ def _agent_desk(
     reviewer = _reviewer(paths, config, runtime, model)
     # Giliran dari webhook (B54): agent hanya-baca terpisah, tidak pernah toolset trade.
     restricted = build_agent_factory(runtime, config, model, toolsets=restricted_toolsets(config))
-    return AgentDesk(
+    desk = AgentDesk(
         factory, adapter.send, runtime=runtime, config=config,
         after_turn=reviewer.on_turn if reviewer is not None else None,
         restricted_factory=restricted,
         placeholder=adapter,  # "Thinking..." diedit menjadi jawaban (FR-GW-01)
     )  # fmt: skip
+    if isinstance(adapter, WebChannel):
+        adapter.session_of = desk.session_of
+    return desk
 
 
 def _reviewer(
@@ -382,6 +448,9 @@ def _serve_rpc(
     paths: ProfilePaths, runtime: TradingRuntime, stack: ExitStack, write: Callable[[str], None]
 ) -> None:
     """RPC lokal (F4-1). Gagal dibuka -> peringatan saja: kill/panic tetap bekerja lewat DB."""
+    # U3 (B60): profil yang diprovisikan untuk user dashboard -> berkas bacaannya 0640.
+    if share_profile(paths):
+        _log.info("profile files shared read-only with the dashboard group")
     server = RpcServer(socket_path(paths), daemon_handlers(runtime))
     try:
         server.start()
@@ -390,6 +459,31 @@ def _serve_rpc(
         write(f"RPC disabled ({exc}); taos kill/panic still work through the journal.")
         return
     stack.callback(server.stop)  # LIFO: berhenti sebelum runtime ditutup
+
+
+def serve_ui_rpc(  # noqa: PLR0913, PLR0917 - titik perakitan proses
+    paths: ProfilePaths,
+    runtime: TradingRuntime,
+    stack: ExitStack,
+    write: Callable[[str], None],
+    actions: Mapping[str, Callable[[dict[str, object]], object]] | None = None,
+    info: Callable[[], dict[str, object]] | None = None,
+) -> RpcServer | None:
+    """Socket kedua untuk dashboard (U3, B60): allowlist sendiri, slot sendiri, grup `taos-ui`
+    (0660) hanya bila profil diprovisikan. Gagal dibuka = dashboard hanya-baca, trading jalan."""
+    mode = 0o660 if is_shared(paths.root) else 0o600
+    server = RpcServer(
+        ui_socket_path(paths), ui_handlers(DaemonControl(runtime), actions, info),
+        mode=mode, max_connections=UI_MAX_CONNECTIONS,
+    )  # fmt: skip
+    try:
+        server.start()
+    except (RpcUnavailableError, OSError) as exc:
+        _log.warning("ui rpc unavailable: %s", exc)
+        write(f"Dashboard socket disabled ({exc}); the web dashboard stays read-only.")
+        return None
+    stack.callback(server.stop)
+    return server
 
 
 def _runtime(

@@ -93,7 +93,8 @@ def prepare(options: DashboardOptions) -> DashboardPlan:
     app = DashboardApp.create(
         profiles, refresh_s=options.refresh_s, allowed_hosts=settings.allowed_hosts, tls=tls,
         auth_mode=settings.auth, allowed_peers=settings.allowed_peers,
-        trust_loopback=settings.trust_loopback,
+        trust_loopback=settings.trust_loopback, operators=settings.operators,
+        operator_nodes=settings.operator_nodes, tailscale_socket=settings.tailscale_socket,
     )  # fmt: skip
     return DashboardPlan(app=app, host=host, port=port, warnings=warnings)
 
@@ -132,8 +133,10 @@ def _select(options: DashboardOptions) -> tuple[str, ...]:
 
 # Kunci yang mengatur keamanan seluruh proses: harus sama di semua profil yang dilayani, agar profil
 # pertama tidak diam-diam menurunkan perlindungan profil lain (mis. tailnet membuka profil live).
-SHARED_KEYS = ("auth", "bind", "port", "allowed_peers", "allowed_hosts", "trust_loopback",
-               "tls_cert", "tls_key")  # fmt: skip
+SHARED_KEYS = (
+    "auth", "bind", "port", "allowed_peers", "allowed_hosts", "trust_loopback", "tls_cert",
+    "tls_key", "operators", "operator_nodes", "tailscale_socket",
+)  # fmt: skip
 
 
 def _consistent(profiles: tuple[str, ...]) -> DashboardConfig:

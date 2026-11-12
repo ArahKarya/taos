@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import cast
 
 import taos
+from taos.config.share import file_mode
 from taos.research.errors import ErrorCode
 
 # TTL jeda backend setelah kegagalan sementara (R13.1); laju mengunci seluruh saluran (R13.2).
@@ -118,6 +119,8 @@ class HealthState:
         }
         temporary = path.with_suffix(".tmp")
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+        # Profil yang dibagi dengan dashboard (U3, B60): 0640, selain itu tetap 0600.
+        os.fchmod(fd, file_mode(path.parent))
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(temporary, path)

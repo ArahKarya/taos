@@ -1,0 +1,168 @@
+"""U3 (B60): evaluasi pemisahan hak dashboard (statis untuk doctor, probe nyata, cek-diri).
+
+Yang hanya bisa dibuktikan di Pi (dua user unix sungguhan): `sudo -u taos-dash taos
+dashboard-check-access`. Di sini: evaluasi bit izin dengan tabel stat palsu (user lain tanpa
+root), dan probe nyata dengan bit pemilik (proses test = pemilik, izin dicabut lewat chmod).
+"""
+
+import os
+import shutil
+import socket
+import stat
+import tempfile
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+from taos.config.profile import ProfilePaths
+from taos.doctor_dashboard import privsep_check
+from taos.privsep import READ, WRITE, Principal, may, probe, separated, static_findings
+
+DAEMON, DASH, UI = 1000, 1001, 2000
+DASH_USER = Principal("taos-dash", DASH, frozenset({DASH, UI}))
+ROOT = Path("/srv/taos/p")
+
+
+def _st(mode: int, uid: int = DAEMON, gid: int = UI, kind: int = stat.S_IFREG) -> os.stat_result:
+    return os.stat_result((kind | mode, 0, 0, 1, uid, gid, 0, 0, 0, 0))
+
+
+def _dir(mode: int, uid: int = DAEMON, gid: int = UI) -> os.stat_result:
+    return _st(mode, uid, gid, stat.S_IFDIR)
+
+
+def _table() -> dict[Path, os.stat_result]:
+    return {
+        Path("/"): _dir(0o755, 0, 0), Path("/srv"): _dir(0o755, 0, 0),
+        Path("/srv/taos"): _dir(0o750), ROOT: _dir(0o2750),
+        ROOT / ".env": _st(0o600), ROOT / "config.yaml": _st(0o640),
+        ROOT / "trades.db": _st(0o640), ROOT / "trades.db-wal": _st(0o640),
+        ROOT / "trades.db-shm": _st(0o640), ROOT / "state.db": _st(0o640),
+        ROOT / "rpc.sock": _st(0o600, kind=stat.S_IFSOCK),
+        ROOT / "rpc-ui.sock": _st(0o660, kind=stat.S_IFSOCK),
+    }  # fmt: skip
+
+
+def _stat_fn(table: dict[Path, os.stat_result]):
+    def fake(path: Path) -> os.stat_result:
+        if path not in table:
+            raise FileNotFoundError(path)
+        return table[path]
+
+    return fake
+
+
+def _findings(table: dict[Path, os.stat_result]) -> dict[str, bool]:
+    paths = ProfilePaths(name="p", root=ROOT)
+    return {f.name: f.ok for f in static_findings(paths, DASH_USER, stat_fn=_stat_fn(table))}
+
+
+def test_provisioned_layout_passes_every_check() -> None:
+    assert _findings(_table()) == {
+        "env_unreadable": True, "profile_not_writable": True, "journals_read_only": True,
+        "config_readable": True, "rpc_sock_unreachable": True, "ui_sock_reachable": True,
+    }  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("override", "broken"),
+    [
+        ({".env": _st(0o640)}, "env_unreadable"),
+        ({"rpc__sock": _st(0o660, kind=stat.S_IFSOCK)}, "rpc_sock_unreachable"),
+        ({"trades__db-shm": _st(0o660)}, "journals_read_only"),
+        ({"state__db": _st(0o600)}, "journals_read_only"),
+        ({"rpc-ui__sock": _st(0o600, kind=stat.S_IFSOCK)}, "ui_sock_reachable"),
+    ],
+)
+def test_sabotaged_modes_are_detected(override: dict[str, os.stat_result], broken: str) -> None:
+    # Kunci tabel memakai `__` untuk titik agar bisa jadi nama argumen.
+    table = _table()
+    for key, value in override.items():
+        table[ROOT / key.replace("__", ".")] = value
+
+    found = _findings(table)
+
+    assert found[broken] is False
+    assert sum(not ok for ok in found.values()) == 1
+
+
+def test_group_writable_profile_dir_is_detected() -> None:
+    table = _table()
+    table[ROOT] = _dir(0o2770)
+
+    assert _findings(table)["profile_not_writable"] is False
+
+
+def test_traversal_is_required() -> None:
+    table = _table()
+    table[Path("/srv/taos")] = _dir(0o700)
+
+    assert not may(ROOT / "config.yaml", DASH_USER, READ, stat_fn=_stat_fn(table))
+    assert not may(ROOT / ".env", DASH_USER, READ, stat_fn=_stat_fn(table))
+
+
+def test_root_can_do_anything() -> None:
+    assert may(ROOT / ".env", Principal("root", 0, frozenset()), WRITE, stat_fn=_stat_fn(_table()))
+
+
+def test_doctor_warns_when_user_missing_or_layout_wrong(tmp_path: Path) -> None:
+    paths = ProfilePaths(name="p", root=tmp_path)
+    (tmp_path / ".env").write_text("X=1")
+    (tmp_path / ".env").chmod(0o644)
+    me = Principal("me-as-other", os.geteuid() + 12345, frozenset({os.getgid()}))
+
+    missing = privsep_check(paths, None)
+    wrong = privsep_check(paths, me)
+
+    assert missing.status == "warn"
+    assert "provision-dashboard-user.sh" in (missing.fix or "")
+    assert wrong.status == "warn"
+
+
+# --- probe nyata dan cek-diri -------------------------------------------------------------
+
+
+@pytest.fixture
+def profile() -> Iterator[ProfilePaths]:
+    root = Path(tempfile.mkdtemp(prefix="t", dir="/tmp"))
+    (root / ".env").write_text("SECRET=x")
+    yield ProfilePaths(name="p", root=root)
+    for entry in root.iterdir():
+        entry.chmod(0o700)
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def _listen(path: Path) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.bind(str(path))
+    sock.listen(16)
+    return sock
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root mengabaikan bit izin")
+def test_probe_reports_real_denials(profile: ProfilePaths) -> None:
+    full = _listen(profile.root / "rpc.sock")
+    ui = _listen(profile.root / "rpc-ui.sock")
+    try:
+        same_user = {f.name: f.ok for f in probe(profile)}
+        (profile.root / ".env").chmod(0o000)
+        (profile.root / "rpc.sock").chmod(0o000)
+        denied = {f.name: f.ok for f in probe(profile)}
+    finally:
+        full.close()
+        ui.close()
+
+    # Sabotase: user yang sama dengan daemon bisa membaca .env dan menyambung ke rpc.sock.
+    assert same_user["env_unreadable"] is False
+    assert same_user["rpc_sock_unreachable"] is False
+    assert denied["env_unreadable"] is True
+    assert denied["rpc_sock_unreachable"] is True
+    assert denied["ui_sock_reachable"] is True
+
+
+def test_dashboard_self_check_refuses_same_user(profile: ProfilePaths) -> None:
+    reason = separated(profile)
+
+    assert reason is not None
+    assert "daemon user" in reason

@@ -1,0 +1,137 @@
+{
+  "ok": true,
+  "data": {
+    "available": true,
+    "reason": null,
+    "identity": {
+      "login": "alice@example.com",
+      "display_name": "Alice",
+      "node": "alice-phone",
+      "node_id": "nX1yZ2CNTRL",
+      "tags": [],
+      "source": "tailscale_whois"
+    },
+    "daemon": {
+      "ui_socket": true,
+      "version": "0.1.0"
+    },
+    "actions": [
+      {
+        "name": "kill",
+        "confirm": true,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 6,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "panic",
+        "confirm": true,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 6,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "resume",
+        "confirm": true,
+        "reason_required": true,
+        "rate_limit": {
+          "limit": 6,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "strategy-pause",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "strategy-unpause",
+        "confirm": true,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "pipeline-run",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "backtest",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 6,
+          "window_s": 3600
+        }
+      },
+      {
+        "name": "backtest-cancel",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "memory-accept",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "memory-reject",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "chat",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 10,
+          "window_s": 60
+        }
+      },
+      {
+        "name": "chat-new",
+        "confirm": false,
+        "reason_required": false,
+        "rate_limit": {
+          "limit": 20,
+          "window_s": 60
+        }
+      }
+    ],
+    "chat": {
+      "available": true,
+      "reason": null
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

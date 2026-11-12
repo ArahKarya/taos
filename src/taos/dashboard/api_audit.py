@@ -136,7 +136,7 @@ def _pipeline(row: Row) -> Json:
     _at, _rowid, rid, name, trigger, status = row
     kind = trigger_kind(str(trigger))
     fields = {"name": safe_text(name), "trigger_kind": kind, "status": status}
-    actor = "webhook" if kind == "webhook" else "operator"
+    actor = kind if kind in {"webhook", "web"} else "operator"
     return _item("pipeline_run", "pipeline_run_started", actor, ("pipeline_run", rid),
                  fields=fields)  # fmt: skip
 
@@ -145,6 +145,21 @@ def _webhook(row: Row) -> Json:
     _at, _rowid, sid, status = row
     return _item("webhook_session", "webhook_wake", "webhook", ("agent_session", sid),
                  fields={"session_id": str(sid), "status": status})  # fmt: skip
+
+
+_WEB_CODES = {"done": "web_action_done", "accepted": "web_action_done",
+              "refused": "web_action_refused", "failed": "web_action_failed"}  # fmt: skip
+
+
+def _web_action(row: Row) -> Json:
+    """U3 (B60): aksi tulis web (`ui_actions`), juga yang ditolak."""
+    _at, _rowid, aid, action, login, node, node_id, peer, status, code, detail = row
+    fields = {
+        "action": action, "result_code": text(code), "login": text(login), "node": text(node),
+        "node_id": text(node_id), "peer": text(peer), "detail": safe_text(detail),
+    }  # fmt: skip
+    summary = _WEB_CODES.get(str(status), "web_action_failed")
+    return _item("web_action", summary, f"web:{login or '-'}", ("ui_action", aid), fields=fields)
 
 
 # --- SQL per sumber ------------------------------------------------------------------------
@@ -193,6 +208,11 @@ SOURCES: tuple[Source, ...] = (
            "SELECT h.started_at, h.rowid, h.id, h.status FROM sessions h"
            " WHERE h.origin = 'webhook' {bound} ORDER BY h.started_at DESC, h.rowid DESC LIMIT ?",
            "h.started_at", "h.rowid", _webhook),
+    Source("web_action", "state",
+           "SELECT a.created_at, a.rowid, a.id, a.action, a.login, a.node, a.node_id, a.peer,"
+           " a.status, a.result_code, a.detail FROM ui_actions a WHERE a.status != 'pending'"
+           " {bound} ORDER BY a.created_at DESC, a.rowid DESC LIMIT ?", "a.created_at",
+           "a.rowid", _web_action),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))
