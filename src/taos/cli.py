@@ -679,6 +679,9 @@ def config_recover_command(profile: ProfileOption) -> None:
     if found is None:
         typer.echo("settings: nothing to recover")
         return
+    if not found.rolled_back:
+        typer.echo(f"settings NOT rolled back ({found.reason}): {found.skipped}")
+        return
     typer.echo(f"settings rolled back ({found.reason}); restored {', '.join(found.restored)}")
 
 

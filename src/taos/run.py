@@ -145,9 +145,11 @@ def _load(profile: str, write: Callable[[str], None]) -> tuple[ProfilePaths, Tao
         raise RunError(f"profile '{profile}' not found; create it with: taos init {profile}")
     # U4a (B61): perubahan web yang tidak bisa start dikembalikan ke backup sebelum dimuat.
     recovered = guard.recover_and_record(paths)
-    if recovered is not None:
+    if recovered is not None and recovered.rolled_back:
         write(f"Web settings change rolled back ({recovered.reason}); restored"
-              f" {', '.join(recovered.restored) or 'nothing'}.")  # fmt: skip
+              f" {', '.join(recovered.restored)}.")  # fmt: skip
+    elif recovered is not None:
+        write(f"Web settings change NOT rolled back ({recovered.reason}): {recovered.skipped}")
     try:
         config = load_config(paths.config)
     except ConfigError as exc:

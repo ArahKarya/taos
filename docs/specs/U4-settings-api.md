@@ -273,24 +273,40 @@ Today's incident: a config change made `taos run` fail on restart and systemd ke
 daemon that could never start. Layers:
 
 1. **Validate before writing** (§3.1 step 4) and **before restarting** (§3.5).
-2. **Pending marker.** Every web write of `config.yaml` or `.env` writes
-   `<profile>/.settings-backup/pending.json` (0600) naming the backup and the new file hash.
+2. **Pending marker.** Every web write of `config.yaml` or `.env` **appends** one entry to
+   `<profile>/.settings-backup/pending.json` (0600): file, the backup of the content just before
+   that write, the new file hash (last 30 writes; a pre-review marker with one `files` entry per
+   file is still read).
 3. **Guard at every start.** `taos config-recover --profile <p>` runs as the **first**
    `ExecStartPre` (before `taos doctor`), and `taos run` runs the same guard itself before loading
-   the config (non-systemd starts). With a marker present and the file still the one the web wrote:
-   - the file fails to load (schema, combinations, mode rule, `.env` unreadable or missing a
-     required secret) → **the backup is restored** (atomic), marker removed, rollback recorded;
-   - otherwise the marker's start counter is incremented; if a previous start with this file never
-     **confirmed** (counter already ≥ 1: the daemon crashed or `doctor` failed after loading it) →
-     **the backup is restored** too.
-   - A file changed by the CLI since (hash differs) → marker dropped, nothing restored (the
-     operator owns that edit).
+   the config (non-systemd starts). With a marker present:
+   - a file changed by the CLI since its last web write (hash differs) → its entries are dropped,
+     nothing of it is restored (the operator owns that edit);
+   - **rollback only when the current files are not startable** (review M3), judged by checks that
+     are deterministic for the files: `config.yaml` parses (schema, combinations), its mode is
+     runnable by `taos run`, and `doctor.mode_checks` passes (`.env` permissions, every required
+     secret, Hyperliquid wallet keys, live adapter of the exchange). Python version, databases,
+     log folder, dashboard TLS and every network check are **not** part of it, and neither is
+     "the previous start never confirmed": a transient failure (network, OOM, crash after load)
+     never restores anything, however many starts fail;
+   - restore = the **most recent** web backup of `config.yaml` that is startable, after
+     re-applying every tightening of the current file onto it (each editable field where the
+     current value is tighter, allowlists cut to the intersection, `mode` never raised: paper <
+     shadow < live_micro < live). A candidate that is still not startable is skipped; the failing
+     file is kept as a backup;
+   - **`.env` is never rolled back**: key rotations and removals always stand (a revoked key can
+     never come back). When only `.env` makes the start fail, or no candidate starts, nothing is
+     written and `config_rollback_skipped` is recorded with the reason.
+   In both cases the marker is removed (the next start does not retry).
 4. **Confirm.** `taos run` deletes the marker once the runtime, schedulers and sockets started
    (the new config is proven to start).
-5. Rollbacks are recorded in `settings_changes` (`config_rolled_back`, audit) and shown as
-   `settings.recovery`; the restored file's own backup stays in `.settings-backup/`.
+5. Rollbacks are recorded in `settings_changes` (`config_rolled_back`: `paths` = every effective
+   value that changed, `diff` = `[{path, from, to}]` from the failing file to the restored one,
+   `old_file_hash`/`new_file_hash`, `backup` = the backup used, `detail` = the failing check) and
+   shown as `settings.recovery`; the restored file's own backup stays in `.settings-backup/`.
 
-Effect: at most one failed start (~15 s) with a bad web change, then the previous file runs again.
+Effect: at most one failed start (~15 s) with a web change that makes the files unstartable, then a
+startable file that is never looser than the failing one runs.
 
 ## 6. Audit (U2 extension)
 
@@ -308,6 +324,7 @@ produces:
 | `secret_set`, `secret_unset` | `.env` changed (name only) |
 | `daemon_restart` | restart requested from the web |
 | `config_rolled_back` | the brick guard restored a backup |
+| `config_rollback_skipped` | files not startable, but nothing may be restored (`.env` change, or no startable candidate) — review M3 (state migration `0018`) |
 
 `actor` = `web:<login>` (`system` for due/rollback rows), `ref` = `{type: "settings_change",
 id}`, `fields`: `{action_id, login, paths (string[]), secret (name or null), old_file_hash,
