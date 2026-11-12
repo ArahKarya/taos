@@ -5,6 +5,8 @@ Aturan #2 CLAUDE.md tetap untuk agent/tool/chat: penulis setelan hanya dirakit o
 penulis = gagal.
 """
 
+import subprocess
+import sys
 from pathlib import Path
 
 from tests.architecture.test_layering import imported_modules
@@ -45,5 +47,20 @@ def test_no_tool_chat_or_rpc_code_names_a_settings_action(repo_root: Path) -> No
     for folder in ("tools", "gateway", "agents", "core", "pipeline", "rpc", "memory", "skills"):
         for path in (repo_root / "src" / "taos" / folder).rglob("*.py"):
             text = path.read_text(encoding="utf-8")
-            for needle in ("settings-apply", "secret-set", "secret-unset", "daemon-restart"):
+            for needle in ("settings-apply", "secret-set", "secret-unset", "daemon-restart",
+                           "strategy-activate", "promote-commit", '"promote"', "'promote'",
+                           '"demote"', "'demote'"):  # fmt: skip
                 assert needle not in text, path
+
+
+def test_the_dashboard_process_never_loads_a_settings_writer() -> None:
+    """Review L6: dashboard memuat checklist promosi (`taos.promote`) tanpa penulis config."""
+    code = (
+        "import sys, taos.dashboard.app, taos.dashboard.api_u5, taos.dashboard.api_settings;"
+        "print(sorted(m for m in sys.modules if m in {"
+        "'taos.promotion.config_write', 'taos.settings.configwrite', 'taos.settings.guard',"
+        " 'taos.settings.envfile', 'taos.settings.files', 'taos.webactions.settings'}))"
+    )
+    found = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,  # noqa: S603
+                           check=True, timeout=120)  # fmt: skip
+    assert found.stdout.strip() == "[]", found.stdout

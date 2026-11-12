@@ -12,6 +12,13 @@ from pathlib import Path
 
 import pytest
 
+# Review U4/U5 L6: penulis milik operator selain `taos.settings` (lihat aturan di bawah).
+OPERATOR_WRITERS = (
+    "taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops",
+    "taos.promote", "taos.promotion", "taos.webactions.strategy_edit",
+    "taos.webactions.strategy_versions", "taos.skills.strategy_file",
+    "taos.skills.activation",  # `record_review`: pin sha256 review (`skill_reviews`)
+)  # fmt: skip
 # (paket yang diperiksa, prefiks impor terlarang)
 RULES = (
     ("taos.risk", "taos.llm"),
@@ -95,6 +102,25 @@ RULES = (
             "taos.research",
         )
         for writer in ("taos.settings", "taos.webactions.settings", "taos.webactions.settings_ops")
+    ),
+    # Review U4/U5 L6: promosi mode (U5), editor/riwayat strategi + pin review (U4b) juga penulis
+    # milik operator. Agent, tool, LLM, chat, papan, memori, riset, webhook tidak menjangkaunya.
+    *(
+        (package, writer)
+        for package in (
+            "taos.tools",
+            "taos.agents",
+            "taos.llm",
+            "taos.core",
+            "taos.gateway",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.context",
+            "taos.research",
+            "taos.prompt",
+            "taos.webhook",
+        )
+        for writer in OPERATOR_WRITERS
     ),
     # Dashboard hanya membaca model setelan; penulis (berkas, .env, guard, tabel) milik daemon.
     ("taos.dashboard", "taos.settings.files"),
