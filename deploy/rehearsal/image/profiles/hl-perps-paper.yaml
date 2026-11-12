@@ -1,0 +1,12 @@
+# Sama dengan contoh runbook "Paper perps Hyperliquid (F6)".
+mode: paper
+base_currency: USDC
+equity_allocation: 1000
+venues:
+  paper: {type: paper, exchange: hyperliquid, market: perp}
+risk:
+  allowlist:
+    paper: ["BTC/USDC:USDC", "ETH/USDC:USDC"]
+  max_leverage: 3
+  max_gross_exposure_perp_pct: 100
+  liquidation_atr_mult: 3

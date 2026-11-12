@@ -1,0 +1,13 @@
+[Unit]
+Description=TAOS rehearsal: fake Binance/Hyperliquid public REST on 127.0.0.1:443
+After=rehearsal-net.service
+Before=network-online.target
+
+[Service]
+ExecStartPre=/usr/local/lib/taos-rehearsal/gen-market-cert.sh
+ExecStart=/usr/bin/python3 /usr/local/lib/taos-rehearsal/fake_market.py
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target
