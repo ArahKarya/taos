@@ -1270,7 +1270,14 @@ dashboard:
   auth: tailnet
   operators: [nama@contoh.com]           # login Tailscale (lihat: tailscale whois <ip-ponsel>)
   operator_nodes: [nXXXXXXXXCNTRL]       # opsional: hanya node ini (StableID, `tailscale status --json`)
+  chat_toolsets: [market, account, journal, memory]   # bawaan; diiris dengan toolset Telegram
+  chat_allow_trade: false                # true + 'trade' di chat_toolsets = chat web boleh usul order
 ```
+
+Chat web memakai toolset di atas, bukan toolset Telegram apa adanya: `delegate` dan `skill`
+tidak pernah boleh untuk web, `trade` hanya dengan `chat_allow_trade: true` (usulan order tetap
+lewat Risk Engine -> OMS). Retensi: baris `ui_actions`, `web_chat_turns`, dan `backtest_jobs`
+yang sudah selesai dan lebih tua dari 180 hari dihapus saat `taos run` start.
 
 Perangkat bertag (`tag:...`) tidak pernah boleh beraksi. Whois gagal = baca saja. Mode `token`:
 semua aksi tulis mati di U3. Setelah mengubah `operators`: restart `taos-run@` DAN
@@ -1282,7 +1289,8 @@ di-resume operator; sesudahnya R15/R16 tidak memasang kill otomatis lagi sampai 
 pembuka tetap ditolak Risk Engine); pause = status `watch` (un-pause hanya membalik pause web yang
 masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest = proses anak
 `taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / 1,5 GiB,
-bisa dibatalkan, hasil di state `backtest_jobs`; chat web = chat operator Telegram (desk, toolset,
+bisa dibatalkan, hasil di state `backtest_jobs`, rentang <= 365 hari dan <= 3 tahun ke belakang,
+halaman API publik diberi tempo 2/detik; chat web = chat operator Telegram (desk,
 budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
 Tetap CLI saja: `taos dex waive-fee` (aturan B56 H1c: hanya saat `taos run` berhenti), aktivasi/
 edit strategi, promosi, baseline, semua perubahan config/batas/kunci, sweep backtest.
