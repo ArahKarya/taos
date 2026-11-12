@@ -65,7 +65,7 @@ jobs:
         env:
           # Pengaman: test tidak boleh menyentuh ~/.taos; test yang butuh TAOS_HOME membuatnya sendiri.
           TAOS_HOME: ${{ runner.temp }}/taos-home-guard
-        run: uv run pytest --cov --cov-report=term-missing --cov-report=xml
+        run: uv run pytest -n auto --cov --cov-report=term-missing --cov-report=xml
       - name: Coverage per paket (NFR-05, taos.risk dan taos.oms >= 95%)
         run: uv run python scripts/check_coverage.py
       - name: Smoke test entry point
