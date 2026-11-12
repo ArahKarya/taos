@@ -31,6 +31,10 @@ _CHECK = re.compile(r"[0-9a-f]{6}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _TEMPLATE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 MAX_SOURCE_BYTES = 20_000  # = skills.source_check.MAX_SOURCE_BYTES (modul ini tanpa impor berat)
+# U5 (B63): promosi/demosi mode.
+_MODE = re.compile(r"paper|shadow|live_micro|live")
+_PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_STAGE = re.compile(r"ps-[0-9a-f]{16}")
 MAX_REASON = 500
 MAX_CHAT = 4000
 MAX_GRID = 4
@@ -194,6 +198,37 @@ def _restore(body: Body, _profile: str) -> Params:
     return {"strategy": _text(body, "strategy", _STRATEGY), "to": target}
 
 
+# --- U5 (B63): promosi/demosi mode -------------------------------------------------------------
+
+
+def _confirm_mode(body: Body, expected: object) -> None:
+    """Promosi: mode target diketik ulang (selain nama profil) - U5, B63."""
+    if body.get("confirm_mode") != expected:
+        raise ValidationError("confirm_mismatch", "type the target mode to confirm")
+
+
+def _promote(body: Body, _profile: str) -> Params:
+    target = _text(body, "target", _MODE)
+    _confirm_mode(body, target)
+    return {"target": target,
+            "paper_profile": _text(body, "paper_profile", _PROFILE, required=False),
+            "script_profile": _text(body, "script_profile", _PROFILE, required=False)}  # fmt: skip
+
+
+def _commit(body: Body, _profile: str) -> Params:
+    # Target ada di stage; daemon membandingkan `confirm_mode` dengan stage itu.
+    return {"stage_id": _text(body, "stage_id", _STAGE),
+            "confirm_mode": _text(body, "confirm_mode", _MODE)}  # fmt: skip
+
+
+def _stage(body: Body, _profile: str) -> Params:
+    return {"stage_id": _text(body, "stage_id", _STAGE)}
+
+
+def _demote(body: Body, _profile: str) -> Params:
+    return {"target": _text(body, "target", _MODE)}
+
+
 @dataclass(frozen=True)
 class ActionSpec:
     name: str
@@ -239,12 +274,19 @@ SPECS: Mapping[str, ActionSpec] = {
               confirm=True),
         _spec("strategy-archive", "control", "strategy", _strategy, confirm=True),
         _spec("strategy-restore", "control", "strategy to", _restore, confirm=True),
+        # U5 (B63). Tidak ada kunci override: kunci tak dikenal ditolak di `validate`.
+        _spec("promote", "promotion", "target confirm_mode paper_profile script_profile",
+              _promote, confirm=True),
+        _spec("promote-commit", "promotion", "stage_id confirm_mode", _commit, confirm=True),
+        _spec("promote-cancel", "control", "stage_id", _stage),
+        _spec("demote", "emergency", "target", _demote, confirm=True),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "emergency": (6, 60), "control": (20, 60), "chat": (10, 60), "backtest": (6, 3600),
     **U4_RATE_LIMITS,
     "validate": (60, 60),  # U4b: `POST strategies/validate` per peer (bukan aksi)
+    "promotion": (6, 3600),
 }  # fmt: skip
 # Body maksimum per aksi (dashboard); aksi yang membawa SKILL.md lebih besar dari 8 KiB.
 MAX_BODY = 8192

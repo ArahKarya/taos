@@ -37,6 +37,8 @@ def test_every_dangerous_action_needs_typed_confirmation() -> None:
         "settings-apply", "secret-set", "secret-unset", "daemon-restart",
         # U4b (B62): aktivasi/arsip/pulihkan strategi.
         "strategy-activate", "strategy-archive", "strategy-restore",
+        # U5 (B63): promosi/demosi mode.
+        "promote", "promote-commit", "demote",
     }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
@@ -44,7 +46,9 @@ def test_every_dangerous_action_needs_typed_confirmation() -> None:
 
 def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
     """B61: hanya lima aksi operator U4a (identitas whois + konfirmasi) yang menyentuh config,
-    kunci, atau proses daemon; tidak ada aksi lain, dan agent/tool tetap tidak punya jalur."""
+    kunci, atau proses daemon; tidak ada aksi lain, dan agent/tool tetap tidak punya jalur.
+    U5 (B63): promote/demote hanya mengganti baris `mode:` (lewat penulis U4a) dengan checklist
+    yang sama dengan CLI (tanpa override); batas risiko, allowlist, dan kunci tidak."""
     assert set(SPECS) == {
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
@@ -52,6 +56,7 @@ def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
         # U4b (B62): hanya SKILL.md lewat daemon; tidak ada config/batas/kunci.
         "strategy-save", "strategy-create", "strategy-activate", "strategy-archive",
         "strategy-restore",
+        "promote", "promote-commit", "promote-cancel", "demote",
     }  # fmt: skip
 
 

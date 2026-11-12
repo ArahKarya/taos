@@ -201,6 +201,18 @@ def _strategy_version(row: Row) -> Json:
                  fields=fields)  # fmt: skip
 
 
+def _promotion(row: Row) -> Json:
+    """U5 (B63): promosi/demosi mode (web dan CLI), juga yang ditolak aturan."""
+    _at, _rowid, pid, event, from_mode, to_mode, code, source, stage, detail, actor = row
+    fields = {
+        "event": event, "from_mode": text(from_mode), "to_mode": text(to_mode),
+        "code": text(code), "source": source, "stage_id": text(stage),
+        "detail": safe_text(detail),
+    }  # fmt: skip
+    return _item("promotion", f"promotion_{event}", actor, ("promotion_event", pid),
+                 fields=fields)  # fmt: skip
+
+
 # --- SQL per sumber ------------------------------------------------------------------------
 
 SOURCES: tuple[Source, ...] = (
@@ -263,6 +275,10 @@ SOURCES: tuple[Source, ...] = (
            " s.login, s.action_id FROM strategy_versions s WHERE s.kind != 'baseline' {bound}"
            " ORDER BY s.created_at DESC, s.id DESC LIMIT ?", "s.created_at", "s.id",
            _strategy_version),
+    Source("promotion", "state",
+           "SELECT p.at, p.rowid, p.id, p.event, p.from_mode, p.to_mode, p.code, p.source,"
+           " p.stage_id, p.detail, p.actor FROM promotion_events p WHERE 1 = 1 {bound}"
+           " ORDER BY p.at DESC, p.rowid DESC LIMIT ?", "p.at", "p.rowid", _promotion),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))

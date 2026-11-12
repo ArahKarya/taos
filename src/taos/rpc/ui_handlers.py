@@ -7,6 +7,8 @@ boolean rahasia, tanpa nilai). Tidak ada `kill`/`panic`/`resume`/`reconcile` men
 config/kunci (U4a, B61) hanya lewat aksi operator `ui.action` yang divalidasi ulang daemon
 (identitas dari config-nya sendiri, konfirmasi, idempotensi, delay pelonggaran). Edit dan
 aktivasi strategi (U4b, B62) juga hanyalah nama aksi di `ui.action` (dry-run aktivasi).
+U5 (B63): `ui.promotion` hanya MEMBACA checklist promosi; promosi mode sendiri hanya lewat
+`ui.action` (dan menulis `mode` lewat penulis setelan U4a).
 """
 
 from collections.abc import Callable, Mapping
@@ -16,9 +18,12 @@ from taos.rpc.handlers import DaemonControl
 
 Handler = Callable[[dict[str, object]], object]
 READ_METHODS = ("market", "candles")
-UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal", "ui.config"})
-# Dari layanan aksi: pintu aksi, catatan penolakan, dan (U4a) bacaan hash/boolean rahasia.
-ACTION_HANDLERS = frozenset({"ui.action", "ui.refusal", "ui.config"})
+UI_METHODS = frozenset({
+    "market", "candles", "ui.hello", "ui.action", "ui.refusal", "ui.config", "ui.promotion",
+})  # fmt: skip
+# Dari layanan aksi: pintu aksi, catatan penolakan, (U4a) bacaan hash/boolean rahasia, dan
+# (U5, B63) checklist promosi hanya-baca; promosi sendiri lewat `ui.action`.
+ACTION_HANDLERS = frozenset({"ui.action", "ui.refusal", "ui.config", "ui.promotion"})
 
 
 def ui_handlers(

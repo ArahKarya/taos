@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.promotion.actions import PromotionActions, PromotionParts
 from taos.runtime import TradingRuntime
 from taos.settings.store import SettingsStore
 from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
@@ -40,11 +41,14 @@ class WebActions:
     chat: ChatActions
     settings: SettingsActions | None = None
     ops: SettingsOps | None = None
+    promotion: PromotionActions | None = None
 
     def handlers(self) -> dict[str, Handler]:
         found = self.service.handlers()
         if self.ops is not None:
             found["ui.config"] = self.ops.info  # U4a: hash + boolean rahasia, tanpa nilai
+        if self.promotion is not None:  # U5 (B63): checklist promosi, hanya-baca
+            found["ui.promotion"] = self.promotion.read
         return found
 
     def info(self) -> dict[str, object]:
@@ -59,6 +63,7 @@ class WebParts:
     interrupt: Callable[[str], None] | None = None
     on_status_change: StatusHook | None = None
     spawn: Spawn = spawn_child
+    promotion: PromotionParts | None = None
     # U4a (B61): restart bersih (exit 75) dan lingkungan (INVOCATION_ID systemd).
     request_restart: Callable[[], None] | None = None
     environ: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
@@ -103,6 +108,7 @@ def build_web_actions(
     status = StrategyStatusActions(paths, store, on_change=parts.on_status_change,
                                    edited_since=versions.written_since)  # fmt: skip
     edits = StrategyEdits(paths, config, versions, on_change=parts.on_status_change)
+    promotion = PromotionActions(paths, config, runtime, parts.promotion)
     executors = {
         **settings.executors(),
         **ops.executors(),
@@ -112,6 +118,7 @@ def build_web_actions(
         **BoardMemoryActions(paths, config).executors(),
         **jobs.executors(),
         **chat.executors(),
+        **promotion.executors(),
     }
     service = ActionService(paths.name, config, store, executors)
-    return WebActions(service, jobs, chat, settings, ops)
+    return WebActions(service, jobs, chat, settings, ops, promotion)

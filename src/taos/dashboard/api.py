@@ -30,6 +30,7 @@ from taos.dashboard import (
     api_trades,
     api_u3,
     api_u4,
+    api_u5,
 )
 from taos.dashboard.api_journal import Json, Result
 from taos.dashboard.apictx import ProfileContext, ProfileFiles, Query, open_files, open_profile
@@ -77,6 +78,8 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "research": lambda ctx, _app: api_research.research(ctx),
     # U3 (B60)
     "backtests": lambda ctx, _app: api_u3.backtests(ctx),
+    # U5 (B63)
+    "promotion": api_u5.promotion,
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.
@@ -91,6 +94,7 @@ STATIC_NESTED: Mapping[tuple[str, ...], Callable[[ProfileContext], Result]] = {
     ("agent", "sessions"): api_agent.sessions,
     ("agent", "memory"): api_agent.memory,
     ("agent", "memory", "proposals"): api_u3.proposals,
+    ("promotion", "history"): api_u5.history,
 }
 
 

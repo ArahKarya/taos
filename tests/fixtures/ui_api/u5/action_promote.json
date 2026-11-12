@@ -1,0 +1,21 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "accepted",
+    "result_code": "staged",
+    "replayed": false,
+    "result": {
+      "stage_id": "ps-0a1b2c3d4e5f6a7b",
+      "from_mode": "shadow",
+      "to_mode": "live_micro",
+      "not_before": "2026-11-12T05:05:00Z",
+      "expires_at": "2026-11-12T06:05:00Z",
+      "delay_s": 900
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T04:50:00Z"
+  }
+}

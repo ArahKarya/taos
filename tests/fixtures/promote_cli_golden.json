@@ -1,0 +1,34 @@
+{
+  "paper": {
+    "exit": 1,
+    "output": "Profile pp: paper -> shadow\n  ✗ days running: 0 of 14 days\n  ✗ closed trades: 0 of 30 trades\nEvaluation pp · 2026-11-20 06:30 -> 2026-11-20 06:30 (FR-EVAL-02):\n  Note: no trading activity recorded yet\nShadow runs as a NEW profile next to this paper profile (live journals start clean and paper keeps running for comparison): taos init pp-shadow, set mode: shadow and a Binance venue in its config.yaml, add the keys to its .env, copy the strategy SKILL.md, then: taos doctor --profile pp-shadow --live. Also confirm the strategy passed taos backtest and no critical bug is open.\n"
+  },
+  "shadow_short": {
+    "exit": 1,
+    "output": "Profile sp: shadow -> live_micro\n  ✗ days in shadow: 3 of 7 days\n  ✗ clean reconciliation: 1 mismatch/error in the last 7 days\n  ✗ compared with paper: pass --paper <paper profile>\nEvaluation sp · 2026-11-13 06:30 -> 2026-11-20 06:30 (FR-EVAL-02):\n  Note: no strategy activity in the evaluation period\nPromotion switches THIS profile to live_micro: real orders, equity_allocation as capital (default USD 300) and the micro caps. Re-run with --yes to apply.\n"
+  },
+  "shadow_paper": {
+    "exit": 1,
+    "output": "Profile sp: shadow -> live_micro\n  ✗ days in shadow: 3 of 7 days\n  ✗ clean reconciliation: 1 mismatch/error in the last 7 days\n  ✗ behaves like paper: 0/0 shared signals agree; review the differences\nEvaluation sp · 2026-11-13 06:30 -> 2026-11-20 06:30 (FR-EVAL-02):\n  Note: no strategy activity in the evaluation period\nPromotion switches THIS profile to live_micro: real orders, equity_allocation as capital (default USD 300) and the micro caps. Re-run with --yes to apply.\n"
+  },
+  "shadow_yes_not_ready": {
+    "exit": 1,
+    "output": "Profile sp: shadow -> live_micro\n  ✗ days in shadow: 3 of 7 days\n  ✗ clean reconciliation: 1 mismatch/error in the last 7 days\n  ✗ compared with paper: pass --paper <paper profile>\nEvaluation sp · 2026-11-13 06:30 -> 2026-11-20 06:30 (FR-EVAL-02):\n  Note: no strategy activity in the evaluation period\nPromotion switches THIS profile to live_micro: real orders, equity_allocation as capital (default USD 300) and the micro caps. Re-run with --yes to apply.\n"
+  },
+  "hl_shadow_yes": {
+    "exit": 0,
+    "output": "Profile hl: shadow -> live_micro\n  ✓ shadow history: not required on Hyperliquid testnet (B39, play money)\nEvaluation hl · 2026-11-13 06:30 -> 2026-11-20 06:30 (FR-EVAL-02):\n  Note: no strategy activity in the evaluation period\nPromotion switches THIS profile to live_micro on Hyperliquid testnet: real orders with play money and the micro caps. Re-run with --yes to apply.\nApplied: hl is now in mode live_micro. Restart taos run.\n"
+  },
+  "hl_again": {
+    "exit": 0,
+    "output": "Profile hl: live_micro -> (none)\nfull live needs the live capital decision (T3) first\n"
+  },
+  "missing": {
+    "exit": 1,
+    "output": "Error: profile 'nope' not found or has no trading journal\n"
+  },
+  "hl_config": {
+    "exit": 0,
+    "output": "mode: live_micro\nbase_currency: USDC\nequity_allocation: 300\nvenues:\n  hl:\n    type: ccxt\n    exchange: hyperliquid\n    market: perp\n    testnet: true\nrisk:\n  allowlist:\n    hl: [BTC/USDC:USDC]\n"
+  }
+}
