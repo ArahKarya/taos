@@ -65,7 +65,10 @@ satu `taos-dashboard@binance-testnet` yang melayani kedua profil (drop-in, lihat
   salah ditolak), `strategy-save` strategi aktif = versi staged (berkas tetap) lalu
   `strategy-activate` (berkas berisi edit, 0640), `GET promotion` (paper: checklist terevaluasi,
   berikutnya shadow di profil baru), `daemon-restart` dari web (exit 75 → systemd, penanda
-  dikonfirmasi, `restart_required` false), lalu **guard anti-brick**: config rusak yang ditulis
+  dikonfirmasi, `restart_required` false), **review M3**: pengetatan web yang valid lalu folder
+  `logs/` dibuat tidak bisa ditulis (doctor gagal = kegagalan sementara, bukan isi berkas) dan
+  `systemctl restart`: ≥ 2 percobaan systemd gagal, pengetatan TETAP, tanpa `config_rolled_back`
+  baru, daemon hidup lagi setelah izin dipulihkan; lalu **guard anti-brick**: config rusak yang ditulis
   penulis setelan web (`write_config(web=True)`) ditolak `daemon-restart` (`config_invalid`) dan
   dipulihkan `taos config-recover` saat `systemctl restart` (daemon tetap hidup, `recovery` dan
   Audit `config_rolled_back`).
