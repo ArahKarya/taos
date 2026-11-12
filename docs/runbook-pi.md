@@ -1232,18 +1232,23 @@ tidak bisa membaca `.env`/kunci/signer, menyambung ke `rpc.sock`, atau menulis a
 
 ```bash
 cd /opt/taos
+sudo systemctl stop taos-run@binance-live taos-dashboard@binance-live   # WAJIB dulu (lihat bawah)
 sudo deploy/provision-dashboard-user.sh binance-live      # idempoten; tanpa argumen = semua profil
 sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl restart taos-run@binance-live               # daemon membuat rpc-ui.sock + izin 0640
-sudo systemctl restart taos-dashboard@binance-live         # kini sebagai taos-dash
+sudo systemctl start taos-run@binance-live                 # daemon membuat rpc-ui.sock + izin 0640
+sudo systemctl start taos-dashboard@binance-live           # kini sebagai taos-dash
 sudo -u taos-dash /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
 sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
 ```
 
 `dashboard-check-access` harus `ok` di semua baris (`.env` EACCES, `rpc.sock` EACCES, folder
 profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.sock` menerima
-koneksi). Skrip provisi tidak pernah membaca/mengubah isi `.env` atau kunci (hanya
+koneksi). Skrip berjalan sebagai root, jadi ia **menolak jalan selagi `taos-run@<profil>` aktif**
+(daemon bisa membuat berkas di tengah jalan; `--force` hanya bila Anda yakin) dan **tidak pernah
+mengikuti symlink**: symlink apa pun di bawah folder profil membuatnya berhenti sebelum ada yang
+diubah (hapus/ganti symlink itu dulu); chgrp/chown memakai `-h`. Skrip provisi tidak pernah
+membaca/mengubah isi `.env` atau kunci (hanya
 `chmod go-rwx`), tidak memberi grup hak tulis apa pun, dan membiarkan `market.duckdb`/`rpc.sock`
 privat. Mode token: `dashboard.token` menjadi milik `taos-dash` (600). Kunci TLS
 (`dashboard.tls_key`) harus milik `taos-dash` (600): `sudo chown taos-dash: /var/lib/taos/tls/*`
