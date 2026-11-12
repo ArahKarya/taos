@@ -117,6 +117,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
       })),
       { id: "scanlines", group: s.palette.theme, label: `${s.palette.scanlines}: ${prefs.scanlines ? "on" : "off"}`, run: () => update({ scanlines: !prefs.scanlines }) },
       { id: "rail", group: s.palette.go, label: s.palette.rail, hint: "[", run: () => update({ railCollapsed: !prefs.railCollapsed }) },
+      ...(current ? [{ id: "promotion", group: s.palette.go, label: `${s.nav.system} › Promosi mode`, run: () => navigate(`/sistem/${encodeURIComponent(current)}/promosi`) }] : []),
       ...(current ? [{ id: "kill", group: s.palette.act, label: `${s.palette.kill} · ${current}`, hint: "K", run: () => actions.kill(current) }] : []),
       { id: "help", group: s.palette.go, label: s.palette.help, hint: "?", run: () => setHelp(true) },
       // Tailnet mode has no login, so nothing to add or log out of.

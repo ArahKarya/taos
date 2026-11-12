@@ -34,7 +34,7 @@ export const LIMITS_U45: Record<string, [number, number]> = { settings: [10, 600
 
 /** GET routes (`rest` = path after `/profiles/{p}/`). */
 export function readU45(def: ProfileDef, rest: string, q: URLSearchParams): MockResponse | null {
-  return settings.read(def, rest, q) ?? strategy.read(def, rest, q) ?? promotion.read(def, rest, q);
+  return settings.read(def, rest) ?? strategy.read(def, rest, q) ?? promotion.read(def, rest, q);
 }
 
 /** POST strategies/validate (not an action, but CSRF-protected like one). */

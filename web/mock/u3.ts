@@ -15,6 +15,7 @@ import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
 import { mockSha } from "./respond";
 import { LIMITS_U45, runU45, SPECS_U45 } from "./u45";
+import { hasVersion, pauseU4, statusOf as statusU4, unpauseU4 } from "./u4strategy";
 
 export const MOCK_IDENTITY: Identity = { login: "operator@example.com", display_name: "Operator", node: "mock-laptop", node_id: "nMOCK1CNTRL", tags: [], source: "tailscale_whois" };
 
@@ -60,7 +61,7 @@ const faulted = new Set<string>();
 let seq = 0;
 
 /** The server schema (taos.webactions.schema.SPECS): body keys, confirm, reason, rate class. */
-const SPECS: Record<string, { keys: string[]; confirm?: boolean; reason?: boolean; confirmMode?: boolean; klass: string }> = {
+const SPECS_U3: Record<string, { keys: string[]; confirm?: boolean; reason?: boolean; confirmMode?: boolean; klass: string }> = {
   kill: { keys: ["venue"], confirm: true, klass: "emergency" },
   panic: { keys: ["venue"], confirm: true, klass: "emergency" },
   resume: { keys: ["venue"], confirm: true, reason: true, klass: "emergency" },
@@ -73,9 +74,12 @@ const SPECS: Record<string, { keys: string[]; confirm?: boolean; reason?: boolea
   "memory-reject": { keys: ["proposal_id"], klass: "control" },
   chat: { keys: ["text"], klass: "chat" },
   "chat-new": { keys: [], klass: "control" },
-  ...SPECS_U45,
 };
-const LIMITS: Record<string, [number, number]> = { emergency: [6, 60], control: [20, 60], chat: [10, 60], backtest: [6, 3600], ...LIMITS_U45 };
+const LIMITS_U3: Record<string, [number, number]> = { emergency: [6, 60], control: [20, 60], chat: [10, 60], backtest: [6, 3600] };
+// Merged lazily: u45 -> u4settings/u5 import this module, so at its first evaluation the U45
+// tables may not be initialised yet (import cycle); reading them at call time is safe.
+const allSpecs = (): typeof SPECS_U3 => ({ ...SPECS_U3, ...SPECS_U45 });
+const allLimits = (): typeof LIMITS_U3 => ({ ...LIMITS_U3, ...LIMITS_U45 });
 
 function initial(def: ProfileDef, now: number): ProfileState {
   const s0 = def.strategies[0] ?? "momentum";
@@ -166,7 +170,7 @@ export function actionsInfo(profile: string, cookies: Record<string, string>, au
     reason,
     identity: s.identity,
     daemon: { ui_socket: running && ui, version: running ? "0.1.0" : null },
-    actions: Object.entries(SPECS).map(([name, spec]) => ({ name, confirm: !!spec.confirm, reason_required: !!spec.reason, rate_limit: { limit: LIMITS[spec.klass]?.[0] ?? 20, window_s: LIMITS[spec.klass]?.[1] ?? 60 } })),
+    actions: Object.entries(allSpecs()).map(([name, spec]) => ({ name, confirm: !!spec.confirm, reason_required: !!spec.reason, rate_limit: { limit: allLimits()[spec.klass]?.[0] ?? 20, window_s: allLimits()[spec.klass]?.[1] ?? 60 } })),
     chat: reason === null ? { available: true, reason: null } : { available: false, reason },
   };
 }
@@ -241,7 +245,7 @@ function checks(req: ActionReq, auth: "tailnet" | "token"): ActionOut | null {
   if (auth === "token") return err(403, "token_mode");
   const pre = preChecks(req.headers);
   if (pre) return pre;
-  const spec = SPECS[req.name];
+  const spec = allSpecs()[req.name];
   if (!spec) return err(404, "not_found");
   const s = sessionU3(req.cookies, auth);
   if (!s.can_act) return err(403, s.act_reason ?? "not_operator");
@@ -379,17 +383,21 @@ function resume(st: ProfileState, def: ProfileDef, id: string, venue: string | n
 
 function strategy(st: ProfileState, def: ProfileDef, id: string, name: string, s: string): ActionOut {
   if (!def.strategies.includes(s)) return err(400, "bad_request");
-  const current = st.status.get(s) ?? (s === "mean-revert" ? "draft" : "active");
+  // The U4b mock owns the file (status line + sha256); U3 keeps its own pause bookkeeping.
+  const current = statusU4(def.name, s) ?? st.status.get(s) ?? (s === "mean-revert" ? "draft" : "active");
   if (name === "strategy-pause") {
     if (current !== "active") return refused(id, "not_active");
+    const sha = pauseU4(def.name, s);
     st.status = new Map(st.status).set(s, "watch");
     st.webPaused = new Set(st.webPaused).add(s);
-    return done(id, "paused", { strategy: s, status_before: "active", status_after: "watch" });
+    return done(id, "paused", { strategy: s, status_before: "active", status_after: "watch", sha256: sha });
   }
   if (current !== "watch" || !st.webPaused.has(s)) return refused(id, "not_paused");
+  const un = unpauseU4(def.name, s);
+  if (un.code) return refused(id, un.code);
   st.status = new Map(st.status).set(s, "active");
   st.webPaused = new Set([...st.webPaused].filter((x) => x !== s));
-  return done(id, "unpaused", { strategy: s, status_before: "watch", status_after: "active" });
+  return done(id, "unpaused", { strategy: s, status_before: "watch", status_after: "active", sha256: un.sha });
 }
 
 function backtest(st: ProfileState, def: ProfileDef, id: string, req: ActionReq): ActionOut {
@@ -398,6 +406,8 @@ function backtest(st: ProfileState, def: ProfileDef, id: string, req: ActionReq)
   if (typeof b.strategy !== "string" || !def.strategies.includes(b.strategy)) return err(400, "bad_request");
   if ((b.mode !== "run" && b.mode !== "walkforward") || typeof b.from !== "string" || typeof b.to !== "string" || !day.test(b.from) || !day.test(b.to) || b.from >= b.to) return err(400, "bad_request");
   if (b.mode === "walkforward" && (typeof b.train !== "string" || typeof b.test !== "string")) return err(400, "bad_request");
+  if (b.version_id !== undefined && (typeof b.version_id !== "number" || !Number.isInteger(b.version_id))) return err(400, "bad_request");
+  if (typeof b.version_id === "number" && !hasVersion(def.name, b.strategy, b.version_id)) return refused(id, "unknown_version");
   if (backtestsOf(req.profile).some((j) => j.status === "queued" || j.status === "running")) return refused(id, "job_running");
   const now = Date.now();
   const jobId = nextId("bt-", 8);

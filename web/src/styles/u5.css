@@ -1,0 +1,76 @@
+/* U5 mode promotion. Same cell grid as tui.css. */
+
+/* checklist row: 6-cell tag | label + detail | value vs threshold (stacks on a phone) */
+.promo-check {
+  display: grid;
+  grid-template-columns: 7ch minmax(0, 1fr);
+  column-gap: 1ch;
+  padding-block: 0.1lh;
+  border-bottom: 1px dashed var(--line);
+}
+.promo-check:last-child {
+  border-bottom: 0;
+}
+.promo-check[data-status="fail"],
+.promo-check[data-status="unknown"] {
+  background: var(--bg-2);
+  box-shadow: inset 2px 0 0 var(--loss);
+}
+.promo-check-val {
+  grid-column: 2;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 56rem) {
+  .promo-check {
+    grid-template-columns: 7ch minmax(0, 1fr) minmax(0, 0.8fr);
+  }
+  .promo-check-val {
+    grid-column: 3;
+    text-align: right;
+  }
+}
+
+/* "UANG SUNGGUHAN" band: full width, inverse, bold */
+.promo-band {
+  display: block;
+  padding-inline: 1ch;
+  margin-top: 0.25lh;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.pane.promo-live-pane {
+  border-color: var(--danger-bg);
+}
+
+/* restart required: loud and inverse, above everything else on the screen */
+.promo-restart {
+  background: var(--warn);
+  color: var(--warn-ink);
+  padding: 0.25lh 1ch;
+  overflow-wrap: anywhere;
+}
+.promo-restart a {
+  color: var(--warn-ink);
+}
+
+.promo-clock {
+  font-weight: 700;
+  color: var(--bright);
+  font-variant-numeric: tabular-nums;
+}
+
+.promo-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.15lh 1ch;
+  align-items: center;
+}
+@media (min-width: 40rem) {
+  .promo-options {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}
+.promo-options input.tui-input {
+  min-width: 0;
+  width: 100%;
+}
