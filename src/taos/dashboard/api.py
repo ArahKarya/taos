@@ -24,10 +24,13 @@ from taos.dashboard import (
     api_overview,
     api_research,
     api_series,
+    api_settings,
     api_state,
     api_strategy,
     api_trades,
     api_u3,
+    api_u4,
+    api_u5,
 )
 from taos.dashboard.api_journal import Json, Result
 from taos.dashboard.apictx import ProfileContext, ProfileFiles, Query, open_files, open_profile
@@ -75,6 +78,8 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "research": lambda ctx, _app: api_research.research(ctx),
     # U3 (B60)
     "backtests": lambda ctx, _app: api_u3.backtests(ctx),
+    # U5 (B63)
+    "promotion": api_u5.promotion,
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.
@@ -89,6 +94,7 @@ STATIC_NESTED: Mapping[tuple[str, ...], Callable[[ProfileContext], Result]] = {
     ("agent", "sessions"): api_agent.sessions,
     ("agent", "memory"): api_agent.memory,
     ("agent", "memory", "proposals"): api_u3.proposals,
+    ("promotion", "history"): api_u5.history,
 }
 
 
@@ -120,10 +126,15 @@ class ApiReply:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-def session_data(
-    app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str, port: int = 0
+def session_data(  # noqa: PLR0913, PLR0917 - konteks permintaan
+    app: "DashboardApp",
+    profiles: Sequence[str],
+    now: datetime,
+    peer: str,
+    port: int = 0,
+    local: str | None = None,
 ) -> Json:
-    actor = app.actor(peer, port)
+    actor = app.actor(peer, port, local=local)
     return {
         "profiles": list(profiles),
         "auth": app.auth_mode,
@@ -194,28 +205,37 @@ def profile_result(
     files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
     if files is not None:
         return files(open_files(name, now=now, query=query))
+    if api_u4.is_u4_route(parts):  # U4b (B62): editor strategi
+        with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
+            return api_u4.route(ctx, parts)
     handler = _resolve(parts)
     with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
         return handler(ctx, app)
 
 
 def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
-    app: "DashboardApp", parts: list[str], query: Query, allowed: list[str], peer: str, port: int
+    app: "DashboardApp",
+    parts: list[str],
+    query: Query,
+    allowed: list[str],
+    peer: str,
+    port: int,
+    local: str | None = None,
 ) -> ApiReply:
     now = app.clock()
     if parts == ["session"]:
-        data = session_data(app, allowed, now, peer, port)
+        data = session_data(app, allowed, now, peer, port, local)
         return ApiReply(200, dumps(ok_body(data, now=now)))
     if parts == ["profiles"]:
         items = [_profile_item(p) for p in allowed]
         extra = {"limit": len(items), "next_cursor": None}
         return ApiReply(200, dumps(ok_body(items, now=now, extra=extra)))
-    if 3 <= len(parts) <= 5 and parts[0] == "profiles":
+    if 3 <= len(parts) <= 6 and parts[0] == "profiles":
         if parts[1] not in allowed:
             raise NOT_FOUND  # sama persis dengan profil yang tidak ada
         route = tuple(parts[2:])
         if route[0] in ACTOR_ROUTES:
-            actor = app.actor(peer, port)
+            actor = app.actor(peer, port, local=local)
             data, meta = actor_result(app, parts[1], route, query, now, actor)
         else:
             data, meta = profile_result(app, parts[1], route, query, now)
@@ -224,7 +244,7 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
 
 
 # U3: route yang bergantung pada identitas peminta (kemampuan aksi, chat milik login sendiri).
-ACTOR_ROUTES = frozenset({"actions", "chat"})
+ACTOR_ROUTES = frozenset({"actions", "chat", "settings", "secrets"})
 
 
 def actor_result(  # noqa: PLR0913, PLR0917 - konteks permintaan
@@ -237,6 +257,10 @@ def actor_result(  # noqa: PLR0913, PLR0917 - konteks permintaan
 ) -> Result:
     if route == ("actions",):
         return api_u3.capabilities(app, name, actor)
+    if route == ("settings",):  # U4a (B61): config (0640) + state.db + `ui.config` daemon
+        return api_settings.settings(app, name, now)
+    if route == ("secrets",):
+        return api_settings.secrets_status(app, name)
     if route[:2] != ("chat", "turns") or len(route) > 3:
         raise NOT_FOUND
     turn = route[2] if len(route) == 3 else None
@@ -268,10 +292,11 @@ def handle_get(  # noqa: PLR0913 - konteks permintaan, peer/port keyword-only
     *,
     peer: str,
     port: int = 0,
+    local: str | None = None,
 ) -> ApiReply:
     parts = [p for p in path[len(PREFIX) :].split("/") if p]
     try:
-        return _dispatch(app, parts, Query(query), visible(app, profiles), peer, port)
+        return _dispatch(app, parts, Query(query), visible(app, profiles), peer, port, local)
     except ApiError as exc:
         return ApiReply(exc.status, dumps(error_body(exc)), exc.headers)
     except Exception:

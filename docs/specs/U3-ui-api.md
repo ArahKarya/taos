@@ -63,7 +63,8 @@ contents or keys), unit `deploy/taos-dashboard@.service` (`User=taos-dash`,
 `SupplementaryGroups=taos-ui`, `ReadOnlyPaths=/var/lib/taos`, `InaccessiblePaths=` for `.env`,
 `rpc.sock` and `market.duckdb`, still `IPAddressDeny=any` + loopback/Tailscale only). Checks:
 `taos doctor --profile <p>` (static permission evaluation for the dashboard user) and
-`sudo -u taos-dash taos dashboard-check-access --profile <p>` (real attempts). See the runbook.
+`sudo -u taos-dash TAOS_HOME=/var/lib/taos taos dashboard-check-access --profile <p>` (real attempts;
+`sudo` drops `TAOS_HOME`, so pass it explicitly). See the runbook.
 
 ### 1.1 The UI socket `<profile>/rpc-ui.sock`
 
@@ -79,8 +80,8 @@ as `rpc.sock`. The handler registry is exactly:
 | `ui.refusal` | audit only | appends one refused-action audit row (rate limited) |
 
 Anything else (`kill`, `panic`, `resume`, `reconcile`, `status`, ...) answers
-`unknown method`. There is no method that changes config, limits, the allowlist, keys, or
-activates/edits strategies. The daemon additionally re-checks the identity against
+`unknown method`. There is no method that changes config, limits, the allowlist or keys
+(strategy edits/activation arrived in U4b as `ui.action` names, see `U4-strategy-api.md`). The daemon additionally re-checks the identity against
 **its own** config (`dashboard.auth == tailnet`, login in `dashboard.operators`, node in
 `dashboard.operator_nodes` when set), the typed confirmation, the reason, and the idempotency
 key: a compromised dashboard can at most trigger the U3 actions below, never more.
@@ -104,7 +105,10 @@ Host: local-tailscaled.sock
 over the unix socket `dashboard.tailscale_socket` (default `/var/run/tailscale/tailscaled.sock`),
 timeout 1 s, response ≤ 64 KiB. From the JSON answer it keeps `UserProfile.LoginName`,
 `UserProfile.DisplayName`, `Node.ComputedName` (else `Node.Name` without the MagicDNS suffix),
-`Node.StableID` and `Node.Tags`. Results are cached per peer IP for 30 s (failures for 5 s).
+`Node.StableID` and `Node.Tags`. Results are cached per peer IP for 30 s (failures for 5 s);
+an action request never uses an entry older than 10 s. Lookups run outside the cache lock (one
+in-flight lookup per peer IP; other IPs are not blocked). The LocalAPI socket is trusted only if
+it is a real socket (not a symlink) owned by uid 0; otherwise `identity_unavailable`.
 Any failure (socket missing, timeout, non-200, bad JSON, missing login) = no identity = **no
 writes** (fail closed); reads keep the U1 rules (peer address + `allowed_peers`).
 
@@ -113,6 +117,7 @@ Rules for `can_act`:
 | condition | `can_act` | `act_reason` |
 |---|---|---|
 | `dashboard.auth: token` | false | `token_mode` (writes are disabled in token mode in U3; no override) |
+| peer is loopback or equals the dashboard socket's own local address (a process on the Pi; also with `trust_loopback`; whois is not asked) | false | `local_peer` |
 | dashboard not privilege-separated (§1) | false | `not_privilege_separated` |
 | whois failed | false | `identity_unavailable` |
 | node has tags (tagged device: no human login) | false | `tagged_node` |
@@ -189,8 +194,13 @@ the same `action_id` (nothing is executed twice). The same key with different pa
 `409 idempotency_conflict`. A key whose first request is still executing: `409 in_progress`.
 
 **Audit.** Every request that passes step 2 writes one audit row, for success **and** refusal
-(refusals of steps 3–8 through `ui.refusal`, at most 20 per minute per peer from the dashboard
-and 120 per hour per profile in the daemon; beyond that only the server log). The rows appear in the U2 Audit feed as kind `web_action` (§5). Actions that
+(refusals of steps 3–8 through `ui.refusal`). Refusal rows are budgeted per (origin, peer,
+login) per hour — 30 for refusals decided by the dashboard, 120 for refusals decided by the
+daemon, so a flood from one peer never hides another peer's refusals or the daemon's own; beyond
+the budget one aggregate row per key per hour (`result_code: "refusals_suppressed"`, summary code
+`web_action_refusals_suppressed`, `detail: "suppressed N refusals from peer ... (login ...)"`) is
+kept up to date instead of dropping silently. The rows appear in the U2 Audit feed as kind
+`web_action` (§5). Actions that
 already have their own journal record (kill switch events, pipeline runs, memory decisions)
 produce that record too, with actor `operator:web:<login>` / trigger `web:<action_id>`.
 
@@ -214,7 +224,7 @@ New error codes (in addition to U1 §1.2):
 | HTTP | `code` | when |
 |---|---|---|
 | 403 | `missing_action_header` | no `X-TAOS-Action: 1` |
-| 403 | `token_mode`, `not_privilege_separated`, `identity_unavailable`, `tagged_node`, `no_operators_configured`, `not_operator`, `node_not_allowed` | §2.1 |
+| 403 | `token_mode`, `local_peer`, `not_privilege_separated`, `identity_unavailable`, `tagged_node`, `no_operators_configured`, `not_operator`, `node_not_allowed` | §2.1 |
 | 400 | `confirm_mismatch` | `confirm` missing or not the profile name |
 | 400 | `reason_required` | `reason` missing/empty/too long |
 | 409 | `idempotency_conflict`, `in_progress` | see Idempotency |
@@ -265,13 +275,17 @@ the status the web pause replaced.
   `watch` (atomic replace, file mode kept, same writer the curator uses; an operator-reviewed
   agent strategy keeps its review), the running scheduler is told at once, and the pause is
   recorded. `result_code`: `paused`. `result`: `{strategy, status_before: "active",
-  status_after: "watch"}`.
+  status_after: "watch", sha256}` (sha256 of the file after the pause).
 - `POST actions/strategy-unpause`, body `strategy`, `confirm`. Only a strategy whose **latest
   web pause** is still in effect (file status still `watch`) is restored to `active`
-  (`not_paused` otherwise — e.g. the curator moved it, or it was never paused from the web).
-  `result_code`: `unpaused`.
+  (`not_paused` otherwise — e.g. the curator moved it, or it was never paused from the web),
+  and only when the file's sha256 still equals the one recorded at web-pause time
+  (`file_changed` otherwise: the web never activates content edited since). `result_code`:
+  `unpaused`.
 
-Activation of drafts, editing and archiving stay CLI-only (U4).
+Activation of drafts, editing and archiving: U4b (`docs/specs/U4-strategy-api.md`). Since U4b
+`strategy-unpause` is also refused (`not_paused`) when a U4 write of that strategy happened after
+the web pause.
 
 ### 4.5 Pipeline run — `POST actions/pipeline-run`
 
@@ -289,10 +303,17 @@ pipeline/runs/{run_id}`. Refusals: `unknown_pipeline`, `pipeline_disabled`, `pip
   in-sample optimisation is CLI-only), `from`, `to` (`YYYY-MM-DD`), optional `fee_bps`,
   `slippage_bps` (decimal strings), for `walkforward` also `train`, `test` (e.g. `90d`), optional
   `step`, `holdout`, `grid` (≤ 4 entries `path=v1,v2`). The daemon runs `taos backtest run|
-  walkforward ... --json` as a child process (same CLI code; a running daemon holds the candle
-  cache, so the child uses an in-memory cache: **no live data writes**), at most **one job at a
-  time per profile** (`job_running` otherwise), `nice 10`, CPU limit 900 s, wall-clock limit
-  1200 s, address-space limit 1.5 GiB, output ≤ 256 KiB. `status`: `accepted`, `result_code`:
+  walkforward ... --json` as a child process (same CLI code; it never writes the journal; at
+  most it fills the closed-candle cache, in memory while the daemon holds `market.duckdb`), at
+  most **one job at a time per profile** (`job_running` otherwise), `nice 10`, CPU limit 900 s,
+  wall-clock limit 1200 s, data (heap) limit 1.5 GiB (`RLIMIT_DATA`;
+  `RLIMIT_AS` crashes DuckDB), stdout ≤ 256 KiB / stderr ≤
+  64 KiB read incrementally. Limits are set by a fresh interpreter that then execs the CLI (no
+  `preexec_fn` in the daemon). **Span caps:** `to - from` ≤ 365 days, `from` within the last 3
+  years, `to` not in the future (`400 span_too_large` / `bad_request`), and at most 60 000
+  candles (strategy timeframe + 1 h ATR series, per symbol; daemon refusal `span_too_large`).
+  Public-API history pages in the child are paced at 2 per second and capped at 300 pages, so
+  the Pi's IP is not rate-limited by the exchange. `status`: `accepted`, `result_code`:
   `queued`, `result`: `{job_id}`.
 - `POST actions/backtest-cancel`, body `job_id`: stops a queued/running job (SIGTERM, SIGKILL after 5 s). `result_code`: `cancelled` or
   `not_running`.
@@ -323,10 +344,14 @@ Refusal: `proposal_not_pending`, `check_mismatch`.
 
 ### 4.8 Operator chat
 
-**Web chat = operator chat.** It is the same `AgentDesk` the Telegram operator uses (same
-toolsets `gateway.telegram.toolsets`, same queue of 3, same "busy" rule, same daily LLM budget,
-same background memory review, interrupted by kill/panic). If those toolsets include `trade`,
-orders the agent proposes still go only through RiskEngine → OMS. Each web login has its own
+**Web chat = operator chat, with its own toolsets.** It is the same `AgentDesk` the Telegram
+operator uses (same queue of 3, same "busy" rule, same daily LLM budget, same background memory
+review, interrupted by kill/panic), but web turns run an agent built from
+`dashboard.chat_toolsets` (default `market, account, journal, memory`) **intersected with**
+`gateway.telegram.toolsets` — the web never exceeds Telegram. `delegate` and `skill` are refused
+by the config for web chat; `trade` only with `dashboard.chat_allow_trade: true` (and then orders
+the agent proposes still go only through RiskEngine → OMS). Refusal `chat_trade_tools_disabled`
+is the second layer. Each web login has its own
 conversation (one agent session per login, like one per Telegram chat).
 
 - `POST actions/chat`, body `text` (1..4000 chars). `status`: `accepted`, `result_code`:
@@ -389,9 +414,23 @@ unaffected), or empty `dashboard.operators` and restart the dashboard (reads sta
 ## 8. Contract changes after the first version (commit 7edb5f5)
 
 - `taos dashboard check-access` is spelled `taos dashboard-check-access`.
+- Review fixes: unit `InaccessiblePaths` under `profiles/%i`; web chat toolsets
+  (`chat_toolsets`, `chat_allow_trade`, `chat_trade_tools_disabled`); refusal budget per
+  peer/login with aggregate rows; backtest span/candle caps and paced pages (`span_too_large`);
+  un-pause needs the pause-time sha256 (`file_changed`, pause/unpause `result.sha256`); ASCII-only
+  digits in the schema; retention: `ui_actions`, `web_chat_turns`, finished `backtest_jobs` older
+  than 180 days are deleted at daemon start (so idempotency keys replay for 180 days).
 - Step order in §3: profile check first, token mode refused there without audit.
 - Daemon-decided errors carry `error.action_id` (`error_idempotency_conflict.json`).
 - New codes: `actions.reason: "daemon_actions_off"`, error `409 busy`.
 - U1 `session` (both modes) gains `identity`, `can_act`, `act_reason` (U1 fixtures updated);
   U2 `strategies/{name}.backtests` is now `{persisted: true, note_code, recent}`
   (`note_code: "state_unavailable"` when state.db cannot be read; U2 fixture updated).
+- U4a (B61, `docs/specs/U4-settings-api.md`): the operator actions `settings-apply`,
+  `settings-cancel`, `secret-set`, `secret-unset`, `daemon-restart` join the §3 pipeline (rate
+  classes `settings`, `secrets`, `restart`), the UI socket allowlist gains the read method
+  `ui.config` (running config hash + secret booleans), and config/key changes in §4.9 are no
+  longer CLI-only for the operator (agents/tools/chat still cannot).
+- U4b (B62): `actions` lists `strategy-save`, `strategy-create`, `strategy-activate`,
+  `strategy-archive`, `strategy-restore`; `strategy-save` accepts bodies up to 64 KiB; `backtest`
+  accepts optional `version_id`; new error code `400 too_large`.

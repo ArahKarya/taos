@@ -8,7 +8,8 @@
     "result": {
       "strategy": "ema-trend",
       "status_before": "active",
-      "status_after": "watch"
+      "status_after": "watch",
+      "sha256": "a2ff91e72933f90aeb4a6a0c9e93fcad7c291833286fc378dcbb9f856f170ba5"
     }
   },
   "meta": {

@@ -1,0 +1,38 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "applied",
+    "replayed": false,
+    "result": {
+      "written": true,
+      "old_file_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "new_file_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "old_config_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "new_config_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "backup": "config.yaml.20261112T050000Z",
+      "comments_preserved": false,
+      "restart_required": true,
+      "changes": [
+        {
+          "path": "risk.max_order_pct",
+          "label": "Max order size",
+          "old": "2",
+          "new": "1.5",
+          "direction": "tightens",
+          "applied": "now",
+          "staged_id": null,
+          "due_at": null,
+          "added": null,
+          "removed": null
+        }
+      ],
+      "staged": []
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

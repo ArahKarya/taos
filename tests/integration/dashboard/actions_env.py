@@ -6,6 +6,7 @@ model LLM (skrip). Jalur aksi (dashboard -> rpc-ui.sock -> ActionService -> ekse
 journal) adalah kode produksi.
 """
 
+import io
 import os
 import shutil
 import tempfile
@@ -14,7 +15,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 
@@ -27,9 +28,9 @@ from taos.llm.types import NormalizedResponse, Usage
 from taos.run import serve_ui_rpc
 from taos.runtime import TradingRuntime, build_paper_runtime
 from taos.tailnet.whois import WhoisCache, socket_lookup
-from taos.webactions.chat import WebChannel
+from taos.webactions.chat import WebChannel, web_factory_for
 from taos.webactions.wiring import WebActions, WebParts, build_web_actions
-from tests.fake_localapi import FakeLocalApi, fake_localapi, whois_body
+from tests.fake_localapi import FakeLocalApi, fake_localapi, not_local, whois_body
 from tests.integration.dashboard.test_server import serving
 from tests.integration.test_operator import FakeSource
 
@@ -67,26 +68,23 @@ schedule: "5 */4 * * *"
 
 @dataclass
 class FakeChild:
-    """Proses anak backtest palsu: selesai saat `release` di-set, atau dibunuh lewat killpg."""
+    """Proses anak backtest palsu: selesai saat `release` di-set (pid 0: tidak pernah disinyal)."""
 
     out: bytes = b'{"kind": "run", "metrics": {"net_return_pct": "1.5", "trades": 3}}'
     code: int = 0
     release: threading.Event = field(default_factory=threading.Event)
     pid: int = 0
     returncode: int | None = None
+    stdout: IO[bytes] | None = None
+    stderr: IO[bytes] | None = None
 
-    def communicate(
-        self,
-        input: bytes | None = None,
-        timeout: float | None = None,
-    ) -> tuple[bytes, bytes]:
-        self.release.wait(timeout)
-        self.returncode = self.code
-        return self.out, b""
+    def __post_init__(self) -> None:
+        self.stdout, self.stderr = io.BytesIO(self.out), io.BytesIO(b"")
 
-    def wait(self, timeout: float | None = None) -> int:
-        self.release.wait(timeout)
-        return self.code
+    def poll(self) -> int | None:
+        if self.release.is_set():
+            self.returncode = self.code
+        return self.returncode
 
 
 @dataclass
@@ -157,7 +155,7 @@ def _model() -> ScriptedModelClient:
 
 
 @contextmanager
-def rig(config: str = CONFIG, *, with_desk: bool = True) -> Iterator[Rig]:
+def rig(config: str = CONFIG, *, with_desk: bool = True, web_desk: bool = True) -> Iterator[Rig]:
     with short_home(), ExitStack() as stack:
         paths = _profile(config)
         runtime = build_paper_runtime(PROFILE, source=FakeSource(), with_cache=False)
@@ -167,8 +165,11 @@ def rig(config: str = CONFIG, *, with_desk: bool = True) -> Iterator[Rig]:
         channel = WebChannel(paths.state_db)
         desk = None
         if with_desk:
-            desk = AgentDesk(build_agent_factory(runtime, loaded, model), channel.send,
-                             runtime=runtime, config=loaded, placeholder=channel)  # fmt: skip
+            desk = AgentDesk(
+                build_agent_factory(runtime, loaded, model), channel.send, runtime=runtime,
+                config=loaded, placeholder=channel,
+                factory_for=web_factory_for(runtime, loaded, model) if web_desk else None,
+            )  # fmt: skip
             channel.session_of = desk.session_of
             desk.start()
             stack.callback(desk.stop)
@@ -179,9 +180,11 @@ def rig(config: str = CONFIG, *, with_desk: bool = True) -> Iterator[Rig]:
         assert serve_ui_rpc(paths, runtime, stack, lambda _l: None, web.handlers(), web.info)
         api = stack.enter_context(fake_localapi())
         api.set("127.0.0.1", whois_body(LOGIN))
-        whois = WhoisCache(socket_lookup(api.path), ttl_s=0.0, failure_ttl_s=0.0)
+        lookup = socket_lookup(api.path, owner_uid=os.getuid())
+        whois = WhoisCache(lookup, ttl_s=0.0, failure_ttl_s=0.0)
         url = stack.enter_context(serving(
             (PROFILE,), auth_mode="tailnet", trust_loopback=True, operators=(LOGIN,),
             whois=whois, privsep=PrivsepCache((PROFILE,), check=lambda _n: None),
+        local_peer=not_local,
         ))  # fmt: skip
         yield Rig(url, paths, runtime, api, web, spawner, model)

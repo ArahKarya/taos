@@ -122,7 +122,7 @@ class ActionService:
         return _reply(begun.action_id, outcome, replayed=False)
 
     def _refuse(self, name: str, who: Who, code: str, message: str) -> dict[str, object]:
-        action_id = self._store.refusal(name or "-", who, code, message)
+        action_id = self._store.refusal(name or "-", who, code, message, origin="daemon")
         _log.warning("web action %s refused (%s) for %s", name or "-", code, who.login or "-")
         return _reply(action_id, Outcome("refused", code, {}, message), replayed=False)
 
@@ -135,7 +135,7 @@ class ActionService:
         detail = params.get("detail")
         action_id = self._store.refusal(_str(params.get("action"))[:64] or "-", who, code,
                                         detail if isinstance(detail, str) else None)  # fmt: skip
-        return {"action_id": action_id, "recorded": action_id is not None}
+        return {"action_id": action_id, "recorded": True}
 
 
 def _fingerprint(validated: Validated) -> str:

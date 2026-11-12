@@ -26,14 +26,21 @@ def open_readonly(path: Path, *, timeout_s: float = DEFAULT_TIMEOUT_S) -> sqlite
     Dashboard sebagai user terpisah (U3, B60) tidak boleh menulis `-shm`: dengan `-wal`/`-shm`
     hanya-baca SQLite memakai indeks WAL di heap dan tetap konsisten. Saat daemon berhenti SQLite
     menghapus keduanya, dan pembaca tanpa hak tulis tidak bisa memulai WAL lagi ("readonly
-    database"); hanya bila `-wal` memang TIDAK ada (DB diam) DB dibuka `immutable=1`.
+    database", atau "unable to open database file" di mount read-only systemd); hanya bila `-wal`
+    memang TIDAK ada (DB diam) DB dibuka `immutable=1`.
     """
     if not path.is_file():
         raise FileNotFoundError(f"{path.name} does not exist yet")
     try:
         return _open(path, timeout_s, immutable=False)
     except sqlite3.OperationalError as exc:
-        if "readonly" not in str(exc) or path.with_name(f"{path.name}-wal").exists():
+        # EACCES (bit izin) = "readonly database"; EROFS (`ReadOnlyPaths=` unit dashboard) =
+        # "unable to open database file" karena -shm tidak bisa dibuat. Keduanya: DB diam.
+        quiescent_errors = ("readonly", "unable to open database file")
+        if (
+            not any(m in str(exc) for m in quiescent_errors)
+            or path.with_name(f"{path.name}-wal").exists()
+        ):
             raise
     return _open(path, timeout_s, immutable=True)
 

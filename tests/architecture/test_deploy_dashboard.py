@@ -7,7 +7,9 @@ from pathlib import Path
 
 import pytest
 
+from taos.config.profile import ProfilePaths, profile_paths
 from taos.config.share import SHARED_FILES, SHARED_TREES
+from taos.rpc.server import socket_path, ui_socket_path
 
 
 @pytest.fixture
@@ -36,9 +38,6 @@ def test_dashboard_runs_as_separate_user_without_write_access(unit: str) -> None
     assert found["SupplementaryGroups"] == ["taos-ui"]
     assert found["ReadOnlyPaths"] == ["/var/lib/taos"]
     assert "ReadWritePaths" not in found
-    hidden = found["InaccessiblePaths"][0]
-    for name in (".env", "rpc.sock", "market.duckdb"):
-        assert f"-/var/lib/taos/%i/{name}" in hidden
     assert found["IPAddressDeny"] == ["any"]
     assert found["IPAddressAllow"] == ["127.0.0.0/8 ::1 100.64.0.0/10"]
     assert found["NoNewPrivileges"] == ["yes"]
@@ -72,3 +71,45 @@ def test_script_shares_the_same_files_as_the_daemon(script: str) -> None:
     assert "chmod 2750" in script
     assert "chmod 0640" in script
     assert "chmod 0660" not in script  # tidak ada berkas yang boleh ditulis grup
+
+
+PLACEHOLDER = "unitprofile"
+
+
+def _profile_template(unit: str, monkeypatch: pytest.MonkeyPatch) -> tuple[str, ProfilePaths]:
+    """Path profil menurut KODE (`profile_paths`) di bawah TAOS_HOME unit, dengan `%i`."""
+    home = _directives(unit)["Environment"]
+    taos_home = next(v.split("=", 1)[1] for v in home if v.startswith("TAOS_HOME="))
+    monkeypatch.setenv("TAOS_HOME", taos_home)
+    return taos_home, profile_paths(PLACEHOLDER)
+
+
+def _templated(path: Path) -> str:
+    return str(path).replace(f"/{PLACEHOLDER}", "/%i")
+
+
+def test_unit_paths_are_derived_from_profile_paths(
+    unit: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1: InaccessiblePaths dulu menunjuk `/var/lib/taos/%i/...` padahal profil ada di
+    `$TAOS_HOME/profiles/<nama>`: lapis kedua itu tidak melindungi apa pun."""
+    taos_home, paths = _profile_template(unit, monkeypatch)
+    found = _directives(unit)
+    hidden = set(found["InaccessiblePaths"][0].split())
+
+    expected = {f"-{_templated(p)}" for p in (paths.env, socket_path(paths), paths.market_db)}
+    assert hidden == expected
+    assert found["ReadOnlyPaths"] == [taos_home]
+    assert all(h.removeprefix("-").startswith(taos_home + "/") for h in hidden)
+    # Socket UI dan journal tetap terlihat (tidak tersembunyi) di bawah ReadOnlyPaths.
+    for visible in (ui_socket_path(paths), paths.trades_db, paths.state_db, paths.logs):
+        assert f"-{_templated(visible)}" not in hidden
+        assert str(visible).startswith(taos_home + "/")
+    assert found["ExecStart"] == ["/opt/taos/.venv/bin/taos dashboard --profile %i"]
+
+
+def test_sabotage_old_unit_paths_are_detected(unit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _home, paths = _profile_template(unit, monkeypatch)
+    old = "-/var/lib/taos/%i/.env"
+
+    assert old != f"-{_templated(paths.env)}"

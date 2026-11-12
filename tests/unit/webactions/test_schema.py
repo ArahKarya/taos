@@ -1,13 +1,16 @@
 """U3 (B60): validasi body aksi (dipakai dashboard dan daemon), batas laju, argumen backtest."""
 
+import subprocess
 import sys
 from collections.abc import Mapping
+from typing import cast
 
 import pytest
 
 from taos.webactions.backtests import (
     CPU_LIMIT_S,
     MAX_OUTPUT,
+    MEMORY_LIMIT,
     NICE,
     _parse,
     build_argv,
@@ -29,15 +32,32 @@ def _code(name: str, body: Mapping[str, object], profile: str = "demo") -> str:
 def test_every_dangerous_action_needs_typed_confirmation() -> None:
     dangerous = {n for n, s in SPECS.items() if s.confirm}
 
-    assert dangerous == {"kill", "panic", "resume", "strategy-unpause"}
+    assert dangerous == {
+        "kill", "panic", "resume", "strategy-unpause",
+        # U4a (B61): operator mengubah setelan/kunci dan me-restart daemon.
+        "settings-apply", "secret-set", "secret-unset", "daemon-restart",
+        # U4b (B62): aktivasi/arsip/pulihkan strategi.
+        "strategy-activate", "strategy-archive", "strategy-restore",
+        # U5 (B63): promosi/demosi mode.
+        "promote", "promote-commit", "demote",
+    }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
 
 
-def test_no_action_can_touch_config_limits_or_keys() -> None:
+def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
+    """B61: hanya lima aksi operator U4a (identitas whois + konfirmasi) yang menyentuh config,
+    kunci, atau proses daemon; tidak ada aksi lain, dan agent/tool tetap tidak punya jalur.
+    U5 (B63): promote/demote hanya mengganti baris `mode:` (lewat penulis U4a) dengan checklist
+    yang sama dengan CLI (tanpa override); batas risiko, allowlist, dan kunci tidak."""
     assert set(SPECS) == {
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
+        "settings-apply", "settings-cancel", "secret-set", "secret-unset", "daemon-restart",
+        # U4b (B62): hanya SKILL.md lewat daemon; tidak ada config/batas/kunci.
+        "strategy-save", "strategy-create", "strategy-activate", "strategy-archive",
+        "strategy-restore",
+        "promote", "promote-commit", "promote-cancel", "demote",
     }  # fmt: skip
 
 
@@ -133,8 +153,63 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
         "print(resource.getrlimit(resource.RLIMIT_CPU)[0], os.nice(0),"
         " 'BINANCE_API_SECRET' in os.environ, os.getpgid(0) == os.getpid())"
     )
-    child = spawn_child([sys.executable, "-c", code], child_env())
+    child = cast("subprocess.Popen[bytes]", spawn_child([sys.executable, "-c", code], child_env()))
 
     out, _err = child.communicate(timeout=30)
 
     assert out.decode().split() == [str(CPU_LIMIT_S), str(NICE), "False", "True"]
+
+
+ARABIC = "\u0662\u0660\u0662\u0666"  # "2026" dalam angka Arab-Indik: `\\d` Unicode menerimanya
+
+
+def test_digit_patterns_are_ascii_only() -> None:
+    """Review L4: tanggal/bps/span dengan angka non-ASCII ditolak skema, bukan diteruskan ke CLI."""
+    base = {"idempotency_key": KEY, "strategy": "ema", "from": "2026-01-01", "to": "2026-02-01"}
+
+    assert _code("backtest", {**base, "mode": "run", "from": f"{ARABIC}-01-01"}) == "bad_request"
+    assert _code("backtest", {**base, "mode": "run", "fee_bps": "\u0661\u0660"}) == "bad_request"
+    wf = {**base, "mode": "walkforward", "train": "\u0663\u0660d", "test": "7d"}
+    assert _code("backtest", wf) == "bad_request"
+
+
+def test_u4_strategy_bodies() -> None:
+    sha = "a" * 64
+    base = {"idempotency_key": KEY, "strategy": "ema-trend"}
+
+    assert _code("strategy-save", {**base, "content": "x" * 20_001,
+                                   "base_sha256": sha}) == "too_large"  # fmt: skip
+    assert _code("strategy-save", {**base, "content": "---\x00", "base_sha256": sha}) == (
+        "bad_request"
+    )
+    assert _code("strategy-save", {**base, "content": "---", "base_sha256": "short"}) == (
+        "bad_request"
+    )
+    assert _code("strategy-restore", {**base, "to": "active", "confirm": "demo"}) == "bad_request"
+    assert _code("strategy-activate", {**base, "sha256": sha, "confirm": "x"}) == (
+        "confirm_mismatch"
+    )
+    ok = validate("strategy-activate", {**base, "sha256": sha, "version_id": 3,
+                                        "confirm": "demo"}, "demo")  # fmt: skip
+    assert ok.params == {"strategy": "ema-trend", "sha256": sha, "version_id": 3}
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="rlimit + DuckDB: perilaku Linux")
+def test_real_child_can_use_duckdb_under_the_memory_limit() -> None:
+    # Gladi Linux: dengan RLIMIT_AS 1,5 GiB proses anak `taos backtest` segfault (exit -11) di
+    # query DuckDB pertama (DuckDB memesan ruang alamat virtual jauh di atas pemakaian nyata),
+    # jadi SETIAP job backtest web gagal. Batas memori kini RLIMIT_DATA: heap tetap dibatasi.
+    code = (
+        "import resource, duckdb\n"
+        "c = duckdb.connect(':memory:')\n"
+        "c.execute('CREATE TABLE t AS SELECT range AS a FROM range(100000)')\n"
+        "n = c.execute('SELECT count(*) FROM t WHERE a > ?', [5]).fetchone()[0]\n"
+        "print(n, resource.getrlimit(resource.RLIMIT_DATA)[0])\n"
+        "try:\n    bytearray(2 * 1024 ** 3)\nexcept MemoryError:\n    print('heap-capped')\n"
+    )
+    child = cast("subprocess.Popen[bytes]", spawn_child([sys.executable, "-c", code], child_env()))
+
+    out, err = child.communicate(timeout=60)
+
+    assert child.returncode == 0, err.decode()[-500:]
+    assert out.decode().split() == ["99994", str(MEMORY_LIMIT), "heap-capped"]

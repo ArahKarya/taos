@@ -19,14 +19,41 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Protocol
 
+from taos.config.schema import TaosConfig
+from taos.gateway.agent_chat import AgentFactory, build_agent_factory
 from taos.gateway.base import IncomingMessage, MessageChannel, SendResult
 from taos.journal import db
 from taos.journal.db import transaction
+from taos.llm.types import ModelClient
+from taos.runtime import TradingRuntime
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome, new_id
 
 WEB_CHAT_BASE = -(10**15)
 MAX_LOGINS = 1000
+
+
+FORBIDDEN_WEB_TOOLSETS = frozenset({"delegate", "skill"})
+
+
+def web_toolsets(config: TaosConfig) -> tuple[str, ...]:
+    """Toolset chat web (review M2): `dashboard.chat_toolsets` IRISAN toolset Telegram (web tidak
+    pernah melebihi chat operator Telegram), tanpa delegate/skill, dan tanpa trade kecuali
+    `dashboard.chat_allow_trade: true`."""
+    settings = config.dashboard
+    allowed = set(config.gateway.telegram.toolsets) - FORBIDDEN_WEB_TOOLSETS
+    if not settings.chat_allow_trade:
+        allowed.discard("trade")
+    return tuple(t for t in settings.chat_toolsets if t in allowed)
+
+
+def web_factory_for(
+    runtime: TradingRuntime, config: TaosConfig, model: ModelClient
+) -> Callable[[int], AgentFactory | None]:
+    """`factory_for` desk operator: chat web memakai agent dengan `web_toolsets`, chat lain
+    (Telegram) tetap factory desk biasa."""
+    web = build_agent_factory(runtime, config, model, toolsets=web_toolsets(config))
+    return lambda chat: web if WebChannel.is_web(chat) else None
 
 
 class Desk(Protocol):
@@ -144,9 +171,18 @@ class WebChannel:
 
 
 class ChatActions:
-    def __init__(self, channel: WebChannel, desk: Desk | None) -> None:
+    def __init__(
+        self,
+        channel: WebChannel,
+        desk: Desk | None,
+        *,
+        toolsets: tuple[str, ...] = (),
+        allow_trade: bool = False,
+    ) -> None:
         self._channel = channel
         self._desk = desk
+        self._toolsets = toolsets
+        self._allow_trade = allow_trade
         self._locks: dict[int, threading.Lock] = {}
         self._guard = threading.Lock()
 
@@ -187,6 +223,8 @@ class ChatActions:
     def _require(self) -> Desk:
         if self._desk is None:
             raise Refused("chat_unavailable", "this daemon has no operator chat (LLM not set up)")
+        if "trade" in self._toolsets and not self._allow_trade:
+            raise Refused("chat_trade_tools_disabled", "trade tools are not allowed in web chat")
         return self._desk
 
 

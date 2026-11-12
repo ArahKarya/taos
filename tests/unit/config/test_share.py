@@ -1,8 +1,11 @@
 """U3 (B60): daemon menjaga berkas baca profil yang dibagi di 0640/2750; selain itu tetap privat."""
 
 import logging
+import os
 import stat
 from pathlib import Path
+
+import pytest
 
 from taos.config.profile import ProfilePaths
 from taos.config.share import is_shared, keep_mode, share_profile
@@ -101,3 +104,50 @@ def test_logs_in_private_profile_stay_private(tmp_path: Path) -> None:
 
     assert _mode(paths.logs) == 0o700
     assert _mode(paths.logs / "taos.log") == 0o600
+
+
+def _restrict_suid_sgid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Meniru `RestrictSUIDSGID=yes` (taos-run@.service, seccomp): chmod yang membawa bit setgid
+    ditolak EPERM, bahkan bila bit itu sudah terpasang."""
+    real = os.chmod
+
+    def chmod(path: object, mode: int, *args: object, **kwargs: object) -> None:
+        if mode & (stat.S_ISUID | stat.S_ISGID):
+            raise PermissionError(1, "Operation not permitted", str(path))
+        real(path, mode, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(os, "chmod", chmod)
+
+
+def test_logging_starts_under_restrict_suid_sgid_in_a_provisioned_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gladi Linux: setelah provisi (logs/ 2750 milik taos) `taos run` crash di
+    # configure_logging (log_dir.chmod(0o2750) -> EPERM dari seccomp) dan tidak bisa start.
+    paths = _profile(tmp_path, shared=True)
+    paths.logs.mkdir()
+    paths.logs.chmod(0o2750)
+    _restrict_suid_sgid(monkeypatch)
+
+    configure_logging(paths.logs)
+    try:
+        logging.getLogger("taos.test.share").info("hello")
+    finally:
+        shutdown_logging()
+
+    assert _mode(paths.logs) == 0o2750
+    assert _mode(paths.logs / "taos.log") == 0o640
+
+
+def test_setgid_is_never_cleared_when_it_cannot_be_rewritten(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # chmod tanpa bit setgid menghapus setgid folder; lebih baik izin lama tetap daripada folder
+    # bersama kehilangan setgid (berkas baru di dalamnya lalu tidak bergrup taos-ui).
+    paths = _profile(tmp_path, shared=True)
+    paths.skills.chmod(0o2700)
+    _restrict_suid_sgid(monkeypatch)
+
+    share_profile(paths)
+
+    assert _mode(paths.skills) & stat.S_ISGID

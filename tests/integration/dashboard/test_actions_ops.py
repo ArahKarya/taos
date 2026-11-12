@@ -129,8 +129,10 @@ def test_pause_and_unpause(r: Rig) -> None:
     body = {"idempotency_key": key(2), "strategy": "ema-trend", "confirm": PROFILE}
     unpaused = _data(r.post("strategy-unpause", body))
 
+    sha = paused["result"].pop("sha256")
     assert paused["result"] == {"strategy": "ema-trend", "status_before": "active",
                                 "status_after": "watch"}  # fmt: skip
+    assert len(sha) == 64
     assert unpaused["result_code"] == "unpaused"
     assert _status(r) == "status: active"
 
@@ -141,6 +143,18 @@ def test_unpause_only_reverts_a_web_pause(r: Rig) -> None:
     body = {"idempotency_key": key(), "strategy": "ema-trend", "confirm": PROFILE}
 
     assert _refused(r.post("strategy-unpause", body)) == "not_paused"
+    assert _status(r) == "status: watch"
+
+
+def test_unpause_refused_when_file_changed_after_the_pause(r: Rig) -> None:
+    """Review L5: un-pause hanya membalik file yang SAMA dengan yang di-pause web (sha256)."""
+    paused = _data(r.post("strategy-pause", {"idempotency_key": key(1), "strategy": "ema-trend"}))
+    path = r.paths.skills / "ema-trend" / "SKILL.md"
+    path.write_text(path.read_text() + "\nEdited by hand.\n", encoding="utf-8")
+    body = {"idempotency_key": key(2), "strategy": "ema-trend", "confirm": PROFILE}
+
+    assert len(str(paused["result"]["sha256"])) == 64
+    assert _refused(r.post("strategy-unpause", body)) == "file_changed"
     assert _status(r) == "status: watch"
 
 

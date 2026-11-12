@@ -1,5 +1,6 @@
 """Tabel `ui_actions` (state.db): idempotensi dan jejak audit aksi web. Ditulis daemon saja."""
 
+import hashlib
 import json
 import secrets
 import sqlite3
@@ -16,8 +17,8 @@ from taos.journal.db import transaction
 
 MAX_DETAIL = 300
 MAX_RESULT = 16 * 1024
-# Penolakan yang dicatat lewat `ui.refusal` (dashboard): paling banyak sekian per jam per profil.
-MAX_REFUSALS_PER_HOUR = 120
+# Penolakan yang dicatat per jam per (origin, peer, login) sebelum diringkas jadi satu baris.
+REFUSAL_BUDGET = {"dashboard": 30, "daemon": 120}
 
 
 @dataclass(frozen=True)
@@ -98,36 +99,76 @@ class ActionStore:
                  _clip(outcome.detail), self._clock().isoformat(), action_id),
             )  # fmt: skip
 
-    def refusal(self, action: str, who: Who, result_code: str, detail: str | None) -> str | None:
-        """Penolakan yang tidak sampai ke eksekutor. None = batas per jam habis (hanya log)."""
+    def refusal(
+        self,
+        action: str,
+        who: Who,
+        result_code: str,
+        detail: str | None,
+        *,
+        origin: Literal["dashboard", "daemon"] = "dashboard",
+    ) -> str:
+        """Penolakan yang tidak sampai ke eksekutor (review M3).
+
+        Anggaran per (origin, peer, login) per jam: banjir dari satu peer tidak menghabiskan
+        jatah peer lain, dan penolakan yang diputuskan daemon tidak pernah tersingkir oleh banjir
+        `ui.refusal` dari dashboard. Lewat anggaran: satu baris agregat per kunci per jam
+        ("suppressed N refusals from ...") diperbarui, tidak pernah dibuang diam-diam."""
         now = self._clock()
+        key = (origin, who.peer or "", who.login or "")
         with self._lock, closing(self._connect()) as conn, transaction(conn):
             count = conn.execute(
-                "SELECT COUNT(*) FROM ui_actions WHERE idem_key IS NULL AND created_at >= ?",
-                ((now - timedelta(hours=1)).isoformat(),),
+                "SELECT COUNT(*) FROM ui_actions WHERE idem_key IS NULL AND origin = ?"
+                " AND COALESCE(peer, '') = ? AND COALESCE(login, '') = ? AND suppressed = 0"
+                " AND created_at >= ?",
+                (*key, (now - timedelta(hours=1)).isoformat()),
             ).fetchone()[0]
-            if int(count) >= MAX_REFUSALS_PER_HOUR:
-                return None
+            if int(count) >= REFUSAL_BUDGET[origin]:
+                return _suppress(conn, key, who, now)
             action_id = new_id("a")
             conn.execute(
                 "INSERT INTO ui_actions (id, action, login, node, node_id, peer, status,"
-                " result_code, detail, created_at, finished_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, 'refused', ?, ?, ?, ?)",
+                " result_code, detail, origin, created_at, finished_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'refused', ?, ?, ?, ?, ?)",
                 (action_id, action[:64], who.login, who.node, who.node_id, who.peer,
-                 result_code[:64], _clip(detail), now.isoformat(), now.isoformat()),
+                 result_code[:64], _clip(detail), origin, now.isoformat(), now.isoformat()),
             )  # fmt: skip
         return action_id
 
-    def latest(self, action: str, strategy: str) -> tuple[str, str] | None:
-        """(created_at, result_code) aksi `action` terakhir yang berhasil untuk strategi ini."""
+    def latest(self, action: str, strategy: str) -> tuple[str, dict[str, object]] | None:
+        """(created_at, result) aksi `action` terakhir yang berhasil untuk strategi ini."""
         with closing(self._connect()) as conn:
             row = conn.execute(
-                "SELECT created_at, result_code FROM ui_actions WHERE action = ?"
+                "SELECT created_at, result FROM ui_actions WHERE action = ?"
                 " AND status = 'done' AND json_extract(result, '$.strategy') = ?"
                 " ORDER BY created_at DESC LIMIT 1",
                 (action, strategy),
             ).fetchone()
-        return (str(row[0]), str(row[1])) if row else None
+        if row is None:
+            return None
+        loaded: object = json.loads(row[1]) if row[1] else {}
+        return str(row[0]), cast("dict[str, object]", loaded) if isinstance(loaded, dict) else {}
+
+
+def _suppress(conn: sqlite3.Connection, key: tuple[str, str, str], who: Who, now: datetime) -> str:
+    """Satu baris agregat per kunci per jam; jumlahnya naik di tiap penolakan berikut."""
+    bucket = now.strftime("%Y%m%d%H")
+    action_id = "s-" + hashlib.sha256("|".join((*key, bucket)).encode()).hexdigest()[:16]
+    stamp = now.isoformat()
+    conn.execute(
+        "INSERT INTO ui_actions (id, action, login, node, node_id, peer, status, result_code,"
+        " origin, suppressed, detail, created_at, finished_at)"
+        " VALUES (?, '-', ?, ?, ?, ?, 'refused', 'refusals_suppressed', ?, 1, ?, ?, ?)"
+        " ON CONFLICT (id) DO UPDATE SET suppressed = suppressed + 1, finished_at = ?,"
+        " detail = 'suppressed ' || (suppressed + 1) || ' refusals from ' || ?",
+        (action_id, who.login, who.node, who.node_id, who.peer, key[0],
+         f"suppressed 1 refusals from {_source(who)}", stamp, stamp, stamp, _source(who)),
+    )  # fmt: skip
+    return action_id
+
+
+def _source(who: Who) -> str:
+    return f"peer {who.peer or '-'} (login {who.login or '-'})"[:200]
 
 
 def _existing(row: tuple[Any, ...], action: str, fingerprint: str) -> Begun:

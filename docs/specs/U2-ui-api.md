@@ -116,8 +116,9 @@ state 0001–0013). Nothing else is invented:
 | `pipeline_run` | `pipeline_runs` (state) not started by the schedule | `pipeline_run_started` | `operator` (`cli`, `cli-inline`) or `webhook` | `name, trigger_kind, status` |
 | `webhook_session` | `sessions` (state) with `origin = webhook` | `webhook_wake` | `webhook` | `session_id, status` |
 
-**Not available (do not show):** promotions (`taos promote` rewrites `config.yaml`, nothing is
-journaled), strategy status edits made by hand in `SKILL.md`, config edits other than the risk
+**Not available (do not show):** promotions before U5 (since U5 they are journaled in
+`promotion_events` and shown as kind `promotion`, see `U5-ui-api.md` §5; earlier ones were never
+recorded and are not backfilled), strategy status edits made by hand in `SKILL.md`, config edits other than the risk
 hash, the end of a reconciliation episode, Telegram commands that did not create one of the
 records above, signer decisions (separate process/database, not readable by the dashboard),
 earlier activations of the same strategy.

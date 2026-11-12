@@ -648,10 +648,38 @@ def dashboard_check_access_command(profile: ProfileOption) -> None:
     except ProfileError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
+    if not paths.root.is_dir():
+        # `sudo -u taos-dash` membuang TAOS_HOME (env_reset): tanpa ini semua baris FAIL dan
+        # terlihat seperti pemisahan hak yang rusak, padahal profilnya saja tidak ditemukan.
+        typer.echo(
+            f"Error: profile {profile!r} not found at {paths.root}; set TAOS_HOME"
+            f" (e.g. sudo -u taos-dash TAOS_HOME=/var/lib/taos taos dashboard-check-access ...)",
+            err=True,
+        )
+        raise typer.Exit(1)
     findings = probe(paths)
     for finding in findings:
         typer.echo(f"{'ok  ' if finding.ok else 'FAIL'} {finding.name}: {finding.detail}")
     raise typer.Exit(0 if all(f.ok for f in findings) else 1)
+
+
+@app.command("config-recover")
+def config_recover_command(profile: ProfileOption) -> None:
+    """U4a (B61): ExecStartPre pertama. Kembalikan backup bila perubahan web tidak bisa start.
+
+    Selalu exit 0 (kecuali profil tidak valid): start tetap dicoba dengan berkas hasilnya."""
+    from taos.settings.guard import recover_and_record  # noqa: PLC0415
+
+    try:
+        paths = profile_paths(profile)
+    except ProfileError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(1) from None
+    found = recover_and_record(paths)
+    if found is None:
+        typer.echo("settings: nothing to recover")
+        return
+    typer.echo(f"settings rolled back ({found.reason}); restored {', '.join(found.restored)}")
 
 
 board_app = typer.Typer(help="Papan pipeline multi-agent (F8): analisis dan usulan, bukan order.")

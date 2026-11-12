@@ -26,15 +26,23 @@ from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import ActionStore, Outcome
 
 StatusHook = Callable[[str, str], None]
+EditedSince = Callable[[str, str], bool]
 
 
 class StrategyStatusActions:
     def __init__(
-        self, paths: ProfilePaths, store: ActionStore, *, on_change: StatusHook | None = None
+        self,
+        paths: ProfilePaths,
+        store: ActionStore,
+        *,
+        on_change: StatusHook | None = None,
+        edited_since: EditedSince | None = None,
     ) -> None:
         self._paths = paths
         self._store = store
         self._on_change = on_change
+        # U4b (B62): tulisan editor sesudah pause = un-pause tidak boleh mengaktifkan isi baru.
+        self._edited_since = edited_since
 
     def executors(self) -> dict[str, Executor]:
         return {"strategy-pause": self.pause, "strategy-unpause": self.unpause}
@@ -55,9 +63,14 @@ class StrategyStatusActions:
             and paused is not None
             and (resumed is None or resumed[0] < paused[0])
             and not self._curated_since(name, paused[0])
+            and not (self._edited_since is not None and self._edited_since(name, paused[0]))
         )
-        if not still:
+        if not still or paused is None:
             raise Refused("not_paused", f"strategy {name} is not paused from the web")
+        # Review L5: hanya file yang persis sama dengan hasil pause web (sha256) yang dibalik.
+        current = hashlib.sha256(strategy.path.read_bytes()).hexdigest()
+        if paused[1].get("sha256") != current:
+            raise Refused("file_changed", f"{name} changed after the web pause; edit it by hand")
         return self._apply(strategy, "active", "unpaused")
 
     def _find(self, name: str) -> Strategy:
@@ -91,6 +104,7 @@ class StrategyStatusActions:
             self._on_change(strategy.spec.name, status)
         result: dict[str, object] = {
             "strategy": strategy.spec.name, "status_before": before, "status_after": status,
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
         }  # fmt: skip
         return Outcome("done", code, result)
 

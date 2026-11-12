@@ -11,31 +11,36 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
 from typing import cast
+
+from taos.webactions.settings_schema import U4_RATE_LIMITS, U4_SPECS
+from taos.webactions.verror import ValidationError
 
 IDEM_KEY = re.compile(r"[A-Za-z0-9_-]{16,64}")
 _VENUE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _STRATEGY = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _PIPELINE = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-_BPS = re.compile(r"\d{1,3}(\.\d{1,4})?")
-_SPAN = re.compile(r"\d{1,4}[hdw]")
+# Review L4: `\d` di pola str menerima angka Unicode (mis. Arab-Indik); hanya ASCII di sini.
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_BPS = re.compile(r"[0-9]{1,3}(\.[0-9]{1,4})?")
+_SPAN = re.compile(r"[0-9]{1,4}[hdw]")
 _GRID = re.compile(r"[a-z0-9_.]{1,64}=[0-9.,-]{1,100}")
 _JOB = re.compile(r"bt-[0-9a-f]{8,32}")
 _CHECK = re.compile(r"[0-9a-f]{6}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_TEMPLATE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+MAX_SOURCE_BYTES = 20_000  # = skills.source_check.MAX_SOURCE_BYTES (modul ini tanpa impor berat)
+# U5 (B63): promosi/demosi mode.
+_MODE = re.compile(r"paper|shadow|live_micro|live")
+_PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
+_STAGE = re.compile(r"ps-[0-9a-f]{16}")
 MAX_REASON = 500
 MAX_CHAT = 4000
 MAX_GRID = 4
 
 type Body = Mapping[str, object]
 type Params = dict[str, object]
-
-
-class ValidationError(ValueError):
-    def __init__(self, code: str, message: str) -> None:
-        super().__init__(message)
-        self.code = code
-        self.message = message
 
 
 def _bad(message: str) -> ValidationError:
@@ -78,9 +83,35 @@ def _backtest(body: Body, _profile: str) -> Params:
         params["grid"] = _grid(body.get("grid"))
     elif any(k in body for k in ("train", "test", "step", "holdout", "grid")):
         raise _bad("train/test/step/holdout/grid are walk-forward options")
-    if str(params["from"]) >= str(params["to"]):
-        raise _bad("from must be before to")
+    _check_span(str(params["from"]), str(params["to"]))
+    if "version_id" in body:  # U4b: backtest versi tersimpan tertentu
+        params["version_id"] = _version_id(body)
     return params
+
+
+# Review M4: job web dibatasi agar riwayat yang diambil dari API publik tetap kecil.
+MAX_SPAN_DAYS = 365
+MAX_AGE_DAYS = 3 * 365 + 1
+
+
+def _today() -> date:
+    return datetime.now(UTC).date()
+
+
+def _check_span(start: str, end: str) -> None:
+    try:
+        first, last = date.fromisoformat(start), date.fromisoformat(end)
+    except ValueError:
+        raise _bad("from/to must be real dates") from None
+    if first >= last:
+        raise _bad("from must be before to")
+    if (last - first).days > MAX_SPAN_DAYS:
+        raise ValidationError("span_too_large", f"at most {MAX_SPAN_DAYS} days per web backtest")
+    today = _today()
+    if first < today - timedelta(days=MAX_AGE_DAYS):
+        raise ValidationError("span_too_large", "from must be within the last 3 years")
+    if last > today + timedelta(days=1):
+        raise _bad("to must not be in the future")
 
 
 def _grid(value: object) -> list[str]:
@@ -121,6 +152,83 @@ def _nothing(_body: Body, _profile: str) -> Params:
     return {}
 
 
+# --- U4b (B62): editor strategi ---------------------------------------------------------------
+
+
+def _version_id(body: Body) -> int:
+    value = body.get("version_id")
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value < 2**53:
+        raise _bad("version_id must be a positive integer")
+    return value
+
+
+def _content(body: Body) -> str:
+    value = body.get("content")
+    if not isinstance(value, str) or not value.strip():
+        raise _bad("content must be the SKILL.md text")
+    if len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise ValidationError("too_large", f"SKILL.md is larger than {MAX_SOURCE_BYTES} bytes")
+    if any((ord(c) < 32 and c not in "\n\t") or c == "\x7f" for c in value):
+        raise _bad("content contains control characters")
+    return value
+
+
+def _save(body: Body, _profile: str) -> Params:
+    return {"strategy": _text(body, "strategy", _STRATEGY), "content": _content(body),
+            "base_sha256": _text(body, "base_sha256", _SHA)}  # fmt: skip
+
+
+def _create(body: Body, _profile: str) -> Params:
+    return {"strategy": _text(body, "strategy", _STRATEGY),
+            "template": _text(body, "template", _TEMPLATE)}  # fmt: skip
+
+
+def _activate(body: Body, _profile: str) -> Params:
+    params: Params = {"strategy": _text(body, "strategy", _STRATEGY),
+                      "sha256": _text(body, "sha256", _SHA), "version_id": None}  # fmt: skip
+    if body.get("version_id") is not None:
+        params["version_id"] = _version_id(body)
+    return params
+
+
+def _restore(body: Body, _profile: str) -> Params:
+    target = body.get("to")
+    if target not in {"watch", "draft"}:
+        raise _bad("to must be watch or draft (never straight to active)")
+    return {"strategy": _text(body, "strategy", _STRATEGY), "to": target}
+
+
+# --- U5 (B63): promosi/demosi mode -------------------------------------------------------------
+
+
+def _confirm_mode(body: Body, expected: object) -> None:
+    """Promosi: mode target diketik ulang (selain nama profil) - U5, B63."""
+    if body.get("confirm_mode") != expected:
+        raise ValidationError("confirm_mismatch", "type the target mode to confirm")
+
+
+def _promote(body: Body, _profile: str) -> Params:
+    target = _text(body, "target", _MODE)
+    _confirm_mode(body, target)
+    return {"target": target,
+            "paper_profile": _text(body, "paper_profile", _PROFILE, required=False),
+            "script_profile": _text(body, "script_profile", _PROFILE, required=False)}  # fmt: skip
+
+
+def _commit(body: Body, _profile: str) -> Params:
+    # Target ada di stage; daemon membandingkan `confirm_mode` dengan stage itu.
+    return {"stage_id": _text(body, "stage_id", _STAGE),
+            "confirm_mode": _text(body, "confirm_mode", _MODE)}  # fmt: skip
+
+
+def _stage(body: Body, _profile: str) -> Params:
+    return {"stage_id": _text(body, "stage_id", _STAGE)}
+
+
+def _demote(body: Body, _profile: str) -> Params:
+    return {"target": _text(body, "target", _MODE)}
+
+
 @dataclass(frozen=True)
 class ActionSpec:
     name: str
@@ -139,7 +247,7 @@ def _spec(name: str, klass: str, keys: str, parse: Callable[[Body, str], Params]
     return ActionSpec(name, klass, allowed, parse, **flags)
 
 
-_BT_KEYS = "strategy mode from to fee_bps slippage_bps train test step holdout grid"
+_BT_KEYS = "strategy mode from to fee_bps slippage_bps train test step holdout grid version_id"
 SPECS: Mapping[str, ActionSpec] = {
     s.name: s
     for s in (
@@ -157,11 +265,32 @@ SPECS: Mapping[str, ActionSpec] = {
               lambda b, p: _proposal(b, p, check=False)),
         _spec("chat", "chat", "text", _chat),
         _spec("chat-new", "control", "", _nothing),
+        # U4a (B61): setelan + kunci, dieksekusi daemon (taos.webactions.settings).
+        *(_spec(name, klass, keys, parse, **flags) for name, klass, keys, parse, flags in U4_SPECS),
+        # U4b (B62): editor strategi; eksekusi di daemon, dashboard tidak pernah menulis berkas.
+        _spec("strategy-save", "control", "strategy content base_sha256", _save),
+        _spec("strategy-create", "control", "strategy template", _create),
+        _spec("strategy-activate", "control", "strategy sha256 version_id", _activate,
+              confirm=True),
+        _spec("strategy-archive", "control", "strategy", _strategy, confirm=True),
+        _spec("strategy-restore", "control", "strategy to", _restore, confirm=True),
+        # U5 (B63). Tidak ada kunci override: kunci tak dikenal ditolak di `validate`.
+        _spec("promote", "promotion", "target confirm_mode paper_profile script_profile",
+              _promote, confirm=True),
+        _spec("promote-commit", "promotion", "stage_id confirm_mode", _commit, confirm=True),
+        _spec("promote-cancel", "control", "stage_id", _stage),
+        _spec("demote", "emergency", "target", _demote, confirm=True),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "emergency": (6, 60), "control": (20, 60), "chat": (10, 60), "backtest": (6, 3600),
+    **U4_RATE_LIMITS,
+    "validate": (60, 60),  # U4b: `POST strategies/validate` per peer (bukan aksi)
+    "promotion": (6, 3600),
 }  # fmt: skip
+# Body maksimum per aksi (dashboard); aksi yang membawa SKILL.md lebih besar dari 8 KiB.
+MAX_BODY = 8192
+MAX_BODY_FOR: Mapping[str, int] = {"strategy-save": 64 * 1024}
 
 
 @dataclass(frozen=True)

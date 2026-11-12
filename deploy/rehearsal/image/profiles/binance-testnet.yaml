@@ -1,0 +1,10 @@
+# binance-testnet di Pi adalah profil shadow/live_micro testnet. Gladi bersih harus offline (tanpa
+# kunci, tanpa jaringan bursa), jadi di sini profil paper spot Binance dengan nama yang sama.
+mode: paper
+base_currency: USDT
+equity_allocation: 300
+venues:
+  paper: {type: paper, exchange: binance, market: spot}
+risk:
+  allowlist:
+    paper: [BTC/USDT, ETH/USDT]

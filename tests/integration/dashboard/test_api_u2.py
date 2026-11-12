@@ -270,7 +270,7 @@ def test_audit_pages_cover_the_feed_exactly_once(url: str) -> None:
 
 def test_audit_kind_filter(url: str) -> None:
     data = _get(url, "audit", kind="guardian").json()["data"]
-    bad = _get(url, "audit", kind="promotion")
+    bad = _get(url, "audit", kind="config_edit")  # U5: `promotion` kini jenis audit sah
 
     assert {i["kind"] for i in data} == {"guardian"}
     assert bad.status_code == 400

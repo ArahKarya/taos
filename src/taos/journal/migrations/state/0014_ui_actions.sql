@@ -16,9 +16,16 @@ CREATE TABLE ui_actions (
     result_code  TEXT,
     result       TEXT,
     detail       TEXT,
+    -- Penolakan: siapa yang memutuskan (`dashboard` lewat ui.refusal, atau `daemon`); NULL untuk
+    -- aksi yang dieksekusi. Anggaran audit dihitung per (origin, peer, login), bukan global.
+    origin       TEXT CHECK (origin IS NULL OR origin IN ('dashboard', 'daemon')),
+    -- Baris agregat "N penolakan disembunyikan" (satu per kunci per jam): jumlahnya.
+    suppressed   INTEGER NOT NULL DEFAULT 0,
     created_at   TEXT NOT NULL,
     finished_at  TEXT
 ) STRICT;
+CREATE INDEX idx_ui_actions_refusals ON ui_actions (origin, peer, login, created_at)
+    WHERE idem_key IS NULL;
 CREATE UNIQUE INDEX idx_ui_actions_idem ON ui_actions (login, idem_key) WHERE idem_key IS NOT NULL;
 CREATE INDEX idx_ui_actions_created ON ui_actions (created_at);
 CREATE INDEX idx_ui_actions_action_created ON ui_actions (action, created_at);
