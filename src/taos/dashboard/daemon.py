@@ -13,6 +13,7 @@ Penjaga:
 - timeout pendek; daemon mati/macet = `DaemonReadError`, tidak pernah data karangan.
 """
 
+import contextlib
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -130,3 +131,86 @@ def daemon_alive(paths: ProfilePaths) -> bool:
         return running_pid(paths) is not None
     except OSError:
         return False
+
+
+# --- U3 (B60): aksi tulis lewat socket UI -------------------------------------------------
+
+ACTION_METHODS = frozenset({"ui.action", "ui.refusal", "ui.hello"})
+# Panic menutup posisi di venue (jaringan): di atas batas CLI (PANIC_RPC_TIMEOUT_S = 20).
+ACTION_TIMEOUT_S = {"panic": 25.0, "kill": 10.0, "resume": 10.0}
+DEFAULT_ACTION_TIMEOUT_S = 8.0
+HELLO_TTL_S = 5.0
+
+
+class DaemonActionError(RuntimeError):
+    """Daemon tidak bisa dimintai aksi; `code` = kode mesin untuk UI."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class DaemonActions:
+    """Pintu aksi ke daemon, terpisah dari kunci bacaan; satu aksi per profil sekaligus (klik
+    ganda tidak menumpuk di daemon)."""
+
+    caller: Caller = call
+    clock: Callable[[], float] = time.monotonic
+    _locks: dict[str, threading.Lock] = field(default_factory=dict[str, threading.Lock])
+    _guard: threading.Lock = field(default_factory=threading.Lock)
+    _hello: dict[str, tuple[float, dict[str, Any] | None]] = field(
+        default_factory=dict[str, tuple[float, dict[str, Any] | None]]
+    )
+
+    def _call(
+        self, paths: ProfilePaths, method: str, params: dict[str, object], timeout_s: float
+    ) -> dict[str, Any]:
+        if method not in ACTION_METHODS:
+            raise ValueError(f"rpc method {method!r} is not a dashboard action method")
+        try:
+            owner = daemon_owner(paths)
+            return self.caller(ui_socket_path(paths), method, params, timeout_s=timeout_s,
+                               owner=owner)  # fmt: skip
+        except DaemonReadError as exc:
+            raise DaemonActionError("daemon_unavailable", str(exc)) from None
+        except NoDaemonError:
+            reason = no_daemon_reason(paths)
+            code = "daemon_no_ui_socket" if reason == NO_UI_SOCKET else "daemon_unavailable"
+            raise DaemonActionError(code, reason) from None
+        except RemoteError as exc:
+            raise DaemonActionError("daemon_unavailable", f"daemon refused: {exc}") from None
+        except DaemonUnavailableError as exc:
+            message = f"daemon is not answering: {exc}"
+            raise DaemonActionError("daemon_unavailable", message) from None
+
+    def hello(self, paths: ProfilePaths) -> dict[str, Any] | None:
+        """`ui.hello` (cache 5 s); None = tidak ada socket UI / daemon tidak menjawab."""
+        with self._guard:
+            cached = self._hello.get(paths.name)
+        if cached is not None and self.clock() - cached[0] < HELLO_TTL_S:
+            return cached[1]
+        try:
+            found: dict[str, Any] | None = self._call(paths, "ui.hello", {}, 2.0)
+        except DaemonActionError:
+            found = None
+        with self._guard:
+            self._hello[paths.name] = (self.clock(), found)
+        return found
+
+    def act(self, paths: ProfilePaths, action: str, params: dict[str, object]) -> dict[str, Any]:
+        timeout = ACTION_TIMEOUT_S.get(action, DEFAULT_ACTION_TIMEOUT_S)
+        with self._guard:
+            lock = self._locks.setdefault(paths.name, threading.Lock())
+        if not lock.acquire(timeout=timeout):
+            raise DaemonActionError("busy", "another action for this profile is still running")
+        try:
+            return self._call(paths, "ui.action", params, timeout)
+        finally:
+            lock.release()
+
+    def refusal(self, paths: ProfilePaths, params: dict[str, object]) -> None:
+        # Daemon tidak ada: penolakan tetap tercatat di log dashboard.
+        with contextlib.suppress(DaemonActionError):
+            self._call(paths, "ui.refusal", params, 2.0)

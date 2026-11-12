@@ -63,6 +63,9 @@ RULES = (
     ("taos.dashboard", "taos.operator"),
     # Review #138 M3: dashboard tidak pernah memuat .env (kunci API), hanya dashboard.token.
     ("taos.dashboard", "taos.config.secrets"),
+    # U3 (B60): dashboard hanya memakai skema aksi (validasi murni); eksekusi ada di daemon.
+    ("taos.dashboard", "taos.webactions"),
+    ("taos.webactions", "taos.dashboard"),
     # Papan pipeline (F8, B49): hanya analisis/usulan; tidak ada jalur ke venue, risk, atau
     # tool trade/akun/memori/delegasi.
     ("taos.pipeline", "taos.venues"),
@@ -94,6 +97,11 @@ EXCEPTIONS = {
     ("taos.dashboard", "taos.rpc"): {
         ("daemon.py", "taos.rpc.client"),
         ("daemon.py", "taos.rpc.server"),
+    },
+    ("taos.dashboard", "taos.webactions"): {
+        ("actions.py", "taos.webactions.schema"),
+        ("api_u3.py", "taos.webactions.schema"),
+        ("app.py", "taos.webactions.schema"),
     },
 }
 

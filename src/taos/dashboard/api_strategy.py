@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from taos.dashboard.api_journal import Json, Result, text
 from taos.dashboard.api_state import last_signal
+from taos.dashboard.api_u3 import recent_backtests
 from taos.dashboard.apictx import ProfileContext, open_db
 from taos.dashboard.apijson import ApiError, dec, iso, safe_clip, safe_text
 from taos.dashboard.skills_ro import load_strategies
@@ -124,9 +125,18 @@ def detail(ctx: ProfileContext, name: str) -> Result:
         "review": review,
         "curation": curation,
         "last_signal": last_signal(ctx, spec.name),
-        "backtests": {"persisted": False, "note_code": "not_persisted"},
+        "backtests": _backtests(ctx, spec.name),
     }
     return data, {}
+
+
+def _backtests(ctx: ProfileContext, name: str) -> Json:
+    """U3: job backtest web tersimpan (5 terakhir). state.db belum siap = daftar kosong + kode."""
+    try:
+        recent = recent_backtests(ctx, name)
+    except ApiError:
+        return {"persisted": True, "note_code": "state_unavailable", "recent": []}
+    return {"persisted": True, "note_code": None, "recent": recent}
 
 
 def errors(ctx: ProfileContext) -> Result:

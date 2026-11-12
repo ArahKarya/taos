@@ -19,7 +19,9 @@ UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusa
 
 
 def ui_handlers(
-    control: DaemonControl, actions: Mapping[str, Handler] | None = None
+    control: DaemonControl,
+    actions: Mapping[str, Handler] | None = None,
+    info: Callable[[], dict[str, object]] | None = None,
 ) -> dict[str, Handler]:
     """`actions`: `ui.action`/`ui.refusal` dari layanan aksi (None = daemon tanpa aksi web)."""
     registry: dict[str, Handler] = {name: getattr(control, name) for name in READ_METHODS}
@@ -31,7 +33,8 @@ def ui_handlers(
     methods = sorted(registry)
 
     def hello(_params: dict[str, object]) -> dict[str, object]:
-        return {"version": taos.__version__, "methods": methods}
+        extra = info() if info is not None else {}
+        return {**extra, "version": taos.__version__, "methods": methods}
 
     registry["ui.hello"] = hello
     methods.append("ui.hello")

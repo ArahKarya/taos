@@ -298,7 +298,7 @@ def test_strategy_detail(url: str) -> None:
     assert data["review"]["matches_file"] is True
     assert data["risk_overrides"] == {"max_position_pct": "10"}
     assert data["playbook"]["markdown"].startswith("# Momentum")
-    assert data["backtests"] == {"persisted": False, "note_code": "not_persisted"}
+    assert data["backtests"] == {"persisted": True, "note_code": None, "recent": []}
     assert [c["status_after"] for c in data["curation"]] == ["watch", "watch"]
 
 

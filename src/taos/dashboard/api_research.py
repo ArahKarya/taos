@@ -192,7 +192,8 @@ TASKS_SQL = (
 
 def trigger_kind(trigger: str) -> str:
     prefix = trigger.partition(":")[0]
-    return prefix if prefix in {"schedule", "cli", "cli-inline", "webhook"} else "other"
+    known = {"schedule", "cli", "cli-inline", "webhook", "web"}  # `web`: aksi web U3 (B60)
+    return prefix if prefix in known else "other"
 
 
 def elapsed(start: object, end: object) -> int | None:

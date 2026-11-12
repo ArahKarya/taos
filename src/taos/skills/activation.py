@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.config.share import keep_mode
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.risk.snapshot import RiskLimits
@@ -144,6 +145,7 @@ def activate(paths: ProfilePaths, config: TaosConfig, name: str, expected_sha256
         tmp.unlink(missing_ok=True)
         raise DraftError("the file changed while activating; review it again")
     os.replace(tmp, path)
+    keep_mode(path, path.parent)  # tetap terbaca dashboard di profil yang dibagi (U3, B60)
     digest = hashlib.sha256(raw).hexdigest()
     _record(paths.state_db, name, digest)
     return digest
