@@ -40,6 +40,8 @@ export const id = {
     },
     wib: "WIB",
     switchProfile: "Ganti profil",
+    killButton: "Kill switch off. Aktifkan (Shift+K), selalu lewat konfirmasi",
+    killActive: "Kill switch aktif: buka Risiko",
   },
   keys: {
     views: "tampilan",
@@ -323,6 +325,8 @@ export const id = {
     logout: "Keluar (hapus sesi)",
     help: "Tampilkan bantuan tombol",
     rail: "Ciutkan/lebarkan navigasi",
+    act: "Aksi",
+    kill: "Kill switch (konfirmasi)",
   },
   help: {
     title: "Bantuan tombol",
@@ -344,6 +348,7 @@ export const id = {
       rail: "ciutkan navigasi",
       help: "bantuan ini",
       esc: "tutup dialog / keluar dari filter",
+      kill: "kill switch profil ini (selalu lewat konfirmasi)",
     },
     touch: "Di layar sentuh semua tombol ini tersedia lewat bar bawah dan baris yang bisa diketuk.",
   },

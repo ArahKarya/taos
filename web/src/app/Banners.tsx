@@ -1,3 +1,4 @@
+import { OutcomeBar } from "../actions/OutcomeBar";
 import { useOverview } from "../api/queries";
 import { fmt, s } from "../i18n";
 import { isStale } from "../live/streamState";
@@ -43,6 +44,7 @@ export function Banners() {
       {ov && !ov.daemon.running ? <Line kind="warn">{fmt(s.banner.daemonDown, { profile: ov.profile })}</Line> : null}
       {stale ? <Line kind="warn">{fmt(s.banner.stale, { s: live.heartbeatS * 2 })}</Line> : null}
       {live.status === "polling" ? <Line kind="info">{fmt(s.banner.polling, { s: pollS })}</Line> : null}
+      <OutcomeBar />
     </div>
   );
 }

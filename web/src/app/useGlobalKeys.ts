@@ -9,6 +9,8 @@ export interface KeyActions {
   theme: () => void;
   filter: () => void;
   rail: () => void;
+  /** Shift+K: kill switch confirmation for the current profile. */
+  kill: () => void;
 }
 
 export function isTypingTarget(el: EventTarget | null): boolean {
@@ -77,6 +79,9 @@ function dispatch(key: string, a: KeyActions, startG: () => void): boolean {
       return true;
     case "[":
       a.rail();
+      return true;
+    case "K":
+      a.kill();
       return true;
     default:
       return false;

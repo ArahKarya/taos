@@ -9,6 +9,7 @@
  */
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
+import { actionState, auditOverlay, BACKTEST_LIMITS, backtestsOf, chatReply, handleAction, killOverlay, MOCK_IDENTITY, resetU3, u3State } from "./u3";
 import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
 
 export interface MockRequest {
@@ -17,6 +18,8 @@ export interface MockRequest {
   cookie?: string | null;
   body?: string | null;
   contentType?: string | null;
+  /** Lower-case header names (U3 action checks). */
+  headers?: Record<string, string>;
 }
 
 export interface MockResponse {
@@ -40,6 +43,13 @@ const store = new Map<string, ProfileData>(PROFILES.map((p) => [p.name, buildPro
 export function resetMock(): void {
   sessions.clear();
   failures = 0;
+  resetU3();
+}
+
+/** Overview with the U3 kill state laid over the static profile definition. */
+function withKill<T extends { kill_switch: unknown; profile: string }>(ov: T): T {
+  const k = killOverlay(ov.profile);
+  return k ? { ...ov, kill_switch: k } : ov;
 }
 
 function cookies(raw: string | null | undefined): Record<string, string> {
@@ -136,7 +146,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
   if (scenario === "error" && rest !== "overview") return fail(503, "unavailable", "journal is locked by a migration");
   switch (rest) {
     case "overview": {
-      const ov = buildOverview(data, now, wobble());
+      const ov = withKill(buildOverview(data, now, wobble()));
       return ok(empty ? { ...ov, counts: { open_positions: 0, open_orders: 0, strategies: 0 }, alerts: [] } : ov);
     }
     case "equity":
@@ -192,7 +202,8 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "audit": {
       const kind = q.get("kind");
       if (kind && !AUDIT_KINDS.includes(kind)) return fail(400, "bad_request", "unknown kind");
-      return page(empty ? [] : audit(data.def, startedAt).filter((e) => !kind || e.kind === kind), q, { kinds: AUDIT_KINDS, state_available: !empty });
+      const rows = [...auditOverlay(name), ...audit(data.def, startedAt)];
+      return page(empty ? [] : rows.filter((e) => !kind || e.kind === kind), q, { kinds: AUDIT_KINDS, state_available: !empty });
     }
     case "strategy-errors": {
       const errs = empty ? [] : strategyErrors(data.def);
@@ -250,7 +261,37 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
     return page(agentSessions(data.def, startedAt).filter((x) => !origin || x.origin === origin), q);
   }
   if (rest === "agent/memory") {
-    return ok(empty ? { agent_notes: { entries: [], updated_at: null, truncated: false }, operator_profile: { entries: [], updated_at: null, truncated: false }, proposals: { pending: 0 }, last_review: null } : agentMemory(startedAt));
+    if (empty) return ok({ agent_notes: { entries: [], updated_at: null, truncated: false }, operator_profile: { entries: [], updated_at: null, truncated: false }, proposals: { pending: 0 }, last_review: null });
+    const mem = agentMemory(startedAt);
+    return ok({ ...mem, proposals: { pending: u3State(name)?.proposals.length ?? 0 } });
+  }
+  return u3Read(name, rest, q, empty);
+}
+
+/** U3 reads that support the actions. */
+function u3Read(name: string, rest: string, q: URLSearchParams, empty: boolean): MockResponse {
+  const st = u3State(name);
+  if (!st) return fail(404, "not_found", "not found");
+  if (rest === "actions/state") {
+    const a = actionState(name);
+    return a ? ok({ ...a, paused_strategies: [...st.paused] }) : fail(404, "not_found", "not found");
+  }
+  if (rest === "backtests/limits") return ok(BACKTEST_LIMITS);
+  if (rest === "backtests") {
+    const strat = q.get("strategy");
+    return page(empty ? [] : backtestsOf(name).filter((j) => !strat || j.strategy === strat), q);
+  }
+  const bt = /^backtests\/([^/]+)$/.exec(rest);
+  if (bt?.[1]) {
+    const job = backtestsOf(name).find((j) => j.id === decodeURIComponent(bt[1] as string));
+    return job ? ok(job) : fail(404, "not_found", "not found");
+  }
+  if (rest === "agent/memory/proposals") return ok(empty ? [] : st.proposals, { limit: 100, next_cursor: null });
+  if (rest === "tx-fees/unwaived") return ok(empty ? [] : st.fees, { limit: 100, next_cursor: null });
+  if (rest === "agent/chat") return page(empty ? [] : [...st.chat].reverse(), q);
+  if (rest === "agent/chat/state") {
+    const def = PROFILES.find((p) => p.name === name);
+    return ok({ busy: false, budget: { spent_today_usd: "0.42", budget_today_usd: "5.00", exhausted: false }, daemon_running: def?.daemonRunning ?? false });
   }
   return fail(404, "not_found", "not found");
 }
@@ -274,7 +315,12 @@ export function handleMock(req: MockRequest): MockResponse {
   const names = PROFILES.map((p) => p.name).filter((n) => visible.has(n));
   if (path === "/session") {
     const auth = authModeOf(req);
+    const actOff = cookies(req.cookie).taos_act === "off";
+    const canAct = auth === "tailnet" && !actOff;
     return ok({
+      identity: auth === "tailnet" ? MOCK_IDENTITY : null,
+      can_act: canAct,
+      can_act_code: canAct ? null : auth === "token" ? "token_mode" : "not_operator",
       auth,
       login_required: auth === "token",
       peer: MOCK_PEER,
@@ -294,6 +340,12 @@ export function handleMock(req: MockRequest): MockResponse {
       { limit: 50, next_cursor: null },
     );
   }
+  const act = /^\/profiles\/([^/]+)\/actions\/(.+)$/.exec(path);
+  if (act?.[1] && act[2] && req.method === "POST") {
+    const name = decodeURIComponent(act[1]);
+    if (!visible.has(name)) return fail(404, "not_found", "not found");
+    return actionRoute(req, name, act[2]);
+  }
   const nm = /^\/profiles\/([^/]+)\/([a-z-]+\/.+)$/.exec(path);
   if (nm?.[1] && nm[2]) {
     const name = decodeURIComponent(nm[1]);
@@ -309,12 +361,57 @@ export function handleMock(req: MockRequest): MockResponse {
   return fail(404, "not_found", "not found");
 }
 
+function actionRoute(req: MockRequest, profile: string, rest: string): MockResponse {
+  if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
+  let body: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(req.body ?? "") as unknown;
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return fail(400, "bad_request", "body must be a JSON object");
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return fail(400, "bad_request", "body is not JSON");
+  }
+  const out = handleAction({ profile, rest, body, headers: req.headers ?? {}, cookies: cookies(req.cookie) });
+  if (out.status === 200 && out.data) return ok(out.data);
+  return { status: out.status, headers: { "Content-Type": "application/json; charset=utf-8" }, body: { ok: false, error: { code: out.code, message: out.message ?? out.code, ...(out.details ? { details: out.details } : {}) } } };
+}
+
+export const CHAT_PATH = /^\/api\/v1\/profiles\/([^/]+)\/actions\/chat$/;
+
+/**
+ * POST .../actions/chat: same checks as every action, then the reply as SSE frames (the dev
+ * server and MSW write them with small delays so the UI really streams).
+ */
+export function chatRoute(req: MockRequest): { error: MockResponse } | { frames: string[] } {
+  const path = new URL(req.url, "http://mock.local").pathname;
+  const m = CHAT_PATH.exec(path);
+  const visible = sessionProfiles(req);
+  if (!visible) return { error: fail(401, "unauthorized", "unauthorized") };
+  const profile = decodeURIComponent(m?.[1] ?? "");
+  if (!m || !visible.has(profile)) return { error: fail(404, "not_found", "not found") };
+  const c = cookies(req.cookie);
+  if (c.taos_act === "off") return { error: fail(403, "not_operator", "not an operator") };
+  if ((req.headers ?? {})["x-taos-action"] !== "1") return { error: fail(403, "missing_action_header", "missing action header") };
+  if (!(req.contentType ?? "").includes("application/json")) return { error: fail(415, "unsupported_media_type", "expected application/json") };
+  let text: string;
+  try {
+    const body = JSON.parse(req.body ?? "") as { message?: unknown; idempotency_key?: unknown };
+    if (typeof body.message !== "string" || typeof body.idempotency_key !== "string") return { error: fail(400, "bad_request", "message and idempotency_key are required") };
+    text = body.message;
+  } catch {
+    return { error: fail(400, "bad_request", "body is not JSON") };
+  }
+  const r = chatReply(profile, text);
+  if (r.status !== 200) return { error: fail(r.status, r.code ?? "bad_request", r.code ?? "bad_request") };
+  return { frames: r.frames };
+}
+
 /** Overview events for the SSE stream of one session. */
 export function streamOverviews(visible: Set<string>): { profile: string; overview: unknown }[] {
   const now = Date.now();
   return PROFILES.filter((p) => visible.has(p.name)).map((p) => ({
     profile: p.name,
-    overview: buildOverview(store.get(p.name) as ProfileData, now, wobble()),
+    overview: withKill(buildOverview(store.get(p.name) as ProfileData, now, wobble())),
   }));
 }
 

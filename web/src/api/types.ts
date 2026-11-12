@@ -21,7 +21,7 @@ export interface ApiOk<T> {
 }
 export interface ApiErrorBody {
   ok: false;
-  error: { code: string; message?: string };
+  error: { code: string; message?: string; details?: unknown };
 }
 
 export type AuthMode = "tailnet" | "token";

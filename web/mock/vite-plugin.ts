@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import { handleMock, logStreamTick, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
+import { CHAT_PATH, chatRoute, handleMock, logStreamTick, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -22,6 +22,7 @@ function toMock(req: IncomingMessage, body: string | null): MockRequest {
     cookie: req.headers.cookie ?? null,
     body,
     contentType: req.headers["content-type"] ?? null,
+    headers: Object.fromEntries(Object.entries(req.headers).map(([k, v]) => [k.toLowerCase(), Array.isArray(v) ? v.join(", ") : (v ?? "")])),
   };
 }
 
@@ -70,6 +71,27 @@ function stream(req: IncomingMessage, res: ServerResponse): void {
   });
 }
 
+function chat(req: IncomingMessage, res: ServerResponse, body: string): void {
+  const r = chatRoute(toMock(req, body || null));
+  if ("error" in r) {
+    res.writeHead(r.error.status, r.error.headers).end(JSON.stringify(r.error.body));
+    return;
+  }
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+  let i = 0;
+  const timer = setInterval(() => {
+    const frame = r.frames[i];
+    if (frame === undefined) {
+      clearInterval(timer);
+      res.end();
+      return;
+    }
+    res.write(frame);
+    i += 1;
+  }, 90);
+  req.on("close", () => clearInterval(timer));
+}
+
 function middleware(csp: boolean): Connect.NextHandleFunction {
   return (req, res, next) => {
     const url = req.url ?? "";
@@ -81,6 +103,10 @@ function middleware(csp: boolean): Connect.NextHandleFunction {
     }
     if (url.startsWith("/api/v1/stream")) {
       stream(req, res);
+      return;
+    }
+    if (req.method === "POST" && CHAT_PATH.test(url.split("?")[0] ?? "")) {
+      void readBody(req).then((body) => chat(req, res, body));
       return;
     }
     void readBody(req).then((body) => {

@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import { Route, Routes, useLocation, useNavigate } from "react-router";
 import { api } from "../api/endpoints";
+import { useActions } from "../actions/ActionsProvider";
 import { useSession } from "../api/queries";
 import { s } from "../i18n";
 import { Skeleton } from "../ui/States";
@@ -70,6 +71,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
   const queryClient = useQueryClient();
   const [palette, setPalette] = useState<{ open: boolean; query: string }>({ open: false, query: "" });
   const [help, setHelp] = useState(false);
+  const actions = useActions();
 
   const openPalette = useCallback((query = "") => setPalette({ open: true, query }), []);
   const goView = useCallback(
@@ -113,6 +115,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
       })),
       { id: "scanlines", group: s.palette.theme, label: `${s.palette.scanlines}: ${prefs.scanlines ? "on" : "off"}`, run: () => update({ scanlines: !prefs.scanlines }) },
       { id: "rail", group: s.palette.go, label: s.palette.rail, hint: "[", run: () => update({ railCollapsed: !prefs.railCollapsed }) },
+      ...(current ? [{ id: "kill", group: s.palette.act, label: `${s.palette.kill} · ${current}`, hint: "K", run: () => actions.kill(current) }] : []),
       { id: "help", group: s.palette.go, label: s.palette.help, hint: "?", run: () => setHelp(true) },
       // Tailnet mode has no login, so nothing to add or log out of.
       ...(tokenAuth
@@ -122,7 +125,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
           ]
         : []),
     ],
-    [current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update, tokenAuth],
+    [actions, current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update, tokenAuth],
   );
 
   useGlobalKeys({
@@ -134,6 +137,9 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
     theme: toggleTheme,
     filter: focusFilter,
     rail: () => update({ railCollapsed: !prefs.railCollapsed }),
+    kill: () => {
+      if (current) actions.kill(current);
+    },
   });
 
   const ctx = useMemo(() => ({ current, all: profiles, pollS, select }), [current, profiles, pollS, select]);

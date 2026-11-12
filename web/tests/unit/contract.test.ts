@@ -37,6 +37,9 @@ const ROUTES: Record<string, string> = {
   candles: "/api/v1/profiles/demo/candles?symbol=BTC/USDT&timeframe=1h",
 };
 
+/** U3 session keys are checked against the U3 fixtures (contract-u3.test.ts). */
+const notU3 = (diff: string[]) => diff.filter((d) => !/^\$\.data\.(identity|can_act|can_act_code)\b/.test(d));
+
 describe("mock API matches the U1 contract fixtures", () => {
   let cookie = "";
   beforeEach(() => {
@@ -53,7 +56,7 @@ describe("mock API matches the U1 contract fixtures", () => {
       const fixture = JSON.parse(readFileSync(join(DIR, `${name}.json`), "utf8")) as unknown;
       const res: MockResponse = handleMock({ method: "GET", url, cookie });
       expect(res.status).toBe(200);
-      expect(shapeDiff(fixture, res.body)).toEqual([]);
+      expect(notU3(shapeDiff(fixture, res.body))).toEqual([]);
     });
   }
 
@@ -61,7 +64,7 @@ describe("mock API matches the U1 contract fixtures", () => {
     const session = JSON.parse(readFileSync(join(DIR, "session_tailnet.json"), "utf8")) as unknown;
     const s1 = handleMock({ method: "GET", url: "/api/v1/session", cookie: "taos_auth=tailnet" });
     expect(s1.status).toBe(200);
-    expect(shapeDiff(session, s1.body)).toEqual([]);
+    expect(notU3(shapeDiff(session, s1.body))).toEqual([]);
     const refused = JSON.parse(readFileSync(join(DIR, "login_tailnet.json"), "utf8")) as unknown;
     const l = handleMock({ method: "POST", url: "/api/v1/login", cookie: "taos_auth=tailnet", body: "{}", contentType: "application/json" });
     expect(l.status).toBe(409);

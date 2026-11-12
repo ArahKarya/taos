@@ -6,13 +6,16 @@ export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly retryAfterS: number | null;
+  /** Structured extras some errors carry (U3: e.g. `until` of a resume rule). */
+  readonly details: Record<string, unknown> | null;
 
-  constructor(status: number, code: string, message: string, retryAfterS: number | null = null) {
+  constructor(status: number, code: string, message: string, retryAfterS: number | null = null, details: Record<string, unknown> | null = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
     this.retryAfterS = retryAfterS;
+    this.details = details;
   }
 
   get isUnauthorized(): boolean {
@@ -82,13 +85,19 @@ const BUSY_MAX_WAIT_S = 5;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<Result<T>> {
+export interface RequestOptions {
+  /** Quietly retry 503 `busy`. Off for write actions: a retry there is the operator's call. */
+  retryBusy?: boolean;
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, opts: RequestOptions = {}): Promise<Result<T>> {
+  const retryBusy = opts.retryBusy ?? true;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await requestOnce<T>(path, init);
     } catch (error) {
       const busy = error instanceof ApiError && error.status === 503 && error.code === "busy";
-      if (!busy || attempt >= BUSY_RETRIES) throw error;
+      if (!busy || !retryBusy || attempt >= BUSY_RETRIES) throw error;
       // Retry-After (1 s from the server) doubled per attempt, capped: no error flashes meanwhile.
       const waitS = Math.min((error.retryAfterS ?? 1) * 2 ** attempt, BUSY_MAX_WAIT_S);
       await sleep(waitS * 1000);
@@ -113,9 +122,13 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
   }
   const code = isEnvelope(body) && !body.ok ? body.error.code : res.status === 421 ? "host" : "internal";
   const message = isEnvelope(body) && !body.ok ? (body.error.message ?? code) : res.statusText;
-  const error = new ApiError(res.status, code, message, retryAfter(res));
+  const rawDetails = isEnvelope(body) && !body.ok ? body.error.details : undefined;
+  const details = typeof rawDetails === "object" && rawDetails !== null ? (rawDetails as Record<string, unknown>) : null;
+  const error = new ApiError(res.status, code, message, retryAfter(res), details);
   if (error.isUnauthorized) emitUnauthorized();
-  if (error.status === 403 && !AUTH_ROUTES.includes(path)) for (const l of forbiddenListeners) l(error);
+  // A refused action (403 from the action rules) is an outcome to show, not "device not allowed".
+  const isAction = path.includes("/actions/");
+  if (error.status === 403 && !AUTH_ROUTES.includes(path) && !isAction) for (const l of forbiddenListeners) l(error);
   throw error;
 }
 

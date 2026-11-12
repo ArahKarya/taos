@@ -1,0 +1,173 @@
+/* U3: confirmation dialogs, action buttons, prompt fields, operator chat. Same cell grid. */
+
+/* ---------- action buttons: colour by risk direction, text always says what happens ---------- */
+.btn-danger {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: var(--danger-bg);
+  font-weight: 700;
+}
+.btn-danger:hover {
+  color: var(--danger-ink);
+  border-color: var(--bright);
+}
+.btn-warn {
+  background: var(--warn);
+  color: var(--warn-ink);
+  border-color: var(--warn);
+  font-weight: 700;
+}
+.btn-warn:hover {
+  color: var(--warn-ink);
+  border-color: var(--bright);
+}
+.btn-outline-danger {
+  border-color: var(--danger-bg);
+  color: var(--loss);
+  font-weight: 700;
+}
+.btn-outline-danger:hover {
+  background: var(--danger-bg);
+  color: var(--danger-ink);
+  border-color: var(--danger-bg);
+}
+.btn-sm {
+  min-height: 1.6lh;
+}
+@media (pointer: coarse) {
+  .btn,
+  .btn-sm {
+    min-height: 2.6lh;
+  }
+}
+.btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* ---------- confirmation dialog ---------- */
+dialog.action-dialog {
+  max-width: min(76ch, calc(100vw - 2ch));
+  max-height: calc(100dvh - 4lh);
+  overflow-y: auto;
+  margin-top: 6vh;
+}
+dialog.action-dialog[data-risk="reduce"] {
+  border-color: var(--danger-bg);
+}
+dialog.action-dialog[data-risk="increase"] {
+  border-color: var(--warn);
+}
+dialog.action-dialog .pane-title {
+  position: sticky;
+  top: 0;
+}
+@media (max-width: 39.99rem) {
+  dialog.action-dialog {
+    margin: 1lh auto auto;
+    max-height: calc(100dvh - 2lh);
+  }
+}
+
+/* `> _` prompt input, as in the palette */
+.prompt-field {
+  display: flex;
+  align-items: center;
+  gap: 1ch;
+  border-bottom: 1px solid var(--line-strong);
+  min-height: 2lh;
+}
+.prompt-field:focus-within {
+  border-bottom-color: var(--pri);
+}
+.prompt-field[data-ok="true"] {
+  border-bottom-color: var(--profit);
+}
+.prompt-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
+  color: var(--bright);
+  caret-color: var(--pri);
+  outline: none;
+}
+.prompt-input:focus-visible {
+  outline: none;
+}
+/* 16px minimum on touch so iOS does not zoom the page when the field gets focus */
+@media (pointer: coarse) {
+  .prompt-input,
+  .chat-input,
+  input.tui-input,
+  select.tui-input {
+    font-size: max(1em, 16px);
+  }
+}
+
+.kill-seg:hover .underline {
+  color: var(--bright);
+}
+
+/* ---------- operator chat ---------- */
+.chat-log {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5lh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  max-height: min(60dvh, 40lh);
+  min-height: 12lh;
+  padding-right: 1ch;
+}
+.chat-msg {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.chat-msg[data-role="operator"] .chat-text {
+  color: var(--bright);
+}
+.chat-msg[data-role="system"] .chat-text {
+  color: var(--muted);
+}
+.chat-who {
+  color: var(--muted);
+}
+.chat-msg[data-role="agent"] .chat-who {
+  color: var(--pri);
+}
+.chat-compose {
+  display: flex;
+  align-items: flex-end;
+  gap: 1ch;
+  border-top: 1px solid var(--line);
+  padding-top: 0.25lh;
+}
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  resize: none;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  background: transparent;
+  color: var(--bright);
+  caret-color: var(--pri);
+  font: inherit;
+  padding: 0;
+  min-height: 2lh;
+  max-height: 8lh;
+  outline: none;
+  field-sizing: content;
+}
+.chat-input:focus {
+  border-bottom-color: var(--pri);
+}
+
+/* ---------- backtest progress ---------- */
+.result-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(22ch, 1fr));
+  gap: 0 2ch;
+}
