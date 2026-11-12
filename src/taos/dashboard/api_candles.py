@@ -14,6 +14,7 @@ from taos.dashboard.apijson import ApiError, dec, iso
 from taos.dashboard.daemon import DaemonReader, DaemonReadError
 from taos.marketdata.source import TIMEFRAMES
 from taos.runtime import running_pid
+from taos.skills.loader import load_strategies
 
 CANDLE_TTL_S = 10
 MAX_CANDLES = 1000
@@ -37,7 +38,29 @@ def _params(ctx: ProfileContext) -> tuple[str, str, int, str | None]:
     if timeframe is None or timeframe not in TIMEFRAMES:
         raise ApiError(400, "bad_request", f"timeframe must be one of {', '.join(TIMEFRAMES)}")
     limit = ctx.query.limit(default=200, maximum=MAX_CANDLES)
-    return symbol, timeframe, limit, ctx.query.text("venue")
+    venue = ctx.query.text("venue")
+    # B58: hanya simbol/venue yang dikenal profil ini; peer tidak bisa memaksa daemon memindai
+    # kombinasi acak di cache (setiap kombinasi asing ditolak sebelum RPC).
+    if symbol not in known_symbols(ctx):
+        raise ApiError(
+            400, "bad_request", "symbol is not in this profile's allowlist or strategies"
+        )
+    if venue is not None and venue not in known_venues(ctx):
+        raise ApiError(400, "bad_request", "venue is not configured in this profile")
+    return symbol, timeframe, limit, venue
+
+
+def known_symbols(ctx: ProfileContext) -> set[str]:
+    found = {s for symbols in ctx.config.risk.allowlist.values() for s in symbols}
+    found.update(s for strategy in load_strategies(ctx.paths.skills).strategies
+                 for s in strategy.spec.symbols)  # fmt: skip
+    return found
+
+
+def known_venues(ctx: ProfileContext) -> set[str]:
+    found = set(ctx.config.venues) | set(ctx.config.risk.allowlist)
+    found.update(v.exchange for v in ctx.config.venues.values() if v.exchange)
+    return found
 
 
 def _plain(value: Any) -> str:

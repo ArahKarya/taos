@@ -14,6 +14,7 @@ from taos.marketdata.source import TIMEFRAMES, timeframe_delta
 from taos.runtime import TradingRuntime
 
 MAX_CANDLES = 1000
+CACHE_LOCK_TIMEOUT_S = 1.0
 DEFAULT_CANDLES = 200
 _MAX_SYMBOL = 64
 
@@ -70,7 +71,13 @@ def candles(
         raise ValueError("candle cache is not available in this daemon")
     step = timeframe_delta(timeframe)
     end = clock().astimezone(UTC)
-    rows = runtime.cache.candles(venue, symbol, timeframe, end - step * (limit + 1), end)
+    try:
+        rows = runtime.cache.candles(
+            venue, symbol, timeframe, end - step * (limit + 1), end,
+            lock_timeout_s=CACHE_LOCK_TIMEOUT_S,
+        )  # fmt: skip
+    except TimeoutError:
+        raise ValueError("candle cache busy; try again") from None
     closed = [c for c in rows if c.closed and c.open_time + step <= end][-limit:]
     return {
         "venue": venue,

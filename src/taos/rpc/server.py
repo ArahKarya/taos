@@ -24,6 +24,10 @@ MAX_CONNECTIONS = 8
 # Handler panic menutup posisi di venue: tunggu sampai selesai sebelum runtime ditutup. Satu
 # tenggat total, di bawah TimeoutStopSec systemd (60 s) agar shutdown tidak di-SIGKILL.
 DRAIN_TIMEOUT_S = 20
+# B58: metode baca dashboard (cache candle, salinan quote) paling banyak sekian sekaligus, agar
+# `status`/`kill`/`panic` selalu punya slot walau bacaan UI tersendat.
+READ_METHODS = frozenset({"market", "candles"})
+MAX_READ_HANDLERS = 2
 
 Handler = Callable[[dict[str, object]], object]
 
@@ -44,6 +48,7 @@ class RpcServer:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        self._read_slots = threading.BoundedSemaphore(MAX_READ_HANDLERS)
         self._workers: set[threading.Thread] = set()
         self._workers_lock = threading.Lock()
 
@@ -125,12 +130,22 @@ class RpcServer:
             handler = self._handlers.get(method)
             if handler is None:
                 raise ProtocolError(f"unknown method {method!r}")
+            if method in READ_METHODS:
+                return self._limited(handler, params)
             return {"ok": True, "result": handler(params)}
         except (ProtocolError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
         except Exception:
             _log.exception("rpc handler failed")
             return {"ok": False, "error": "internal error; see the daemon log"}
+
+    def _limited(self, handler: Handler, params: dict[str, object]) -> dict[str, object]:
+        if not self._read_slots.acquire(blocking=False):
+            return {"ok": False, "error": "daemon busy (read limit); try again"}
+        try:
+            return {"ok": True, "result": handler(params)}
+        finally:
+            self._read_slots.release()
 
     @staticmethod
     def _reply(conn: socket.socket, message: dict[str, object]) -> None:

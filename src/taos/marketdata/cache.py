@@ -88,14 +88,27 @@ class MarketCache:
             self._conn.executemany(_INSERT, rows)
         return len(rows)
 
-    def candles(
-        self, venue: str, symbol: str, timeframe: str, start: datetime, end: datetime
+    def candles(  # noqa: PLR0913 - rentang query + batas tunggu lock
+        self,
+        venue: str,
+        symbol: str,
+        timeframe: str,
+        start: datetime,
+        end: datetime,
+        *,
+        lock_timeout_s: float | None = None,
     ) -> list[Candle]:
-        """Candle dengan `start <= open_time < end`, urut waktu."""
-        with self._lock:
+        """Candle dengan `start <= open_time < end`, urut waktu. `lock_timeout_s`: pembaca yang
+        tidak boleh menunggu penulis (RPC dashboard) gagal cepat dengan `TimeoutError`."""
+        timeout = -1 if lock_timeout_s is None else lock_timeout_s
+        if not self._lock.acquire(timeout=timeout):
+            raise TimeoutError("candle cache is busy")
+        try:
             rows = self._conn.execute(
                 _SELECT_RANGE, [venue, symbol, timeframe, _ms(start), _ms(end)]
             ).fetchall()
+        finally:
+            self._lock.release()
         return [Candle(r[0], r[1], r[2], _dt(r[3]), r[4], r[5], r[6], r[7], r[8]) for r in rows]
 
     def missing_ranges(
