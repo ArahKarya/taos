@@ -205,7 +205,7 @@ def _transient_failure() -> tuple[bool, str]:
     applied = data(action(OPERATOR, PROFILE, "settings-apply", body)).get("result_code")
     before = _rollbacks()
     logs = ROOT / "logs"
-    mode = logs.stat().st_mode & 0o777
+    mode = logs.stat().st_mode & 0o7777  # setgid (2750, grup taos-ui) ikut dipulihkan
     restarts = int(_show("NRestarts") or 0)
     pid = _show("MainPID")
     try:
