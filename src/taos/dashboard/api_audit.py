@@ -159,6 +159,8 @@ def _web_action(row: Row) -> Json:
         "node_id": text(node_id), "peer": text(peer), "detail": safe_text(detail),
     }  # fmt: skip
     summary = _WEB_CODES.get(str(status), "web_action_failed")
+    if code == "refusals_suppressed":  # review M3: baris agregat banjir penolakan
+        summary = "web_action_refusals_suppressed"
     return _item("web_action", summary, f"web:{login or '-'}", ("ui_action", aid), fields=fields)
 
 
