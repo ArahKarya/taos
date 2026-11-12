@@ -33,7 +33,7 @@ kode deterministik memutuskan.**
 
 ```bash
 uv sync                      # pasang dependensi
-uv run pytest -q -n auto     # semua test, paralel (pytest-xdist): ~2 menit, serial ~6-7 menit
+uv run pytest -q -n auto     # semua test, paralel (pytest-xdist, worksteal): ~1-2 menit, serial ~6-7 menit
 uv run pytest -q -n auto --cov  # + coverage; data tiap worker digabung otomatis
 uv run pytest                # semua test, serial: untuk debug (urutan & output deterministik)
 uv run pytest tests/unit -q  # cepat

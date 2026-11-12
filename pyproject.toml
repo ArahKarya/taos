@@ -81,7 +81,11 @@ venv = ".venv"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not network"]
+# --dist=worksteal hanya berlaku bila -n dipakai (serial tidak terpengaruh). Durasi test sangat
+# timpang (beberapa test integrasi 10-20 s): `load` membagi di depan sehingga satu worker sering
+# kebagian ekor panjang; worksteal memindahkan test yang belum jalan ke worker yang menganggur
+# (-n 6 di Mac M-series: ~63 s vs 82-120 s).
+addopts = ["-ra", "--strict-markers", "--strict-config", "-m", "not network", "--dist=worksteal"]
 markers = [
     "network: hits a real network (Solana devnet); skipped by default, run with -m network",
 ]
