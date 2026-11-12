@@ -52,6 +52,17 @@ def dir_mode(directory: Path) -> int:
     return SHARED_DIR if is_shared(directory) else PRIVATE_DIR
 
 
+def set_mode(path: Path, mode: int) -> None:
+    """Izin berkas/folder milik user ini menjadi `mode` tanpa pernah gagal (symlink diabaikan).
+
+    `taos-run@.service` memakai `RestrictSUIDSGID=yes`: chmod yang membawa bit setgid ditolak
+    EPERM (juga bila bit itu sudah ada), dan chmod tanpa bit itu menghapus setgid folder. Jadi
+    folder yang sudah benar tidak di-chmod sama sekali, dan bila tidak bisa ditulis ulang izinnya
+    dibiarkan (provisi root yang memasang setgid; jangan sampai daemon menghapusnya).
+    """
+    _chmod(path, mode)
+
+
 def keep_mode(path: Path, directory: Path) -> None:
     """Setelah berkas ditulis ulang (tmp + replace), izinnya mengikuti folder."""
     _chmod(path, file_mode(directory))

@@ -6,8 +6,9 @@
 - Review M4: rentang <= 365 hari dan <= 3 tahun ke belakang (skema), jumlah candle dibatasi per
   timeframe strategi, dan halaman API publik di anak diberi tempo (`TAOS_BACKTEST_PAGES_PER_S`)
   serta batas halaman (`TAOS_BACKTEST_MAX_PAGES`) agar IP Pi tidak kena batas laju bursa.
-- Paling banyak SATU job per profil; `nice 10`, batas CPU 900 s, wall-clock 1200 s, ruang alamat
-  1,5 GiB, keluaran 256 KiB. Bisa dibatalkan (SIGTERM ke grup proses, SIGKILL setelah 5 s).
+- Paling banyak SATU job per profil; `nice 10`, batas CPU 900 s, wall-clock 1200 s, heap
+  (`RLIMIT_DATA`, dipasang `child_limits`) 1,5 GiB, keluaran 256 KiB. Bisa dibatalkan (SIGTERM
+  ke grup proses, SIGKILL setelah 5 s).
 - Hasil (JSON CLI) disimpan di `backtest_jobs` (state.db) agar UI bisa menampilkannya.
   Job yang tertinggal `queued/running` saat daemon start = `interrupted`.
 """
@@ -76,7 +77,7 @@ def build_argv(profile: str, params: dict[str, object]) -> list[str]:
 
 def limited_argv(argv: Sequence[str]) -> list[str]:
     """Review M5: tanpa `preexec_fn` (kode Python antara fork dan exec di daemon multithread).
-    Batas dipasang oleh interpreter baru (`child_limits`), yang lalu exec perintah aslinya."""
+    Batas dipasang oleh interpreter baru (`child_limits`, heap = RLIMIT_DATA), lalu exec."""
     limits = [str(CPU_LIMIT_S), str(MEMORY_LIMIT), str(NICE)]
     return [sys.executable, "-m", "taos.webactions.child_limits", *limits, "--", *argv]
 

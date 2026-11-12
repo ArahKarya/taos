@@ -1,6 +1,7 @@
 import runpy
 import sys
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -39,3 +40,18 @@ def test_module_is_runnable_with_python_dash_m(
 
     assert exc_info.value.code == 0
     assert capsys.readouterr().out.strip() == f"taos {taos.__version__}"
+
+
+def test_dashboard_check_access_names_taos_home_when_the_profile_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gladi Linux: `sudo -u taos-dash taos dashboard-check-access` (runbook/unit) membuang
+    # TAOS_HOME (sudo env_reset), jadi profil dicari di ~taos-dash/.taos dan SEMUA baris FAIL
+    # seolah pemisahan hak rusak. Kini: satu error jelas yang menyebut TAOS_HOME.
+    monkeypatch.setenv("TAOS_HOME", str(tmp_path / "home"))
+
+    result = runner.invoke(app, ["dashboard-check-access", "--profile", "nope"])
+
+    assert result.exit_code == 1
+    assert "TAOS_HOME" in result.output
+    assert "FAIL" not in result.output

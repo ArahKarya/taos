@@ -86,3 +86,30 @@ def test_sabotage_without_fallback_quiescent_db_is_unreadable(folder: Path) -> N
             conn.execute("SELECT count(*) FROM t").fetchone()
     finally:
         conn.close()
+
+
+def test_quiescent_db_on_a_read_only_mount_falls_back_to_immutable(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Gladi Linux: di dalam sandbox unit dashboard (`ReadOnlyPaths=/var/lib/taos`, EROFS) SQLite
+    # tidak melapor "readonly database" melainkan "unable to open database file" saat -shm tidak
+    # bisa dibuat. Fallback `immutable` tidak terpicu: setiap profil yang daemonnya berhenti
+    # menjawab 503 "trades.db is not readable". EROFS ditiru di tingkat koneksi pertama.
+    db = folder / "trades.db"
+    writer = _writer(db)
+    writer.close()  # daemon berhenti: -wal/-shm dihapus
+    _lock_down(folder)
+    real = sqlite3.connect
+
+    def connect(database: str, *args: object, **kwargs: object) -> sqlite3.Connection:
+        if "immutable=1" not in database:
+            raise sqlite3.OperationalError("unable to open database file")
+        return real(database, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr("taos.dashboard.readonly.sqlite3.connect", connect)
+
+    reader = open_readonly(db)
+    try:
+        assert reader.execute("SELECT count(*) FROM t").fetchone() == (1,)
+    finally:
+        reader.close()

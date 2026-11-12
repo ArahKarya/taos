@@ -1,0 +1,13 @@
+[Unit]
+Description=TAOS rehearsal: fake tailscale0 + client netns + /etc/hosts
+DefaultDependencies=no
+Before=network-online.target rehearsal-tailscaled.service rehearsal-market.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/taos-rehearsal/net-setup.sh
+
+[Install]
+WantedBy=multi-user.target network-online.target

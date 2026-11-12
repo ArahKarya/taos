@@ -152,4 +152,4 @@ for dir in "${DIRS[@]+"${DIRS[@]}"}"; do
 done
 
 say "done ($count profile(s)). Next: systemctl start taos-run@<p>, restart taos-dashboard@<p>;"
-say "verify: sudo -u $DASH_USER /opt/taos/.venv/bin/taos dashboard-check-access --profile <p>"
+say "verify: sudo -u $DASH_USER TAOS_HOME=$TAOS_HOME /opt/taos/.venv/bin/taos dashboard-check-access --profile <p>"

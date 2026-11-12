@@ -1,0 +1,11 @@
+[Unit]
+Description=TAOS rehearsal: fake tailscaled LocalAPI (whois only)
+After=rehearsal-net.service
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/taos-rehearsal/fake_tailscaled.py
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

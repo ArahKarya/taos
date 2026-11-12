@@ -63,7 +63,8 @@ contents or keys), unit `deploy/taos-dashboard@.service` (`User=taos-dash`,
 `SupplementaryGroups=taos-ui`, `ReadOnlyPaths=/var/lib/taos`, `InaccessiblePaths=` for `.env`,
 `rpc.sock` and `market.duckdb`, still `IPAddressDeny=any` + loopback/Tailscale only). Checks:
 `taos doctor --profile <p>` (static permission evaluation for the dashboard user) and
-`sudo -u taos-dash taos dashboard-check-access --profile <p>` (real attempts). See the runbook.
+`sudo -u taos-dash TAOS_HOME=/var/lib/taos taos dashboard-check-access --profile <p>` (real attempts;
+`sudo` drops `TAOS_HOME`, so pass it explicitly). See the runbook.
 
 ### 1.1 The UI socket `<profile>/rpc-ui.sock`
 
@@ -305,7 +306,8 @@ pipeline/runs/{run_id}`. Refusals: `unknown_pipeline`, `pipeline_disabled`, `pip
   walkforward ... --json` as a child process (same CLI code; it never writes the journal; at
   most it fills the closed-candle cache, in memory while the daemon holds `market.duckdb`), at
   most **one job at a time per profile** (`job_running` otherwise), `nice 10`, CPU limit 900 s,
-  wall-clock limit 1200 s, address-space limit 1.5 GiB (Linux), stdout ≤ 256 KiB / stderr ≤
+  wall-clock limit 1200 s, data (heap) limit 1.5 GiB (`RLIMIT_DATA`;
+  `RLIMIT_AS` crashes DuckDB), stdout ≤ 256 KiB / stderr ≤
   64 KiB read incrementally. Limits are set by a fresh interpreter that then execs the CLI (no
   `preexec_fn` in the daemon). **Span caps:** `to - from` ≤ 365 days, `from` within the last 3
   years, `to` not in the future (`400 span_too_large` / `bad_request`), and at most 60 000

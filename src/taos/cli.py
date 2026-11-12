@@ -648,6 +648,15 @@ def dashboard_check_access_command(profile: ProfileOption) -> None:
     except ProfileError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(1) from None
+    if not paths.root.is_dir():
+        # `sudo -u taos-dash` membuang TAOS_HOME (env_reset): tanpa ini semua baris FAIL dan
+        # terlihat seperti pemisahan hak yang rusak, padahal profilnya saja tidak ditemukan.
+        typer.echo(
+            f"Error: profile {profile!r} not found at {paths.root}; set TAOS_HOME"
+            f" (e.g. sudo -u taos-dash TAOS_HOME=/var/lib/taos taos dashboard-check-access ...)",
+            err=True,
+        )
+        raise typer.Exit(1)
     findings = probe(paths)
     for finding in findings:
         typer.echo(f"{'ok  ' if finding.ok else 'FAIL'} {finding.name}: {finding.detail}")

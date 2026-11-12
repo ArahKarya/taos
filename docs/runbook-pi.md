@@ -1238,9 +1238,31 @@ sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl start taos-run@binance-live                 # daemon membuat rpc-ui.sock + izin 0640
 sudo systemctl start taos-dashboard@binance-live           # kini sebagai taos-dash
-sudo -u taos-dash /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
-sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
+sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
 ```
+
+`sudo` membuang `TAOS_HOME` (env_reset): tanpa `TAOS_HOME=/var/lib/taos` di baris perintah,
+`dashboard-check-access` dan `doctor` mencari profil di home user tersebut.
+
+**Beberapa profil, satu dashboard.** Config `dashboard:` (bind, port, TLS, operators) harus sama di
+semua profil yang dilayani satu proses, jadi dua instance `taos-dashboard@a` dan
+`taos-dashboard@b` dengan config identik **bentrok** (yang kedua gagal "Address already in use",
+terbukti di gladi Linux). Jalankan SATU instance yang melayani semua profil, dengan
+`InaccessiblePaths` untuk rahasia profil tambahan:
+
+```bash
+sudo systemctl edit taos-dashboard@binance-testnet     # isi drop-in:
+#   [Service]
+#   ExecStart=
+#   ExecStart=/opt/taos/.venv/bin/taos dashboard --profile %i --profile hl-perps-paper
+#   InaccessiblePaths=-/var/lib/taos/profiles/hl-perps-paper/.env -/var/lib/taos/profiles/hl-perps-paper/rpc.sock -/var/lib/taos/profiles/hl-perps-paper/market.duckdb
+sudo systemctl disable --now taos-dashboard@hl-perps-paper   # bila sempat dinyalakan
+sudo systemctl restart taos-dashboard@binance-testnet
+```
+
+Gladi bersih Linux sebelum deploy: `deploy/rehearsal/run.sh` di Mac (lihat
+`deploy/rehearsal/README.md`).
 
 `dashboard-check-access` harus `ok` di semua baris (`.env` EACCES, `rpc.sock` EACCES, folder
 profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.sock` menerima
@@ -1251,8 +1273,19 @@ diubah (hapus/ganti symlink itu dulu); chgrp/chown memakai `-h`. Skrip provisi t
 membaca/mengubah isi `.env` atau kunci (hanya
 `chmod go-rwx`), tidak memberi grup hak tulis apa pun, dan membiarkan `market.duckdb`/`rpc.sock`
 privat. Mode token: `dashboard.token` menjadi milik `taos-dash` (600). Kunci TLS
-(`dashboard.tls_key`) harus milik `taos-dash` (600): `sudo chown taos-dash: /var/lib/taos/tls/*`
-dan sesuaikan hook `deploy/acme/deploy.sh` bila memakai certbot.
+(`dashboard.tls_key`) harus milik `taos-dash` (600) dan foldernya harus bisa dimasuki `taos-dash`
+(folder `/var/lib/taos/tls` dari langkah TLS di atas berizin 700 milik `taos`: dashboard gagal
+start dengan "cannot read TLS certificate ... Permission denied"):
+
+```bash
+sudo chown taos-dash: /var/lib/taos/tls/fullchain.pem /var/lib/taos/tls/privkey.pem
+sudo chmod 755 /var/lib/taos/tls            # kunci tetap 600; sertifikat publik 644
+```
+
+`taos doctor` (sebagai `taos`) lalu menilai kunci untuk `taos-dash` tanpa membacanya; masalah
+TLS dashboard hanya `warn` dan tidak menghentikan `taos-run@`. Bila memakai certbot, jalankan
+hook `deploy/acme/deploy.sh` dengan `TAOS_TLS_OWNER=taos-dash` (mis. `Environment=` di unit
+certbot atau baris `export` di skrip pembungkus hook).
 
 Kenapa SQLite tetap jalan tanpa hak tulis: `-wal`/`-shm` mewarisi izin DB (0640) dan SQLite
 membaca indeks WAL yang hanya-baca di memori; saat daemon berhenti (tanpa `-wal`) dashboard
@@ -1296,7 +1329,7 @@ resume butuh ketik nama profil + alasan, dan mengikuti aturan CLI persis (kill R
 di-resume operator; sesudahnya R15/R16 tidak memasang kill otomatis lagi sampai 00:00 WIB, order
 pembuka tetap ditolak Risk Engine); pause = status `watch` (un-pause hanya membalik pause web yang
 masih berlaku); run pipeline hanya pipeline yang dijadwalkan di config; backtest = proses anak
-`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / 1,5 GiB,
+`taos backtest run|walkforward --json`, satu job per profil, CPU 900 s / wall 1200 s / heap 1,5 GiB,
 bisa dibatalkan, hasil di state `backtest_jobs`, rentang <= 365 hari dan <= 3 tahun ke belakang,
 halaman API publik diberi tempo 2/detik; chat web = chat operator Telegram (desk,
 budget, dan antrean yang sama). Setiap aksi dan penolakan tercatat (Audit, jenis `web_action`).
