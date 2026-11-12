@@ -16,12 +16,12 @@ from taos.dashboard.api_journal import Json, count_open_orders, open_position_ro
 from taos.dashboard.apictx import ProfileContext
 from taos.dashboard.apijson import age_s, dec, iso, safe_text
 from taos.dashboard.daemon import DaemonReader, DaemonReadError
+from taos.dashboard.skills_ro import load_strategies
 from taos.journal.decimal_codec import from_db
 from taos.oms.journal import WIB, OmsJournal
 from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits
 from taos.runtime import running_pid
-from taos.skills.loader import load_strategies
 
 _RECON_VENUES = (
     "WITH RECURSIVE v(name) AS (SELECT MIN(venue) FROM reconciliations"

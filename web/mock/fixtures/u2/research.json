@@ -1,0 +1,37 @@
+{
+  "ok": true,
+  "data": {
+    "channels": [
+      {
+        "name": "github",
+        "tier": "builtin",
+        "actions": ["search", "read"],
+        "domains": ["github.com"],
+        "requires_secrets": [],
+        "optional_secrets": [],
+        "secrets_checked": false,
+        "status": "no_recorded_problem",
+        "cooldown": null,
+        "pauses": []
+      },
+      {
+        "name": "rss",
+        "tier": "builtin",
+        "actions": ["read"],
+        "domains": ["example.com"],
+        "requires_secrets": [],
+        "optional_secrets": [],
+        "secrets_checked": false,
+        "status": "paused",
+        "cooldown": null,
+        "pauses": [{"action": "read", "backend": "http", "code": "timeout", "until": "2026-11-11T05:01:00Z"}]
+      }
+    ],
+    "budget": {"max_calls": 20, "window_minutes": 15, "web_search": false},
+    "state_available": true,
+    "event_feeds": [
+      {"strategy": "momentum", "symbol": "BTC/USDT", "last_attempt_at": "2026-11-11T04:30:00Z", "last_outcome": "ok", "last_event_at": "2026-11-11T04:30:00Z", "last_bias": "bullish"}
+    ]
+  },
+  "meta": {"api_version": "1", "server_time": "2026-11-11T05:00:00Z"}
+}

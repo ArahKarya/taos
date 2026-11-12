@@ -1,0 +1,26 @@
+retry: 5000
+
+id: 1
+event: hello
+data: {"profiles":["demo"],"interval_s":5,"heartbeat_s":15,"max_duration_s":900,"logs":"demo"}
+
+id: 2
+event: overview
+data: {"profile":"demo","overview":{"...":"same object as /overview data"}}
+
+id: 3
+event: log
+data: {"profile":"demo","lines":[{"id":"1835201-48500","ts":"2026-11-11T05:00:01.120000Z","level":"INFO","logger":"taos.scheduler","session":null,"message":"job scan:momentum ok","detail":null,"truncated":false}],"dropped":false,"rotated":false}
+
+id: 4
+event: log
+data: {"profile":"demo","lines":[],"dropped":true,"rotated":false}
+
+id: 5
+event: heartbeat
+data: {"server_time":"2026-11-11T05:00:15Z"}
+
+id: 6
+event: bye
+data: {"reason":"max_duration"}
+

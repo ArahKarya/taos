@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import { handleMock, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
+import { handleMock, logStreamTick, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -41,6 +41,12 @@ function stream(req: IncomingMessage, res: ServerResponse): void {
     res.end('{"ok":false,"error":{"code":"stream_busy","message":"stream cap reached"}}');
     return;
   }
+  const params = new URL(req.url ?? "/", "http://mock.local").searchParams;
+  const logs = params.get("logs");
+  if (logs !== null && !visible.has(logs)) {
+    res.writeHead(404, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"not_found","message":"not found"}}');
+    return;
+  }
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
   let id = 0;
   const send = (event: string, data: unknown) => {
@@ -48,9 +54,12 @@ function stream(req: IncomingMessage, res: ServerResponse): void {
     res.write(`id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
   res.write("retry: 5000\n\n");
-  send("hello", { profiles: [...visible], interval_s: 3, heartbeat_s: 15, max_duration_s: 900 });
+  send("hello", { profiles: [...visible], interval_s: 3, heartbeat_s: 15, max_duration_s: 900, logs });
+  const logTick = logs === null ? null : logStreamTick(logs, { level: params.get("level"), source: params.get("source"), q: params.get("q") });
   const tick = () => {
     for (const ev of streamOverviews(visible)) send("overview", ev);
+    const ev = logTick?.();
+    if (ev && ev.lines.length > 0) send("log", ev);
   };
   tick();
   const overviewTimer = setInterval(tick, 3000);

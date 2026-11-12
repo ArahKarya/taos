@@ -22,6 +22,11 @@ import { SoonView } from "../views/SoonView";
 const TradingView = lazy(() => import("../views/trading/TradingView"));
 const RiskView = lazy(() => import("../views/risk/RiskView"));
 const SystemView = lazy(() => import("../views/system/SystemView"));
+const LogView = lazy(() => import("../views/logs/LogView"));
+const AuditView = lazy(() => import("../views/audit/AuditView"));
+const StrategiesView = lazy(() => import("../views/strategies/StrategiesView"));
+const ResearchView = lazy(() => import("../views/research/ResearchView"));
+const AgentView = lazy(() => import("../views/agents/AgentView"));
 
 interface ShellProps {
   onAddProfile: () => void;
@@ -153,6 +158,11 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
                   <Route path="/trading/:profile?" element={<TradingView />} />
                   <Route path="/risiko/:profile?" element={<RiskView />} />
                   <Route path="/sistem/:profile?" element={<SystemView />} />
+                  <Route path="/log/:profile?" element={<LogView />} />
+                  <Route path="/audit/:profile?" element={<AuditView />} />
+                  <Route path="/strategi/:profile?/:name?" element={<StrategiesView />} />
+                  <Route path="/riset/:profile?" element={<ResearchView />} />
+                  <Route path="/agent/:profile?" element={<AgentView />} />
                   {VIEWS.filter((v) => v.soon).map((v) => (
                     <Route key={v.id} path={v.path} element={<SoonView view={v} />} />
                   ))}

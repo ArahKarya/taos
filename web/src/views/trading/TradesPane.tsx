@@ -9,7 +9,7 @@ import { Pane } from "../../ui/Pane";
 import { Signed } from "../../ui/Signed";
 import { Empty, ErrorState, Skeleton } from "../../ui/States";
 import { Table, type Column } from "../../ui/Table";
-import { LoadMore } from "./DecisionsPane";
+import { LoadMore } from "../../ui/LoadMore";
 import { SideText } from "./PositionsPane";
 
 function duration(t: Trade): string {

@@ -1,0 +1,10 @@
+{
+  "ok": true,
+  "data": {
+    "agent_notes": {"entries": ["BTC spreads widen after 22:00 WIB"], "updated_at": "2026-11-11T03:00:00Z", "truncated": false},
+    "operator_profile": {"entries": ["prefers tight stops on BTC"], "updated_at": "2026-11-10T19:00:00Z", "truncated": false},
+    "proposals": {"pending": 1},
+    "last_review": {"at": "2026-11-11T02:00:00Z", "trades": 10, "status": "done", "detail": "2 notes added"}
+  },
+  "meta": {"api_version": "1", "server_time": "2026-11-11T05:00:00Z"}
+}

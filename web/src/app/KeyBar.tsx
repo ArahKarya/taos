@@ -31,7 +31,7 @@ export function KeyBar(props: KeyBarProps) {
   return (
     <footer className="keybar hidden md:block" aria-label="Pintasan tombol">
       <div className="flex flex-wrap items-center gap-x-2 px-1 leading-[1.7]">
-        <Hint k="1-4" label={s.keys.views} />
+        <Hint k="0-9" label={s.keys.views} />
         <Hint k="j/k" label={s.keys.rows} />
         <Hint k="Enter" label={s.keys.open} />
         <Hint k="/" label={s.keys.filter} onClick={props.onFilter} />
@@ -49,7 +49,7 @@ export function KeyBar(props: KeyBarProps) {
 /** Phone: the key bar becomes a tab bar; nothing depends on a hardware keyboard. */
 export function MobileTabs({ onMore }: { onMore: () => void }) {
   const { current } = useCurrentProfile();
-  const tabs = VIEWS.filter((v) => !v.soon);
+  const tabs = VIEWS.filter((v) => v.tab);
   return (
     <nav aria-label={s.nav.main} className="keybar fixed inset-x-0 bottom-0 z-20 pb-[env(safe-area-inset-bottom)] md:hidden">
       <ul className="m-0 grid list-none grid-cols-5 p-0">

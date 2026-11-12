@@ -344,6 +344,21 @@ function pipeline(now: number): Pipeline {
           { id: "k3", key: "final", kind: "synthesis", status: "done", attempts: 1, max_attempts: 3, error: null },
         ],
       },
+      {
+        id: "r-202",
+        name: "scan-brief",
+        trigger: "cli:2026-11-10T08:00",
+        status: "done",
+        created_at: iso(now - 26 * HOUR),
+        counts: { done: 5 },
+        tasks: [
+          { id: "k1", key: "scan", kind: "market_scan", status: "done", attempts: 1, max_attempts: 3, error: null },
+          { id: "k2", key: "btc", kind: "analyst_brief", status: "done", attempts: 1, max_attempts: 3, error: null },
+          { id: "k3", key: "eth", kind: "analyst_brief", status: "done", attempts: 2, max_attempts: 3, error: null },
+          { id: "k4", key: "sol", kind: "analyst_brief", status: "done", attempts: 1, max_attempts: 3, error: null },
+          { id: "k5", key: "final", kind: "synthesis", status: "done", attempts: 1, max_attempts: 3, error: null },
+        ],
+      },
     ],
     breakers: [{ kind: "analyst_brief", state: "half_open", until: iso(now + 40 * MIN) }],
     proposal: { text: "Watch BTC; wait for a retest of the prior range high before adding exposure.", run_id: "r-202", at: iso(now - 26 * HOUR), label: "usulan, bukan order" },
@@ -373,7 +388,7 @@ function llm(def: ProfileDef, now: number): LlmCosts {
     ],
     by_task: [
       { task: "scan", cost_usd: dec(total.times("0.48"), 4), calls: Math.round(calls * 0.6) },
-      { task: "analyst_brief", cost_usd: dec(total.times("0.37"), 4), calls: Math.round(calls * 0.25) },
+      { task: "pipeline", cost_usd: dec(total.times("0.37"), 4), calls: Math.round(calls * 0.25) },
       { task: "monitor", cost_usd: dec(total.times("0.15"), 4), calls: Math.round(calls * 0.15) },
     ],
   };

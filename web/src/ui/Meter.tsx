@@ -30,13 +30,15 @@ interface MeterProps {
   cells?: number;
   /** Text after the bar; defaults to "used% / limit%" style supplied by the caller. */
   caption?: string;
+  /** "usage" (default): calm → warning → danger as it fills. "neutral": one colour (e.g. confidence, where full is not bad). */
+  tone?: "usage" | "neutral";
 }
 
 /** `[██████░░░░] 62%`, exposed to assistive tech as a meter. */
-export function Meter({ used, limit, label, cells = 20, caption }: MeterProps) {
+export function Meter({ used, limit, label, cells = 20, caption, tone = "usage" }: MeterProps) {
   const pct = usagePct(used, limit);
   const width = pct === null ? null : widthPct(pct);
-  const level = meterLevel(pct === null ? null : Number(pct.toFixed(2)));
+  const level = tone === "neutral" ? "none" : meterLevel(pct === null ? null : Number(pct.toFixed(2)));
   const bar = blocks(width ?? 0, cells);
   const pctText = pct === null ? "-" : fmtPct(pct.toFixed(), 0);
   return (
@@ -51,7 +53,7 @@ export function Meter({ used, limit, label, cells = 20, caption }: MeterProps) {
     >
       <span aria-hidden="true">
         <span className="text-muted">[</span>
-        <span className={LEVEL_CLASS[level]}>{bar.full}</span>
+        <span className={tone === "neutral" ? "text-pri" : LEVEL_CLASS[level]}>{bar.full}</span>
         <span className="text-line-strong meter-empty">{bar.empty}</span>
         <span className="text-muted">]</span>
       </span>

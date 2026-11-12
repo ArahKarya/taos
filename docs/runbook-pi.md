@@ -1204,6 +1204,18 @@ sekaligus + cache singkat, jadi `taos kill` tetap terlayani. Daemon mati = `unav
 angka karangan. Migrasi trades `0012` menambah indeks waktu untuk daftar API; jalankan `taos run`
 sekali setelah upgrade (dashboard menolak DB yang belum dimigrasi).
 
+**Layar U2 (B59, tetap hanya-baca; kontrak `docs/specs/U2-ui-api.md`).** Logs, Audit, detail
+Strategi, Riset & Pipeline, dan Agent. **Log** dibaca dari berkas profil sendiri
+`<profil>/logs/taos.log` (+ cadangan rotasi `.1`..`.5`), bukan journald: dashboard berjalan sebagai
+user `taos` yang sama sehingga tidak perlu grup `systemd-journal` atau perubahan sandbox unit.
+Berkas dibuka `O_RDONLY|O_NOFOLLOW` (symlink ditolak), tiap baris disensor ulang, panjang dan total
+byte dibatasi; ekor langsung lewat stream SSE yang sama (`/api/v1/stream?logs=<profil>`, kuota
+stream U1). Keluaran yang tidak lewat logging Python (crash sebelum logging dipasang, pesan systemd)
+tetap hanya di `journalctl -u taos-run@<profil>`. Migrasi trades `0013` dan state `0013` menambah
+indeks untuk feed audit, event, dan sesi agent: setelah upgrade jalankan `taos run` sekali (sampai
+itu API journal menjawab `503 unavailable`; layar Logs tetap jalan karena tidak membaca DB). Tidak
+ada metode RPC baru. Hasil backtest tidak disimpan proyek, jadi UI tidak menampilkannya.
+
 ### Papan pipeline multi-agent (F8, B49)
 
 Papan tugas di `state.db` (migrasi `0010_pipeline`) menjalankan DAG kecil: pindaian pasar

@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
 
-from taos.obs.logging import redact
+from taos.obs.redaction import redact_log
 
 API_VERSION = "1"
 JSON_TYPE = "application/json; charset=utf-8"
@@ -44,8 +44,41 @@ def dec(value: Decimal | None) -> str | None:
     return text
 
 
-_ABSOLUTE_PATH = re.compile(r"(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
+# Path absolut berdiri sendiri; bagian path URL (`https://host/a/b`) tidak disentuh agar URL
+# tetap terbaca (kredensial di URL tetap disensor `redact`).
+_ABSOLUTE_PATH = re.compile(r"(?<![\w:/.~-])(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
 MAX_TEXT = 4000
+REDACTED_TEXT = "***"
+# Karakter yang bisa menjadi bagian token/kunci (ekor/kepala potongan dibuang).
+_TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=.~:%")
+
+
+def _token_run_end(text: str) -> int:
+    """Panjang deretan karakter token di awal `text` (loop: linear, tanpa backtracking regex)."""
+    for index, char in enumerate(text):
+        if char not in _TOKEN_CHARS:
+            return index
+    return len(text)
+
+
+def clip_raw(text: str, limit: int) -> str:
+    """Potong teks mentah SEBELUM redaksi tanpa menyisakan potongan rahasia: potongan kunci yang
+    terlalu pendek untuk dikenali pola tidak boleh lolos. Untuk teks yang dipotong, ekor token di
+    titik potong DAN deretan token di kepala (bisa jadi potongan dari teks sebelumnya) dibuang."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    head = _token_run_end(cut)
+    tail = len(cut) - _token_run_end(cut[::-1])
+    if head >= tail:
+        return REDACTED_TEXT  # seluruh potongan satu deretan token
+    return REDACTED_TEXT + cut[head:tail] if head else cut[:tail]
+
+
+def redact_text(text: str) -> str:
+    """Redaksi lengkap teks bebas: path absolut diringkas, lalu redaksi ketat yang sama dengan
+    filter penulis log (`obs.redaction.redact_log`)."""
+    return redact_log(_ABSOLUTE_PATH.sub(r"\1", text))
 
 
 def safe_text(value: object) -> str | None:
@@ -53,8 +86,15 @@ def safe_text(value: object) -> str | None:
     dan path absolut diringkas ke nama berkasnya sebelum dikirim ke browser (B58)."""
     if value is None:
         return None
-    text = _ABSOLUTE_PATH.sub(r"\1", str(value)[:MAX_TEXT])
-    return redact(text)
+    return redact_text(clip_raw(str(value), MAX_TEXT))
+
+
+def safe_clip(value: str, *, raw_limit: int, limit: int) -> tuple[str, bool]:
+    """`safe_text` dengan batas keluaran sendiri; True = teks dipotong."""
+    clipped = clip_raw(value, raw_limit)
+    out = redact_text(clipped)
+    # Memotong SESUDAH redaksi aman: teks yang tersisa sudah tanpa rahasia.
+    return out[:limit], clipped != value or len(out) > limit
 
 
 def iso(value: datetime | str | None) -> str | None:

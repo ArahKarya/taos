@@ -12,9 +12,9 @@ from taos.dashboard.api_journal import Json, Result, Row, num, text
 from taos.dashboard.apictx import ProfileContext, unavailable
 from taos.dashboard.apijson import ApiError, dec, iso
 from taos.dashboard.daemon import DaemonReader, DaemonReadError
+from taos.dashboard.skills_ro import load_strategies
 from taos.marketdata.source import TIMEFRAMES
 from taos.runtime import running_pid
-from taos.skills.loader import load_strategies
 
 CANDLE_TTL_S = 10
 MAX_CANDLES = 1000

@@ -346,11 +346,17 @@ def decision_json(row: Row) -> Json:
     }
 
 
+STRATEGY_CLAUSE = " AND i.strategy_id IN (SELECT id FROM strategies WHERE name = ?)"
+
+
 def decisions(ctx: ProfileContext) -> Result:
     outcome = ctx.query.choice("outcome", ("approved", "rejected", "all"), "all")
-    fields = {"outcome": "r.decision = ?" if outcome != "all" else "1 = 1"}
-    scope = f"decisions:{outcome}"
-    params = (outcome,) if outcome != "all" else ()
+    strategy = ctx.query.text("strategy")  # U2: keputusan satu strategi
+    where = "r.decision = ?" if outcome != "all" else "1 = 1"
+    fields = {"outcome": where + (STRATEGY_CLAUSE if strategy else "")}
+    # Cursor lama tanpa filter strategi tetap sah: scope hanya bertambah saat filter dipakai.
+    scope = f"decisions:{outcome}" + (f":{strategy}" if strategy else "")
+    params = (*((outcome,) if outcome != "all" else ()), *((strategy,) if strategy else ()))
     rows, limit = keyset(
         ctx, scope, DECISIONS_SQL, fields=fields, params=params, clause=_DECISION_CURSOR
     )

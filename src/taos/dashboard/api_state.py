@@ -13,10 +13,10 @@ from taos.dashboard.apictx import ProfileContext, open_db, unavailable
 from taos.dashboard.apijson import dec, iso, safe_text
 from taos.dashboard.board import NOT_CREATED, NOT_MIGRATED, PROPOSAL_MAX
 from taos.dashboard.paging import decode_cursor, paginate
+from taos.dashboard.skills_ro import load_strategies
 from taos.pipeline.codec import loads
 from taos.pipeline.model import PROPOSAL_LABEL
 from taos.pipeline.queries import breakers, run_tasks
-from taos.skills.loader import load_strategies
 
 _JOBS = (
     "SELECT j.name, j.schedule, j.next_run_at, j.updated_at, r.status, r.slot, r.attempts,"
@@ -181,7 +181,7 @@ _LAST_SIGNAL = (
 )
 
 
-def _last_signal(ctx: ProfileContext, name: str) -> Json | None:
+def last_signal(ctx: ProfileContext, name: str) -> Json | None:
     row = ctx.conn.execute(_LAST_SIGNAL, (name,)).fetchone()
     if row is None:
         return None
@@ -213,7 +213,7 @@ def strategies(ctx: ProfileContext) -> Result:
             "venues": list(s.venues),
             "sides": s.sides,
             "leverage": dec(s.leverage),
-            "last_signal": _last_signal(ctx, s.name),
+            "last_signal": last_signal(ctx, s.name),
         }
         for s in page.items
     ]

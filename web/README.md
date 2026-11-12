@@ -1,7 +1,7 @@
-# TAOS web control room (U1)
+# TAOS web control room (U1 + U2)
 
 Read-only monitoring UI for TAOS, served by `taos dashboard` at `/app/`. It reads the
-`/api/v1` contract in `docs/specs/U1-ui-api.md`. The built files are committed in
+`/api/v1` contract in `docs/specs/U1-ui-api.md` and `docs/specs/U2-ui-api.md`. The built files are committed in
 `src/taos/dashboard/webapp/` because the Pi has no Node.
 
 ## Commands
@@ -31,6 +31,9 @@ export TAOS_HOME=/tmp/tu && uv run taos init demo
 uv run taos dashboard --profile demo
 cd web && TAOS_REAL_URL=http://127.0.0.1:18787 pnpm exec playwright test -c playwright.real.config.ts
 # daemon stopped: TAOS_REAL_DAEMON=down; token mode: TAOS_REAL_AUTH=token TAOS_REAL_TOKEN=$(cat …/dashboard.token)
+# U2 data without a running daemon: fill the profile with tests/integration/dashboard/u2_seed.py
+# (seed_u2(paths)) and add TAOS_REAL_SEEDED=1 (its decisions are synthetic rows, not 19-check
+# Risk Engine output)
 ```
 
 Auth (contract §2): the app always starts with `GET /api/v1/session`. In `tailnet` mode there is
@@ -54,7 +57,8 @@ profiles) and `demo-token-paper-only`. Cookie `taos_mock` picks a scenario: `nor
 | `src/i18n/id.ts` | every UI string (Indonesian); add `en.ts` with the same keys later |
 | `src/ui/` | TUI primitives: Pane, Table (stacks on phones), Meter, Tag, Signed, Spark, states |
 | `src/app/` | shell: status line, rail, key bar / tab bar, palette, help, keyboard, login |
-| `src/views/` | Beranda, Trading, Risiko, Sistem, placeholders |
+| `src/views/` | Beranda, Trading, Risiko, Sistem; U2: `logs/`, `audit/`, `strategies/`, `research/`, `agents/` (each a lazy chunk) |
+| `src/api/*U2.ts`, `src/i18n/u2.ts` | U2 types, endpoints, queries and text; imported only by the lazy U2 screens |
 | `mock/` | contract fixtures (copied from `tests/fixtures/ui_api`) + an invented-data mock API |
 
 ## Design notes
@@ -83,6 +87,28 @@ Contrast (WCAG AA, normal text) against the background, computed with the antisl
 | paper `#f3efe4` | 12.5 | 6.2 | 5.3 | 5.2 | 5.7 | 6.0 | 5.6 |
 
 White on the live/kill red `#b3201a`: 6.7.
+
+## U2 screens
+
+- **Log** (`0`, `g l`): history from `GET /logs`, then the `log` events of a second
+  `EventSource` on `/stream?logs=<p>`; if that stream is refused (cap 4 per address) it polls
+  the newest page every 5 s. `tail -f` behaviour: pinned to the bottom until the operator scrolls
+  up, then a sticky "N baris baru" button (`G`). Pause (`f`) keeps receiving into a held queue.
+  Level toggles `d i w e`, source (logger prefix) and text filter are client-side over the buffer.
+  DOM budget: 5000 lines in memory, at most 1000 matching lines rendered, each line
+  `content-visibility: auto` (no virtualiser: wrapped lines on a phone have variable height).
+  Level is always printed as a word; colour only reinforces it.
+- **Audit** (`9`): one feed, translated by `summary_code` (unknown codes get a generic line),
+  day rules in WIB, rows open in place, refs link to the screen that shows the record.
+- **Strategi** (`5`): list + `/strategi/<p>/<name>` detail. The playbook goes through
+  `src/lib/markdown.ts` (own small parser to plain data, rendered as React text: raw HTML shows
+  as text, links are text with the target in `⟨…⟩`, never `<a>`). Overrides are compared with
+  the profile limits from `/risk` (`[KETAT]` = stricter). Backtests: not persisted, says so.
+- **Riset & Pipeline** (`7`): run list + task DAG as an indented tree (`src/lib/dag.ts`), the
+  synthesis proposal boxed as `[USULAN, BUKAN ORDER]`, event classifications with a confidence
+  meter and a live expiry countdown, channel status (never "ready", only "no recorded problem").
+- **Agent** (`6`): session metadata with the delegation tree, memory, pending proposals.
+- **Pengaturan** stays a placeholder (U3).
 
 ## CSP and hosting
 

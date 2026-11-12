@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 from taos.dashboard.api import profile_result
 from taos.dashboard.apictx import Query
 from taos.dashboard.apijson import ApiError, dumps, error_body, iso
+from taos.dashboard.logfile import LogTail
 
 if TYPE_CHECKING:
     from taos.dashboard.app import DashboardApp
@@ -46,6 +47,7 @@ class StreamSession:
     closing: threading.Event
     gone: Callable[[], bool] = lambda: False  # klien menutup koneksi?
     clock: Callable[[], float] = time.monotonic
+    log_tail: tuple[str, LogTail] | None = None  # U2: `?logs=<profil>`
     _next_id: int = 0
 
     def event(self, name: str, data: object) -> None:
@@ -62,13 +64,27 @@ class StreamSession:
             except ApiError as exc:
                 self.event("overview", {"profile": name, **error_body(exc)})
 
+    def _logs(self, profiles: tuple[str, ...]) -> None:
+        if self.log_tail is None or self.log_tail[0] not in profiles:
+            return
+        name, tail = self.log_tail
+        try:
+            batch = tail.poll()
+        except OSError:
+            return  # berkas log tak terbaca sesaat: coba lagi di tick berikutnya
+        if batch.records or batch.dropped or batch.rotated:
+            lines = [r.json() for r in batch.records]
+            self.event("log", {"profile": name, "lines": lines, "dropped": batch.dropped,
+                               "rotated": batch.rotated})  # fmt: skip
+
     def run(self) -> None:
         settings = self.app.stream
         profiles = self.profiles()
         self.write(f"retry: {RETRY_MS}\n\n".encode())
         self.event("hello", {"profiles": list(profiles), "interval_s": settings.interval_s,
                              "heartbeat_s": settings.heartbeat_s,
-                             "max_duration_s": settings.max_duration_s})  # fmt: skip
+                             "max_duration_s": settings.max_duration_s,
+                             "logs": self.log_tail[0] if self.log_tail else None})  # fmt: skip
         start = self.clock()
         next_overview, next_beat = start, start + settings.heartbeat_s
         while True:
@@ -79,6 +95,7 @@ class StreamSession:
             now = self.clock()
             if now >= next_overview:
                 self._overviews(self.profiles())
+                self._logs(self.profiles())
                 next_overview = now + settings.interval_s
             if now >= next_beat:
                 self.event("heartbeat", {"server_time": iso(self.app.clock())})

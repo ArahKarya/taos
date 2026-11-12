@@ -65,6 +65,23 @@ class ProfileContext:
     timeout_s: float
 
 
+@dataclass(frozen=True)
+class ProfileFiles:
+    """Konteks route yang hanya membaca berkas profil (log), tanpa journal dan config."""
+
+    name: str
+    paths: ProfilePaths
+    now: datetime
+    query: Query
+
+
+def open_files(name: str, *, now: datetime, query: Query) -> ProfileFiles:
+    try:
+        return ProfileFiles(name, profile_paths(name), now, query)
+    except ProfileError:
+        raise ApiError(404, "not_found", "not found") from None
+
+
 def _config(paths: ProfilePaths) -> TaosConfig:
     try:
         return load_config(paths.config)

@@ -7,6 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
 const DAEMON = process.env.TAOS_REAL_DAEMON ?? "up";
 const AUTH = process.env.TAOS_REAL_AUTH ?? "tailnet";
 const TOKEN = process.env.TAOS_REAL_TOKEN ?? "";
+/** 1 = the profile was filled by tests/integration/dashboard/u2_seed.py (synthetic journal rows, not Risk Engine output). */
+const SEEDED = process.env.TAOS_REAL_SEEDED === "1";
 const SHOTS = "screenshots/real";
 
 interface Watch {
@@ -84,7 +86,7 @@ test.describe("tailnet mode", () => {
     await row.click();
     await expect(row).toHaveAttribute("aria-expanded", "true");
     const checks = decisions.getByRole("list", { name: "Pemeriksaan" }).first().getByRole("listitem");
-    expect(await checks.count()).toBeGreaterThanOrEqual(19);
+    expect(await checks.count()).toBeGreaterThanOrEqual(SEEDED ? 1 : 19);
 
     // Server-side trade filter: the request carries symbol=.
     const req = page.waitForRequest((r) => r.url().includes("/trades") && r.url().includes("symbol=BTC%2FUSDT"));
@@ -131,7 +133,8 @@ test.describe("tailnet mode", () => {
   });
 
   test("quick reloads and a second tab stay LIVE (no empty responses, no POLL)", async ({ page, context }) => {
-    const w = await watch(page);
+    // Daemon down: the trading chart's candles answer 503 by design (contract U1 §3.16).
+    const w = await watch(page, DAEMON === "down" ? [/503 .*\/candles/, /status of 503/] : []);
     await page.goto("/app/trading/demo");
     for (let i = 0; i < 3; i += 1) await page.reload();
     await expect(page.locator("header.statusline")).toContainText("LIVE", { timeout: 15_000 });
@@ -169,6 +172,77 @@ test.describe("tailnet mode", () => {
     expect(a.status()).toBe(200);
     expect(a.headers()["cache-control"]).toContain("immutable");
     expect(html).not.toMatch(/<base|style="/);
+  });
+});
+
+test.describe("U2 screens (tailnet)", () => {
+  test.skip(AUTH !== "tailnet", "tailnet server only");
+
+  async function noOverflow(page: Page) {
+    const { scroll, width } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+    expect(scroll, "page must not scroll sideways").toBeLessThanOrEqual(width);
+  }
+
+  test("log: history from GET /logs, then the SSE tail with ?logs=", async ({ page }) => {
+    const w = await watch(page);
+    await setAmber(page);
+    const history = page.waitForResponse((r) => /\/api\/v1\/profiles\/demo\/logs/.test(r.url()));
+    const stream = page.waitForResponse((r) => r.url().includes("/api/v1/stream?logs=demo"), { timeout: 15_000 });
+    await page.goto("/app/log/demo");
+    expect((await history).status()).toBe(200);
+    const log = page.getByRole("log", { name: "Log langsung" });
+    const na = page.getByText(/taos.log belum ada/);
+    await expect(log.or(na)).toBeVisible();
+    if (await log.isVisible()) {
+      const res = await stream;
+      expect(res.status()).toBe(200);
+      await expect(page.locator("#log").getByText("[LIVE]")).toBeVisible({ timeout: 15_000 });
+      await page.getByRole("button", { name: /Jeda/ }).click();
+      await expect(page.locator("#log").getByText("[JEDA]")).toBeVisible();
+    }
+    await noOverflow(page);
+    await shoot(page, `07-log-daemon-${DAEMON}`, false);
+    expect(w.problems).toEqual([]);
+  });
+
+  test("audit, strategi (list + detail), riset, agent", async ({ page }) => {
+    // events/pipeline/agent answer 503 when state.db does not exist yet: a designed state.
+    const w = await watch(page, [/503 .*\/(events|agent\/sessions|pipeline\/runs)/, /status of 503/]);
+    await setAmber(page);
+    await page.goto("/app/audit/demo");
+    await expect(page.getByRole("heading", { name: "Jejak audit" })).toBeVisible();
+    await expect(page.locator("#audit button[aria-expanded]").first().or(page.getByText(/Belum ada catatan audit/))).toBeVisible();
+    const row = page.locator("#audit button[aria-expanded]").first();
+    if (await row.isVisible()) await row.click();
+    await noOverflow(page);
+    await shoot(page, `08-audit-daemon-${DAEMON}`);
+
+    await page.goto("/app/strategi/demo");
+    await expect(page.getByRole("heading", { name: "Daftar strategi" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Gagal dimuat" })).toBeVisible();
+    await shoot(page, `09-strategies-daemon-${DAEMON}`);
+    const first = page.locator("#strategies tbody tr").first();
+    if (await first.isVisible()) {
+      await first.click();
+      await expect(page.getByRole("heading", { name: "Playbook" })).toBeVisible();
+      await expect(page.locator("#playbook script, #playbook a")).toHaveCount(0);
+      await expect(page.getByText(/Hasil backtest tidak disimpan/)).toBeVisible();
+      await noOverflow(page);
+      await shoot(page, `10-strategy-detail-daemon-${DAEMON}`);
+    }
+
+    await page.goto("/app/riset/demo");
+    await expect(page.getByRole("heading", { name: "Papan pipeline" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Kanal riset" })).toBeVisible();
+    await noOverflow(page);
+    await shoot(page, `11-research-daemon-${DAEMON}`);
+
+    await page.goto("/app/agent/demo");
+    await expect(page.getByRole("heading", { name: "Sesi agent" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Memori" })).toBeVisible();
+    await noOverflow(page);
+    await shoot(page, `12-agent-daemon-${DAEMON}`);
+    expect(w.problems).toEqual([]);
   });
 });
 

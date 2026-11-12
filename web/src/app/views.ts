@@ -1,6 +1,6 @@
 import { s } from "../i18n";
 
-export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit";
+export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs";
 
 export interface ViewDef {
   id: ViewId;
@@ -11,18 +11,21 @@ export interface ViewDef {
   path: string;
   perProfile: boolean;
   soon: boolean;
+  /** One of the four bottom tabs on a phone (the rest live behind "Lainnya"). */
+  tab?: boolean;
 }
 
 export const VIEWS: readonly ViewDef[] = [
-  { id: "overview", label: s.nav.overview, key: "1", letter: "b", path: "/", perProfile: false, soon: false },
-  { id: "trading", label: s.nav.trading, key: "2", letter: "t", path: "/trading", perProfile: true, soon: false },
-  { id: "risk", label: s.nav.risk, key: "3", letter: "r", path: "/risiko", perProfile: true, soon: false },
-  { id: "system", label: s.nav.system, key: "4", letter: "s", path: "/sistem", perProfile: true, soon: false },
-  { id: "strategies", label: s.nav.strategies, key: "5", letter: "g", path: "/strategi", perProfile: false, soon: true },
-  { id: "agents", label: s.nav.agents, key: "6", letter: "a", path: "/agent", perProfile: false, soon: true },
-  { id: "research", label: s.nav.research, key: "7", letter: "p", path: "/riset", perProfile: false, soon: true },
+  { id: "overview", label: s.nav.overview, key: "1", letter: "b", path: "/", perProfile: false, soon: false, tab: true },
+  { id: "trading", label: s.nav.trading, key: "2", letter: "t", path: "/trading", perProfile: true, soon: false, tab: true },
+  { id: "risk", label: s.nav.risk, key: "3", letter: "r", path: "/risiko", perProfile: true, soon: false, tab: true },
+  { id: "system", label: s.nav.system, key: "4", letter: "s", path: "/sistem", perProfile: true, soon: false, tab: true },
+  { id: "strategies", label: s.nav.strategies, key: "5", letter: "g", path: "/strategi", perProfile: true, soon: false },
+  { id: "agents", label: s.nav.agents, key: "6", letter: "a", path: "/agent", perProfile: true, soon: false },
+  { id: "research", label: s.nav.research, key: "7", letter: "p", path: "/riset", perProfile: true, soon: false },
   { id: "settings", label: s.nav.settings, key: "8", letter: "e", path: "/pengaturan", perProfile: false, soon: true },
-  { id: "audit", label: s.nav.audit, key: "9", letter: "u", path: "/audit", perProfile: false, soon: true },
+  { id: "audit", label: s.nav.audit, key: "9", letter: "u", path: "/audit", perProfile: true, soon: false },
+  { id: "logs", label: s.nav.logs, key: "0", letter: "l", path: "/log", perProfile: true, soon: false },
 ];
 
 export function viewHref(view: ViewDef, profile: string | null): string {
