@@ -22,7 +22,7 @@ from taos.dashboard.daemon import DaemonActionError
 from taos.dashboard.httpresp import Response, api_error, json_response
 from taos.dashboard.identity import Actor
 from taos.dashboard.login import same_origin
-from taos.webactions.schema import SPECS, ValidationError, validate
+from taos.webactions.schema import MAX_BODY, MAX_BODY_FOR, SPECS, ValidationError, validate
 
 if TYPE_CHECKING:
     from taos.dashboard.app import DashboardApp
@@ -30,13 +30,12 @@ if TYPE_CHECKING:
 _log = logging.getLogger("taos.dashboard")
 ACTION_PATH = re.compile(r"^/api/v1/profiles/([^/]{1,64})/actions/([a-z-]{1,32})$")
 ACTION_HEADER = "X-TAOS-Action"
-MAX_BODY = 8192
 _LENGTH = re.compile(r"[0-9]{1,9}")
 # Kode daemon yang punya status HTTP sendiri (bukan 409 `refused` biasa).
 _DAEMON_CODES = {
     "idempotency_conflict": 409, "in_progress": 409, "rate_limited": 429,
     "bad_request": 400, "confirm_mismatch": 400, "reason_required": 400,
-    "mode_not_allowed": 400,
+    "mode_not_allowed": 400, "too_large": 400,
 }  # fmt: skip
 _IDENTITY_CODES = frozenset({
     "token_mode", "identity_unavailable", "tagged_node", "no_operators_configured",
@@ -67,7 +66,7 @@ def handle_action(app: "DashboardApp", path: str, request: ActionRequest) -> Res
         return api_error(ApiError(403, "token_mode", "actions are disabled in token mode"))
     actor = app.actor(request.peer, request.port)
     try:
-        body = _checked_body(request)
+        body = checked_body(request, MAX_BODY_FOR.get(name, MAX_BODY))
         params = _authorized(app, actor, profile, name, body)
     except ApiError as exc:
         _record_refusal(app, profile, name, actor, exc)
@@ -75,7 +74,8 @@ def handle_action(app: "DashboardApp", path: str, request: ActionRequest) -> Res
     return _forward(app, profile, name, params)
 
 
-def _checked_body(request: ActionRequest) -> dict[str, object]:
+def checked_body(request: ActionRequest, limit: int = MAX_BODY) -> dict[str, object]:
+    """Langkah 3-5 U3 §3 (dipakai juga `POST strategies/validate`, U4b)."""
     if not same_origin(request.headers, request.scheme):
         raise ApiError(403, "forbidden", "cross-site requests are refused")
     if (request.headers.get(ACTION_HEADER) or "").strip() != "1":
@@ -88,8 +88,8 @@ def _checked_body(request: ActionRequest) -> dict[str, object]:
     raw = request.headers.get("Content-Length")
     if raw is None or not _LENGTH.fullmatch(raw.strip()):
         raise ApiError(400, "bad_request", "Content-Length is required")
-    if int(raw) > MAX_BODY:
-        raise ApiError(413, "payload_too_large", f"body larger than {MAX_BODY} bytes")
+    if int(raw) > limit:
+        raise ApiError(413, "payload_too_large", f"body larger than {limit} bytes")
     try:
         value = json.loads(request.read_body(int(raw)).decode("utf-8"))
     except (UnicodeDecodeError, ValueError):

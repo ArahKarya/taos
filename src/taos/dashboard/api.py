@@ -28,6 +28,7 @@ from taos.dashboard import (
     api_strategy,
     api_trades,
     api_u3,
+    api_u4,
 )
 from taos.dashboard.api_journal import Json, Result
 from taos.dashboard.apictx import ProfileContext, ProfileFiles, Query, open_files, open_profile
@@ -194,6 +195,9 @@ def profile_result(
     files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
     if files is not None:
         return files(open_files(name, now=now, query=query))
+    if api_u4.is_u4_route(parts):  # U4b (B62): editor strategi
+        with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
+            return api_u4.route(ctx, parts)
     handler = _resolve(parts)
     with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
         return handler(ctx, app)
@@ -210,7 +214,7 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
         items = [_profile_item(p) for p in allowed]
         extra = {"limit": len(items), "next_cursor": None}
         return ApiReply(200, dumps(ok_body(items, now=now, extra=extra)))
-    if 3 <= len(parts) <= 5 and parts[0] == "profiles":
+    if 3 <= len(parts) <= 6 and parts[0] == "profiles":
         if parts[1] not in allowed:
             raise NOT_FOUND  # sama persis dengan profil yang tidak ada
         route = tuple(parts[2:])
