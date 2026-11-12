@@ -1178,6 +1178,25 @@ Sertifikat Let's Encrypt untuk nama yang menunjuk IP privat (Tailscale) hanya bi
 4. `taos doctor --profile <p>` menampilkan `dashboard:tls` (masa berlaku, nama), lalu restart
    dashboard sekali; pembaruan berikutnya terbaca sendiri.
 
+**Cara siap pakai dengan certbot + Cloudflare** (hook ada di `deploy/acme/`; certbot dan timernya
+biasanya sudah terpasang). Token DNS dibaca dari berkas env milik operator, tidak disalin:
+
+```bash
+sudo install -d -m 755 /usr/local/lib/taos-acme
+sudo install -m 755 /opt/taos/deploy/acme/*.sh /usr/local/lib/taos-acme/
+sudo certbot certonly --manual --preferred-challenges dns --key-type ecdsa \
+  --manual-auth-hook /usr/local/lib/taos-acme/cf-auth.sh \
+  --manual-cleanup-hook /usr/local/lib/taos-acme/cf-cleanup.sh \
+  --deploy-hook /usr/local/lib/taos-acme/deploy.sh \
+  -d <nama-host> --non-interactive --agree-tos
+```
+
+Hook tersimpan di konfigurasi renewal, jadi `certbot.timer` memperpanjang sendiri dan hook deploy
+menyalin ulang ke `/var/lib/taos/tls`. Lalu set di `dashboard:` semua profil yang dilayani
+(nilainya harus sama): `tls_cert: /var/lib/taos/tls/fullchain.pem`,
+`tls_key: /var/lib/taos/tls/privkey.pem`. Port 443 butuh `CAP_NET_BIND_SERVICE` (drop-in unit:
+`AmbientCapabilities=` dan `CapabilityBoundingSet=` keduanya `CAP_NET_BIND_SERVICE`).
+
 **Data dari daemon.** Proses dashboard tidak punya internet (`IPAddressDeny=any`). Quote,
 transport data pasar, dan candle grafik diminta ke `taos run` lewat `rpc.sock` dengan dua metode
 baca-saja (`market`, `candles` dari cache `market.duckdb`); paling banyak satu panggilan per profil

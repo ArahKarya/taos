@@ -9,6 +9,7 @@ diam-diam lolos di Linux.
 
 import fcntl
 import ipaddress
+import os
 import socket
 import struct
 import sys
@@ -22,13 +23,27 @@ class InterfaceError(Exception):
     """Alamat bind mode tailnet bukan milik antarmuka Tailscale."""
 
 
+_SYS_NET = "/sys/class/net"
+
+
 def list_ipv4_interfaces() -> dict[str, str] | None:
-    """{nama antarmuka: alamat IPv4}; None = platform ini tidak bisa mendaftar (bukan Linux)."""
+    """{nama antarmuka: alamat IPv4}; None = platform ini tidak bisa mendaftar (bukan Linux).
+
+    Nama antarmuka dibaca dari `/sys/class/net`, bukan `socket.if_nameindex()`: yang terakhir
+    memakai netlink, dan unit systemd dashboard hanya mengizinkan AF_UNIX/AF_INET/AF_INET6
+    (`RestrictAddressFamilies`), sehingga netlink gagal EAFNOSUPPORT dan dashboard tidak start.
+    """
     if not sys.platform.startswith("linux"):
         return None
+    try:
+        names = sorted(os.listdir(_SYS_NET))
+    except OSError as exc:
+        raise InterfaceError(
+            f"cannot list network interfaces ({type(exc).__name__}); refusing tailnet mode"
+        ) from None
     found: dict[str, str] = {}
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-        for _index, name in socket.if_nameindex():
+        for name in names:
             request = struct.pack("256s", name.encode("utf-8")[:15])
             try:
                 reply = fcntl.ioctl(sock.fileno(), _SIOCGIFADDR, request)
