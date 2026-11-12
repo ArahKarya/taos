@@ -109,4 +109,4 @@ while IFS= read -r dir; do
 done < <(profile_dirs "$@")
 
 say "done ($count profile(s)). Next: systemctl restart taos-run@<p> taos-dashboard@<p>;"
-say "verify: sudo -u $DASH_USER /opt/taos/.venv/bin/taos dashboard-check-access --profile <p>"
+say "verify: sudo -u $DASH_USER TAOS_HOME=$TAOS_HOME /opt/taos/.venv/bin/taos dashboard-check-access --profile <p>"

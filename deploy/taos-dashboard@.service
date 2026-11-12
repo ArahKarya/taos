@@ -6,7 +6,7 @@
 #   sudo systemctl daemon-reload
 #   sudo systemctl restart taos-run@<profil>               # daemon membuat rpc-ui.sock (0660)
 #   sudo systemctl enable --now taos-dashboard@<profil>
-#   sudo -u taos-dash /opt/taos/.venv/bin/taos dashboard-check-access --profile <profil>
+#   sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile <profil>
 #
 # Pemisahan hak (U3, B60): dashboard berjalan sebagai `taos-dash` (anggota grup `taos-ui`), BUKAN
 # user daemon `taos`. Ia hanya bisa: membaca config/skills/logs/journal profil (0640, folder 2750

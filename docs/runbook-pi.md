@@ -1237,7 +1237,7 @@ sudo install -m 644 deploy/taos-dashboard@.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl restart taos-run@binance-live               # daemon membuat rpc-ui.sock + izin 0640
 sudo systemctl restart taos-dashboard@binance-live         # kini sebagai taos-dash
-sudo -u taos-dash /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
+sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
 sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
 ```
 

@@ -63,7 +63,8 @@ contents or keys), unit `deploy/taos-dashboard@.service` (`User=taos-dash`,
 `SupplementaryGroups=taos-ui`, `ReadOnlyPaths=/var/lib/taos`, `InaccessiblePaths=` for `.env`,
 `rpc.sock` and `market.duckdb`, still `IPAddressDeny=any` + loopback/Tailscale only). Checks:
 `taos doctor --profile <p>` (static permission evaluation for the dashboard user) and
-`sudo -u taos-dash taos dashboard-check-access --profile <p>` (real attempts). See the runbook.
+`sudo -u taos-dash TAOS_HOME=/var/lib/taos taos dashboard-check-access --profile <p>` (real attempts;
+`sudo` drops `TAOS_HOME`, so pass it explicitly). See the runbook.
 
 ### 1.1 The UI socket `<profile>/rpc-ui.sock`
 

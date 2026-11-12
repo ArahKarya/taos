@@ -78,7 +78,8 @@ def privsep_check(paths: ProfilePaths, who: Principal | None) -> CheckResult:
     return CheckResult(
         "dashboard:privsep", "ok",
         f"{who.name} cannot read .env or reach rpc.sock; journals read-only; rpc-ui.sock reachable",
-        f"verify for real: sudo -u {who.name} taos dashboard-check-access --profile {paths.name}",
+        f"verify for real: sudo -u {who.name} TAOS_HOME={paths.root.parent.parent}"
+        f" taos dashboard-check-access --profile {paths.name}",
     )  # fmt: skip
 
 
