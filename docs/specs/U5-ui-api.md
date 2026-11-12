@@ -50,7 +50,10 @@ Query: `paper` (paper profile to compare with, the CLI's `--paper`), `script` (t
 `--script-profile`), `baselines` (`true`|`false`, default `false`: buy & hold needs a market
 data fetch by the daemon, same as `taos profile promote --baselines`). Profile names are
 `[a-z0-9][a-z0-9_-]{0,63}` (else `400 bad_request`). The dashboard caches the daemon's answer for
-10 s per (profile, query). Fixture `u5/promotion.json`.
+10 s per (profile, query). Review L2: the daemon keeps its own cache **per key** (paper, script,
+baselines; at most 16 keys, oldest dropped first) and evaluates each key fully at most once per
+10 s, so alternating queries cannot force back-to-back evaluations; the dashboard limits `GET
+promotion` to 30 per 60 s **per peer** (`429 rate_limited` with `Retry-After`). Fixture `u5/promotion.json`.
 
 | key | type | notes |
 |---|---|---|

@@ -51,7 +51,8 @@ from taos.webactions.service import Context, Executor
 from taos.webactions.store import Outcome
 
 _log = logging.getLogger("taos.promotion")
-READ_TTL_S = 10.0
+READ_TTL_S = 10.0  # = jeda minimum antar evaluasi penuh per kunci (review L2)
+READ_CACHE_MAX = 16  # kunci (paper, script, baselines) yang diingat; terlama dibuang dulu
 _PROFILE = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 LIVE_RUNNING = frozenset({"live_micro", "live"})
 type Clock = Callable[[], datetime]
@@ -138,6 +139,7 @@ class PromotionActions:
             cached = self._cache.get(key)
             if cached is not None and (now.timestamp() - cached[0]) < READ_TTL_S:
                 return cached[1]
+            self._cache.pop(key, None)  # disisip ulang di akhir: urutan = umur
             try:
                 data = checklist_json(self._evaluate(request), self._journal.open_stage(), now)
             except (ValueError, ConfigError, sqlite3.Error, OSError) as exc:
@@ -146,7 +148,9 @@ class PromotionActions:
                     **unavailable_json(self._paths.name, "evaluation_failed", self._config.mode),
                     "guidance": str(exc)[:300],
                 }
-            self._cache = {key: (now.timestamp(), data)}
+            self._cache[key] = (now.timestamp(), data)
+            while len(self._cache) > READ_CACHE_MAX:  # dict menjaga urutan sisip: terlama dulu
+                del self._cache[next(iter(self._cache))]
             return data
 
     def _forget(self) -> None:
