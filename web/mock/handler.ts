@@ -300,6 +300,11 @@ export function handleMock(req: MockRequest): MockResponse {
   const url = new URL(req.url, "http://mock.local");
   const path = url.pathname.replace(/^\/api\/v1/, "");
   const q = url.searchParams;
+  // Mock only (never in the real API): e2e tests reset the in-memory action state between tests.
+  if (path === "/__mock/reset" && req.method === "POST") {
+    resetMock();
+    return ok({ reset: true });
+  }
   if (path === "/login") {
     return req.method === "POST" ? login(req) : fail(405, "method_not_allowed", "method not allowed", { Allow: "POST" });
   }

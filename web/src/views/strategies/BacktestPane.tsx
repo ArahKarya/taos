@@ -76,7 +76,7 @@ function Job({ job, onCancel, canAct }: { job: BacktestJob; onCancel: (j: Backte
         <span className="text-muted">· {fmt(t.by, { actor: job.actor })}</span>
         {isActive(job) ? (
           <button type="button" className="btn btn-sm ml-auto" disabled={!canAct} onClick={() => onCancel(job)}>
-            {t.cancel}
+            {t.cancel}…
           </button>
         ) : null}
       </div>

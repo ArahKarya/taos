@@ -158,7 +158,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
           <h2 id={ids.title} className="title-text m-0 text-[1em]">
             {d.title} · {spec.title}
           </h2>
-          <button type="button" className="title-aside focus-inset cursor-pointer border-0 bg-transparent font-[inherit] hover:text-bright" onClick={onClose} aria-label={d.cancel}>
+          <button type="button" className="title-aside focus-inset cursor-pointer border-0 bg-transparent font-[inherit] hover:text-bright" onClick={onClose} aria-label={d.escLabel}>
             <span className="max-md:hidden">{d.esc} </span>[×]
           </button>
         </div>
