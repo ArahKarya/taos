@@ -6,6 +6,7 @@ model LLM (skrip). Jalur aksi (dashboard -> rpc-ui.sock -> ActionService -> ekse
 journal) adalah kode produksi.
 """
 
+import io
 import os
 import shutil
 import tempfile
@@ -14,7 +15,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 import httpx
 
@@ -67,26 +68,23 @@ schedule: "5 */4 * * *"
 
 @dataclass
 class FakeChild:
-    """Proses anak backtest palsu: selesai saat `release` di-set, atau dibunuh lewat killpg."""
+    """Proses anak backtest palsu: selesai saat `release` di-set (pid 0: tidak pernah disinyal)."""
 
     out: bytes = b'{"kind": "run", "metrics": {"net_return_pct": "1.5", "trades": 3}}'
     code: int = 0
     release: threading.Event = field(default_factory=threading.Event)
     pid: int = 0
     returncode: int | None = None
+    stdout: IO[bytes] | None = None
+    stderr: IO[bytes] | None = None
 
-    def communicate(
-        self,
-        input: bytes | None = None,
-        timeout: float | None = None,
-    ) -> tuple[bytes, bytes]:
-        self.release.wait(timeout)
-        self.returncode = self.code
-        return self.out, b""
+    def __post_init__(self) -> None:
+        self.stdout, self.stderr = io.BytesIO(self.out), io.BytesIO(b"")
 
-    def wait(self, timeout: float | None = None) -> int:
-        self.release.wait(timeout)
-        return self.code
+    def poll(self) -> int | None:
+        if self.release.is_set():
+            self.returncode = self.code
+        return self.returncode
 
 
 @dataclass

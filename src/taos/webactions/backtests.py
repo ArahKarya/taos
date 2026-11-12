@@ -12,11 +12,9 @@
   Job yang tertinggal `queued/running` saat daemon start = `interrupted`.
 """
 
-import contextlib
 import json
 import logging
 import os
-import signal
 import subprocess
 import sys
 import threading
@@ -24,7 +22,7 @@ from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from taos.backtest.data import MAX_PAGES_ENV, PACE_ENV
 from taos.backtest.market import ATR_TIMEFRAME
@@ -34,6 +32,7 @@ from taos.journal.db import transaction
 from taos.marketdata.source import timeframe_delta
 from taos.obs.redaction import redact_log
 from taos.skills.loader import Strategy, load_strategies
+from taos.webactions.child_proc import JOIN_S, Child, Limits, supervise
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome, new_id
 
@@ -42,22 +41,10 @@ CPU_LIMIT_S = 900
 WALL_LIMIT_S = 1200
 MEMORY_LIMIT = 1536 * 1024 * 1024
 MAX_OUTPUT = 256 * 1024
+MAX_STDERR = 64 * 1024
 KILL_GRACE_S = 5.0
 NICE = 10
 SUMMARY_KEYS = ("net_return_pct", "max_drawdown_pct", "sharpe", "trades", "win_rate_pct")
-
-
-class Child(Protocol):
-    pid: int
-    returncode: int | None
-
-    def communicate(
-        self,
-        input: bytes | None = None,
-        timeout: float | None = None,
-    ) -> tuple[bytes, bytes]: ...
-
-    def wait(self, timeout: float | None = None) -> int: ...
 
 
 type Spawn = Callable[[Sequence[str], dict[str, str]], Child]
@@ -178,26 +165,21 @@ class BacktestJobs:
         return Outcome("accepted", "queued", {"job_id": job_id})
 
     def cancel(self, params: dict[str, object], _ctx: Context) -> Outcome:
+        """Hanya menandai: sinyal dikirim pengawas (di bawah lock, anak belum di-reap)."""
         job_id = str(params["job_id"])
         with self._lock:
             running = self._running
             if running is None or running.job_id != job_id:
                 return Outcome("done", "not_running", {"job_id": job_id})
             running.cancelled = True
-            child = running.child
-        if child is not None:
-            _terminate(child)
         return Outcome("done", "cancelled", {"job_id": job_id})
 
     def close(self) -> None:
         with self._lock:
-            running = self._running
-            if running is not None:
-                running.cancelled = True
-        if running is not None and running.child is not None:
-            _terminate(running.child)
+            if self._running is not None:
+                self._running.cancelled = True
         if self._thread is not None:
-            self._thread.join(KILL_GRACE_S + 2)
+            self._thread.join(KILL_GRACE_S + JOIN_S + 2)
 
     # --- jalannya job ----------------------------------------------------------------------
 
@@ -218,16 +200,15 @@ class BacktestJobs:
     def _execute(self, job_id: str, argv: list[str]) -> tuple[str, dict[str, object]]:
         child = self._spawn(argv, child_env())
         with self._lock:
-            if self._running is not None and self._running.job_id == job_id:
-                self._running.child = child
-                if self._running.cancelled:
-                    _terminate(child)
-        try:
-            out, err = child.communicate(timeout=self._wall_s)
-        except subprocess.TimeoutExpired:
-            _terminate(child)
+            running = self._running if self._running and self._running.job_id == job_id else None
+            if running is not None:
+                running.child = child
+        limits = Limits(self._wall_s, MAX_OUTPUT + 1, MAX_STDERR, KILL_GRACE_S)
+        done = supervise(child, self._lock, lambda: running is not None and running.cancelled,
+                         limits)  # fmt: skip
+        if done.timed_out:
             return "timeout", {"error": f"stopped after the {int(self._wall_s)} s limit"}
-        return _parse(child.returncode, out, err)
+        return _parse(done.code, done.out, done.err)
 
     def _insert(self, job_id: str, params: dict[str, object], ctx: Context) -> None:
         with closing(db.open_database(self._paths.state_db, "state")) as conn, transaction(conn):
@@ -275,20 +256,3 @@ def summary(result: dict[str, Any]) -> dict[str, str]:
         return {}
     found = cast("dict[str, object]", metrics)
     return {k: str(found[k]) for k in SUMMARY_KEYS if found.get(k) is not None}
-
-
-def _terminate(child: Child) -> None:
-    """SIGTERM ke grup proses anak, SIGKILL bila masih hidup setelah tenggat."""
-    if child.pid <= 1:  # pid 0/1 = grup proses sendiri / init: jangan pernah dikirimi sinyal
-        return
-    with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-        os.killpg(child.pid, signal.SIGTERM)
-
-    def later() -> None:
-        try:
-            child.wait(KILL_GRACE_S)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(child.pid, signal.SIGKILL)
-
-    threading.Thread(target=later, daemon=True).start()

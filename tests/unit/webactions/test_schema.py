@@ -1,7 +1,9 @@
 """U3 (B60): validasi body aksi (dipakai dashboard dan daemon), batas laju, argumen backtest."""
 
+import subprocess
 import sys
 from collections.abc import Mapping
+from typing import cast
 
 import pytest
 
@@ -133,7 +135,7 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
         "print(resource.getrlimit(resource.RLIMIT_CPU)[0], os.nice(0),"
         " 'BINANCE_API_SECRET' in os.environ, os.getpgid(0) == os.getpid())"
     )
-    child = spawn_child([sys.executable, "-c", code], child_env())
+    child = cast("subprocess.Popen[bytes]", spawn_child([sys.executable, "-c", code], child_env()))
 
     out, _err = child.communicate(timeout=30)
 
