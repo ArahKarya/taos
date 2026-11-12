@@ -4,6 +4,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -13,9 +15,11 @@ from taos.config.profile import init_profile
 from taos.domain.types import Candle
 from taos.marketdata.cache import MarketCache
 from taos.skills.loader import load_strategies
-from taos.webactions import schema
-from taos.webactions.backtests import MAX_CANDLES, candle_count, child_env
+from taos.webactions import backtests, schema
+from taos.webactions.backtests import MAX_CANDLES, BacktestJobs, candle_count, child_env
 from taos.webactions.schema import ValidationError, validate
+from taos.webactions.service import Context, Refused
+from taos.webactions.strategy_versions import Version, VersionStore
 
 KEY = "abcdefghijklmnop"
 ONE = Decimal(1)
@@ -54,6 +58,44 @@ def test_candle_cap_depends_on_timeframe() -> None:
 
     assert candle_count(strategy, year) < MAX_CANDLES
     assert candle_count(minute, year) > MAX_CANDLES
+
+
+class _OneVersion(VersionStore):
+    def __init__(self, path: Path, content: str) -> None:
+        super().__init__(path)
+        self._content = content
+
+    def get(self, name: str, version_id: int) -> Version | None:
+        return Version(version_id, name, "a" * 64, "staged", "active", len(self._content),
+                       self._content, None, None, None, "2026-11-12T00:00:00+00:00")  # fmt: skip
+
+
+def test_candle_cap_also_applies_to_a_stored_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Integrasi U4b x review M4: versi tersimpan dinilai dari spesifikasinya sendiri (1m di sini,
+    berkas profil 4h), dan folder sementara versi itu dihapus saat ditolak."""
+    paths = init_profile("demo").paths
+    source = (paths.skills / "ema-trend-4h" / "SKILL.md").read_text(encoding="utf-8")
+    minute = source.replace("timeframe: 4h", "timeframe: 1m")
+    staged: list[str] = []
+    real_stage = backtests._stage  # pyright: ignore[reportPrivateUsage]
+
+    def stage(name: str, content: str) -> str:
+        staged.append(real_stage(name, content))
+        return staged[-1]
+
+    monkeypatch.setattr(backtests, "_stage", stage)
+    jobs = BacktestJobs(paths, versions=_OneVersion(tmp_path / "unused.db", minute))
+    params: dict[str, object] = {"strategy": "ema-trend-4h", "mode": "run", "version_id": 7,
+                                 "from": "2025-11-12", "to": "2026-11-12"}  # fmt: skip
+
+    with pytest.raises(Refused) as caught:
+        jobs.start(params, cast("Context", None))
+
+    assert caught.value.result_code == "span_too_large"
+    assert len(staged) == 1
+    assert not Path(staged[0]).exists()
 
 
 def test_web_child_env_paces_and_caps_api_pages() -> None:
