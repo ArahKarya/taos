@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
@@ -12,6 +13,7 @@ from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
 from taos.webactions.board_memory import BoardMemoryActions
 from taos.webactions.chat import ChatActions, Desk, WebChannel, web_toolsets
 from taos.webactions.emergency import EmergencyActions
+from taos.webactions.retention import prune
 from taos.webactions.service import ActionService, Handler
 from taos.webactions.store import ActionStore
 from taos.webactions.strategy_status import StatusHook, StrategyStatusActions
@@ -55,6 +57,9 @@ def build_web_actions(
     parts: WebParts,
 ) -> WebActions:
     store = ActionStore(paths.state_db)
+    pruned = prune(paths.state_db, datetime.now(UTC))  # review L9: retensi 180 hari
+    if pruned:
+        _log.info("pruned %s web action/chat/backtest row(s) older than the retention", pruned)
     interrupted = store.recover()
     if interrupted:
         _log.warning("%s web action(s) were interrupted by the last shutdown", interrupted)
