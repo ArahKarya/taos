@@ -38,11 +38,13 @@ below are editable; everything else is CLI-only (§7). Each field has a stable `
 | `allowlist` | `risk.allowlist.<venue>` (one field per configured venue) | symbols | **additions loosen, removals tighten** |
 | `budget` | `llm.research_budget_usd` (USD/day), `llm.cost_ratio_monthly` (%), `pipeline.live_budget_share` (0..1) | decimal | higher loosens |
 | `agent` | `agent.max_iterations`, `agent.max_output_tokens` | int | neutral |
-| `notifications` | `gateway.telegram.notify_level` (enum), `gateway.telegram.daily_summary_at` (`HH:MM` WIB) | enum / time | neutral |
+| `notifications` | `gateway.telegram.notify_level` (enum `all` < `trades` < `errors` < `none`) | enum | **later choice loosens** (`order_loosens`, `limit_kind` `monitoring`; review L1) |
+| `notifications` | `gateway.telegram.daily_summary_at` (`HH:MM` WIB) | time | neutral (the schema requires a time: the daily summary cannot be disabled here) |
 | `pipeline` | `pipeline.enabled` (bool), `pipeline.workers` (int 1..4) | | neutral |
 | `shutdown` | `shutdown.cancel_open_entries` | bool | `false` loosens |
 
-`limit_kind` of a field: `risk` (risk limit / allowlist), `budget` (LLM spend limit) or `none`.
+`limit_kind` of a field: `risk` (risk limit / allowlist), `budget` (LLM spend limit),
+`monitoring` (operator notifications; review L1) or `none`.
 **Every field currently needs a daemon restart** to take effect (`apply: "restart"`): the running
 daemon builds the Risk Engine, OMS, stop guardian, budgets and the journal's config hash from one
 frozen config at start, and applying a subset live would run a state that matches neither the old
@@ -83,8 +85,8 @@ Not paginated. Reads `config.yaml` (0640) and `state.db` (`mode=ro`) itself; ask
 | `min`, `max` | string or null | bounds as decimal strings (schema + this contract); null = none |
 | `choices` | string[] or null | for `enum` |
 | `description` | string | from the schema's field description (Indonesian) |
-| `direction` | string | `higher_loosens` \| `lower_loosens` \| `false_loosens` \| `add_loosens` \| `neutral` |
-| `limit_kind` | string | `risk` \| `budget` \| `none` |
+| `direction` | string | `higher_loosens` \| `lower_loosens` \| `false_loosens` \| `add_loosens` \| `order_loosens` (a later entry of `choices` loosens) \| `neutral` |
+| `limit_kind` | string | `risk` \| `budget` \| `monitoring` \| `none` |
 | `apply` | string | `restart` (see §1) |
 | `value` | any | current value from the file (defaults filled in): decimal **string**, int, bool, string, or string[] for `symbols` |
 | `default` | any | schema default (null for `symbols`) |

@@ -139,8 +139,8 @@
               "none"
             ],
             "description": "all, trades, errors, atau none",
-            "direction": "neutral",
-            "limit_kind": "none",
+            "direction": "order_loosens",
+            "limit_kind": "monitoring",
             "apply": "restart",
             "value": "trades",
             "default": "trades",

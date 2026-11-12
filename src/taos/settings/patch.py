@@ -87,6 +87,10 @@ def classify(spec: FieldSpec, old: object, new: object) -> Verdict:
         return "neutral"
     if spec.direction == "false_loosens":
         return "loosens" if new is False else "tightens"
+    if spec.direction == "order_loosens":
+        order = spec.choices or ()
+        later = order.index(str(new)) > order.index(str(old))
+        return "loosens" if later else "tightens"
     higher = cast("Any", new) > cast("Any", old)
     loosens = higher if spec.direction == "higher_loosens" else not higher
     return "loosens" if loosens else "tightens"

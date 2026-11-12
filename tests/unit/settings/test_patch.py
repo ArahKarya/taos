@@ -49,7 +49,12 @@ def test_every_field_resolves_against_the_schema() -> None:
         ("risk.require_stop_loss", True, False, "loosens"),
         ("risk.require_stop_loss", False, True, "tightens"),
         ("shutdown.cancel_open_entries", True, False, "loosens"),
-        ("gateway.telegram.notify_level", "trades", "all", "neutral"),
+        # Review L1: notifikasi lebih sedikit = pemantauan lebih longgar.
+        ("gateway.telegram.notify_level", "trades", "all", "tightens"),
+        ("gateway.telegram.notify_level", "trades", "errors", "loosens"),
+        ("gateway.telegram.notify_level", "all", "none", "loosens"),
+        ("gateway.telegram.notify_level", "none", "errors", "tightens"),
+        ("gateway.telegram.daily_summary_at", "07:00", "21:30", "neutral"),
         ("risk.max_order_pct", Decimal(2), Decimal("2.0"), "unchanged"),
     ],
 )
@@ -112,3 +117,13 @@ def test_rewrite_keeps_numbers_exact_and_round_trips() -> None:
     assert reparsed.risk.max_order_pct == Decimal("1.25")
     assert reparsed.risk.allowlist == {"binance": ("BTC/USDT", "ETH/USDT")}
     assert "# komentar" not in text  # komentar TIDAK dipertahankan (B61): ada di backup
+
+
+def test_notification_loosening_is_monitoring_and_staged_in_live() -> None:
+    """Review L1: menurunkan notify_level ditunda di live seperti pelonggaran risiko."""
+    spec = BY_PATH["gateway.telegram.notify_level"]
+    assert (spec.direction, spec.limit_kind) == ("order_loosens", "monitoring")
+    config = parse_config("mode: paper\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n")
+    raw = load_raw("mode: paper\n")
+    found = plan(raw, config, [Change("gateway.telegram.notify_level", "none")], delay=True)
+    assert [r.applied for r in found.rows] == ["staged"]
