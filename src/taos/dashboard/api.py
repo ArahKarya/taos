@@ -111,6 +111,7 @@ class OverviewCache:
 class ApiReply:
     status: int
     body: bytes  # sudah di-encode: kegagalan encode (mis. float) tetap jadi 500 JSON
+    headers: tuple[tuple[str, str], ...] = ()
 
 
 def session_data(app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str) -> Json:
@@ -229,7 +230,7 @@ def handle_get(
     try:
         return _dispatch(app, parts, Query(query), visible(app, profiles), peer)
     except ApiError as exc:
-        return ApiReply(exc.status, dumps(error_body(exc)))
+        return ApiReply(exc.status, dumps(error_body(exc)), exc.headers)
     except Exception:
         _log.exception("dashboard api failed for %s", "/".join(parts[:3]))
         error = ApiError(500, "internal", "internal error; see the log")

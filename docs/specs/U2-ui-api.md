@@ -225,6 +225,8 @@ memory review, or null).
 
 - trades `0013_audit_indexes`: `reconciliations (status, at)`, `order_intents (origin,
   created_at)`, `guardian_events (at)`, `risk_decisions (config_hash, decided_at)`.
+- trades `0014_reconciliation_episodes`: `reconciliations (venue, status, at)` (start of a
+  mismatch episode in O(log n) per start, however long the streak).
 - state `0013_ui_indexes`: `signal_events (classified_at)`, `sessions (started_at)`,
   `sessions (origin, started_at)`.
 
@@ -240,3 +242,26 @@ once. **No RPC method was added**: everything in U2 comes from files and read-on
   fragment of a secret where text is cut at its length limit, and **no longer shortens the path
   part of URLs** (`https://host/a/b.xml` stays readable; standalone absolute paths are still
   shortened to the file name).
+- Security review (U2 H1, M1-M5, L1-L5), no key or type change:
+  - One redaction implementation (`taos.obs.redaction`) for the log writer and the dashboard;
+    linear on adversarial input. The log writer now stores the strict level too, so new
+    `taos.log` lines are already redacted the same way.
+  - Additionally masked: values of keys named `secret*`, `*_key` variants (`access_key`,
+    `signing_key`, `encryption_key`, `session_key`, `secret_key`, `x-api-key`), `passphrase`,
+    `credentials`, `signature`/`sig`/`X-Amz-Signature`, prefixed `*token` (`access_token`,
+    `botToken`); bare `token` only with `=` or quoted; URL-encoded (`%3D`) and HTML-escaped
+    (`&#61;`) separators; quoted values up to the closing quote; `password`, `passphrase`,
+    `mnemonic`, `seed`, `seed_phrase`, `private_key` without quotes up to the end of the line;
+    `Authorization: Bearer|Basic|Token|ApiKey <cred>` (scheme stays visible); `ApiKey <cred>`;
+    URL path segments with letters and digits (>= 8 chars) after `/v<n>/`, `/key(s)/`,
+    `/token(s)/`, `/webhook(s)/`, `/api-key(s)/`; `/bot<id>%3A<token>`.
+  - Accepted false positives: `seed: 42`, `credentials: <word>`, `nosig=...`, a path segment
+    like `/v2/orders2024`.
+  - `GET /logs`: at most 2 concurrent scans per server; beyond that `503 busy` with
+    `Retry-After: 1` (same shape as the existing `busy`). `q` containing `***` never matches.
+    A symlinked `logs/` directory, a symlinked or non-regular `taos.log` (e.g. a FIFO) =
+    `available: false`.
+  - `strategy-errors`: YAML errors are reduced to `invalid YAML at line L, column C` (no content
+    snippet); a symlinked `SKILL.md`/folder or a file over 256 KiB is reported here
+    (`symlinked SKILL.md or folder is refused by the dashboard`, `SKILL.md is too large ...`)
+    and not loaded by any dashboard endpoint (U1 `strategies` included).

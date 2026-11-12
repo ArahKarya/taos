@@ -401,3 +401,48 @@ def test_state_endpoints_without_state_db(url: str, demo: ProfilePaths, path: st
     else:
         assert response.status_code == 503
         assert response.json()["error"]["code"] == "unavailable"
+
+
+def test_concurrent_log_scans_are_limited(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from taos.dashboard import api_logs  # noqa: PLC0415
+
+    held = [api_logs.SCANS.acquire(blocking=False) for _ in range(api_logs.MAX_SCANS)]
+    try:
+        response = _get(url, "logs")
+    finally:
+        for _ in held:
+            api_logs.SCANS.release()
+
+    assert all(held)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "busy"
+    assert response.headers["retry-after"] == "1"
+    assert _get(url, "logs").status_code == 200
+
+
+def test_strategy_yaml_error_keeps_only_position(url: str, demo: ProfilePaths) -> None:
+    bad = demo.skills / "yamlbad"
+    bad.mkdir()
+    (bad / "SKILL.md").write_text("---\nname: yamlbad\nnote: [shortpw123\n---\n", encoding="utf-8")
+    errors = {e["folder"]: e["error"] for e in _get(url, "strategy-errors").json()["data"]}
+
+    assert "shortpw123" not in errors["yamlbad"]
+    assert "line" in errors["yamlbad"]
+
+
+def test_symlinked_or_huge_skill_files_are_refused(
+    url: str, demo: ProfilePaths, tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.md"
+    outside.write_text((demo.skills / "momentum" / "SKILL.md").read_text(encoding="utf-8"))
+    linked = demo.skills / "linked"
+    linked.mkdir()
+    (linked / "SKILL.md").symlink_to(outside)
+    huge = demo.skills / "huge"
+    huge.mkdir()
+    (huge / "SKILL.md").write_text("---\n" + "x" * 300_000 + "\n---\n", encoding="utf-8")
+    errors = {e["folder"]: e["error"] for e in _get(url, "strategy-errors").json()["data"]}
+
+    assert "symlink" in errors["linked"]
+    assert "too large" in errors["huge"]
+    assert _get(url, "strategies/linked").status_code == 404

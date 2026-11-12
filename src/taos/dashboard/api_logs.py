@@ -5,6 +5,7 @@ filter yang sama sehingga cursor dari filter lain ditolak `bad_cursor`.
 """
 
 import re
+import threading
 
 from taos.dashboard.api_journal import Result
 from taos.dashboard.apictx import ProfileFiles, Query
@@ -13,6 +14,10 @@ from taos.dashboard.logfile import LEVELS, LOG_NAME, LogFilter, read_page
 from taos.dashboard.paging import decode_cursor, encode_cursor
 
 DEFAULT_LIMIT = 100
+# Pemindaian log memakan CPU (urai + redaksi): paling banyak dua sekaligus per server (M4).
+MAX_SCANS = 2
+SCANS = threading.BoundedSemaphore(MAX_SCANS)
+BUSY = ApiError(503, "busy", "too many log scans right now; retry", (("Retry-After", "1"),))
 _SOURCE = re.compile(r"[a-z0-9_.]{1,64}")
 
 
@@ -44,7 +49,13 @@ def logs(files: ProfileFiles) -> Result:
     flt = log_filter(files.query)
     limit = files.query.limit(default=DEFAULT_LIMIT)
     scope = _scope(flt, files.query)
-    page = read_page(files.paths.logs, flt, _cursor(scope, files.query.get("cursor")), limit)
+    cursor = _cursor(scope, files.query.get("cursor"))
+    if not SCANS.acquire(blocking=False):
+        raise BUSY
+    try:
+        page = read_page(files.paths.logs, flt, cursor, limit)
+    finally:
+        SCANS.release()
     next_cursor = encode_cursor(scope, page.next_cursor) if page.next_cursor else None
     meta: dict[str, object] = {
         "limit": limit,

@@ -9,7 +9,7 @@ import sqlite3
 import pytest
 
 from taos.config.profile import init_profile
-from taos.dashboard import api_agent, api_audit, api_journal, api_research
+from taos.dashboard import api_agent, api_audit, api_journal, api_research, audit_scan
 from taos.journal import db
 
 GROWING = {
@@ -60,7 +60,12 @@ def _audit_cases() -> list[tuple[str, str, str, tuple[object, ...]]]:
 
 CASES = [
     *_audit_cases(),
-    ("risk config first seen", "trades", api_audit.CONFIG_SQL, ()),
+    ("risk config first seen", "trades", audit_scan.CONFIG_SQL, ()),
+    ("episode last bad", "trades", audit_scan.EPISODE_QUERIES[0], ("paper", "mismatch", "z", 9)),
+    ("episode last good", "trades", audit_scan.EPISODE_QUERIES[1], ("paper", "ok", "z")),
+    ("episode first bad", "trades", audit_scan.EPISODE_QUERIES[2],
+     ("paper", "error", "a", "z", 9)),
+    ("episode next venue", "trades", audit_scan.EPISODE_QUERIES[3], ("",)),
     ("decisions by strategy", "trades",
      api_journal.DECISIONS_SQL.format(outcome="1 = 1" + api_journal.STRATEGY_CLAUSE, cursor=""),
      ("momentum", 51)),

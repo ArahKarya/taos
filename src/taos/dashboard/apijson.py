@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
 
-from taos.obs.logging import redact
+from taos.obs.redaction import redact_log
 
 API_VERSION = "1"
 JSON_TYPE = "application/json; charset=utf-8"
@@ -47,33 +47,38 @@ def dec(value: Decimal | None) -> str | None:
 # Path absolut berdiri sendiri; bagian path URL (`https://host/a/b`) tidak disentuh agar URL
 # tetap terbaca (kredensial di URL tetap disensor `redact`).
 _ABSOLUTE_PATH = re.compile(r"(?<![\w:/.~-])(?:/[^/\s'\"]+)+/([^/\s'\"]+)")
-# U2 (B59): nilai kunci bernama rahasia (`BINANCE_API_SECRET=...`, `"api_key": "..."`,
-# `password: ...`) disensor walau pendek; pola umum `redact` hanya menangkap string panjang.
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b([A-Za-z0-9_.\-]*(?:secret|password|passwd|api_?key|private_?key|mnemonic"
-    r"|seed_?phrase|token|authorization))([\"']?\s*[=:]\s*[\"']?)([^\s\"',;&}]+)"
-)
-# Ekor teks yang terpotong: karakter yang bisa menjadi bagian token/kunci.
-_TOKEN_TAIL = re.compile(r"[A-Za-z0-9_\-+/=.~:]*\Z")
 MAX_TEXT = 4000
 REDACTED_TEXT = "***"
+# Karakter yang bisa menjadi bagian token/kunci (ekor/kepala potongan dibuang).
+_TOKEN_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=.~:%")
+
+
+def _token_run_end(text: str) -> int:
+    """Panjang deretan karakter token di awal `text` (loop: linear, tanpa backtracking regex)."""
+    for index, char in enumerate(text):
+        if char not in _TOKEN_CHARS:
+            return index
+    return len(text)
 
 
 def clip_raw(text: str, limit: int) -> str:
     """Potong teks mentah SEBELUM redaksi tanpa menyisakan potongan rahasia: potongan kunci yang
-    terlalu pendek untuk dikenali pola tidak boleh lolos; ekor token di titik potong dibuang."""
+    terlalu pendek untuk dikenali pola tidak boleh lolos. Untuk teks yang dipotong, ekor token di
+    titik potong DAN deretan token di kepala (bisa jadi potongan dari teks sebelumnya) dibuang."""
     if len(text) <= limit:
         return text
     cut = text[:limit]
-    tail = _TOKEN_TAIL.search(cut)
-    start = tail.start() if tail is not None else len(cut)
-    return cut[:start] if start > 0 else REDACTED_TEXT
+    head = _token_run_end(cut)
+    tail = len(cut) - _token_run_end(cut[::-1])
+    if head >= tail:
+        return REDACTED_TEXT  # seluruh potongan satu deretan token
+    return REDACTED_TEXT + cut[head:tail] if head else cut[:tail]
 
 
 def redact_text(text: str) -> str:
-    """Redaksi lengkap teks bebas (pola log + kunci bernama rahasia + path absolut)."""
-    shortened = _ABSOLUTE_PATH.sub(r"\1", text)
-    return _SECRET_ASSIGNMENT.sub(rf"\1\2{REDACTED_TEXT}", redact(shortened))
+    """Redaksi lengkap teks bebas: path absolut diringkas, lalu redaksi ketat yang sama dengan
+    filter penulis log (`obs.redaction.redact_log`)."""
+    return redact_log(_ABSOLUTE_PATH.sub(r"\1", text))
 
 
 def safe_text(value: object) -> str | None:

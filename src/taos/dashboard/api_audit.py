@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import cast
 
+from taos.dashboard import audit_scan
 from taos.dashboard.api_journal import Json, Result, Row, num, text
 from taos.dashboard.api_research import trigger_kind
 from taos.dashboard.apictx import ProfileContext, open_db
@@ -23,7 +24,6 @@ type Cursor = tuple[str, str, int] | None
 type Builder = Callable[[Row], Json]
 
 LOSS_LIMIT_TRIGGERS = frozenset({"R15", "R16"})
-BAD_RECONCILIATION = ("mismatch", "error")
 MAX_ENTRY = 300
 
 
@@ -149,22 +149,6 @@ def _webhook(row: Row) -> Json:
 
 # --- SQL per sumber ------------------------------------------------------------------------
 
-_PREVIOUS_STATUS = (
-    "COALESCE((SELECT p.status FROM reconciliations p WHERE p.venue = c.venue AND p.at < c.at"
-    " ORDER BY p.at DESC LIMIT 1), 'ok')"
-)
-
-
-def _reconciliation_source(status: str) -> Source:
-    # Satu SELECT per status buruk: IN (...) akan memecah urutan indeks (status, at).
-    sql = (
-        "SELECT c.at, c.rowid, c.id, c.venue, c.status, c.diffs_json FROM reconciliations c"  # noqa: S608 - konstanta kode
-        f" WHERE c.status = ? AND {_PREVIOUS_STATUS} NOT IN ('mismatch', 'error') {{bound}}"
-        " ORDER BY c.at DESC, c.rowid DESC LIMIT ?"
-    )
-    return Source("reconciliation", "trades", sql, "c.at", "c.rowid", _reconciliation, (status,))
-
-
 SOURCES: tuple[Source, ...] = (
     Source("kill_switch", "trades",
            "SELECT k.at, k.rowid, k.id, k.scope, k.venue, k.mode, k.action, k.trigger, k.actor"
@@ -175,7 +159,6 @@ SOURCES: tuple[Source, ...] = (
            " FROM tx_fee_waivers w LEFT JOIN tx_fees f ON f.venue = w.venue AND f.tx_id = w.tx_id"
            " WHERE 1 = 1 {bound} ORDER BY w.at DESC, w.rowid DESC LIMIT ?",
            "w.at", "w.rowid", _waiver),
-    *(_reconciliation_source(s) for s in BAD_RECONCILIATION),
     Source("operator_order", "trades",
            "SELECT i.created_at, i.rowid, i.id, i.venue, i.symbol, i.side, i.type, i.qty,"
            " i.reduce_only, r.decision, r.failed_check,"
@@ -211,10 +194,8 @@ SOURCES: tuple[Source, ...] = (
            " WHERE h.origin = 'webhook' {bound} ORDER BY h.started_at DESC, h.rowid DESC LIMIT ?",
            "h.started_at", "h.rowid", _webhook),
 )  # fmt: skip
-CONFIG_SQL = (
-    "SELECT config_hash, MIN(decided_at), MIN(rowid) FROM risk_decisions GROUP BY config_hash"
-)
-KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config"}))
+CONFIG_CACHE = audit_scan.CONFIG_CACHE
+KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))
 
 
 def _bound(source: Source, cursor: Cursor) -> tuple[str, tuple[object, ...]]:
@@ -242,12 +223,31 @@ def _after(cursor: Cursor, key: tuple[str, str, int]) -> bool:
     return cursor is None or key < cursor
 
 
-def _configs(conn: sqlite3.Connection, cursor: Cursor) -> list[Entry]:
+def _upper(kind: str, cursor: Cursor) -> tuple[str, int]:
+    """Batas atas eksklusif `(at, rowid)` sumber `kind` relatif ke cursor gabungan."""
+    if cursor is None:
+        return "\uffff", 0
+    at, cursor_kind, rowid = cursor
+    if kind < cursor_kind:
+        return at, audit_scan.MAX_ROWID
+    if kind > cursor_kind:
+        return at, 0
+    return at, rowid
+
+
+def _reconciliations(conn: sqlite3.Connection, cursor: Cursor, limit: int) -> list[Entry]:
+    rows = audit_scan.episode_rows(conn, _upper("reconciliation", cursor), limit + 1)
+    return [(str(r[0]), "reconciliation", int(str(r[1])), _reconciliation(r)) for r in rows]
+
+
+def _configs(ctx: ProfileContext, cursor: Cursor) -> list[Entry]:
     entries: list[Entry] = []
-    for config_hash, first_at, rowid in conn.execute(CONFIG_SQL).fetchall():
-        key = (str(first_at), "risk_config", int(rowid))
+    for config_hash, first_at, rowid in audit_scan.config_first_seen(
+        ctx.conn, str(ctx.paths.trades_db)
+    ):
+        key = (first_at, "risk_config", rowid)
         if _after(cursor, key):
-            fields = {"config_hash": str(config_hash)}
+            fields = {"config_hash": config_hash}
             item = _item("risk_config", "risk_config_first_seen", "system",
                          ("risk_config", config_hash), fields=fields)  # fmt: skip
             entries.append((*key, item))
@@ -261,8 +261,10 @@ def _collect(
     for source in SOURCES:
         if source.db == "trades" and source.kind in kinds:
             entries.extend(_read(ctx.conn, source, cursor, limit))
+    if "reconciliation" in kinds:
+        entries.extend(_reconciliations(ctx.conn, cursor, limit))
     if "risk_config" in kinds:
-        entries.extend(_configs(ctx.conn, cursor))
+        entries.extend(_configs(ctx, cursor))
     state = [s for s in SOURCES if s.db == "state" and s.kind in kinds]
     available = ctx.paths.state_db.is_file()
     if available and state:

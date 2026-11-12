@@ -14,11 +14,11 @@ from taos.dashboard.api_journal import Json, Result, Row, num, text
 from taos.dashboard.apictx import ProfileContext, open_db, unavailable
 from taos.dashboard.apijson import ApiError, iso, safe_clip, safe_text
 from taos.dashboard.paging import decode_cursor, paginate
+from taos.dashboard.skills_ro import load_strategies
 from taos.pipeline.codec import loads
 from taos.pipeline.model import PROPOSAL_LABEL
 from taos.research.service import STATE_FILE, build_channels
 from taos.research.state import HealthState, Pause
-from taos.skills.loader import load_strategies
 from taos.skills.schema import EventSignal
 
 MAX_TASKS = 100

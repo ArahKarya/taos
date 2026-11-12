@@ -301,3 +301,49 @@ def test_tail_without_log_file_waits_for_it(tmp_path: Path) -> None:
     _write(logs / "taos.log", [_line(1, "first")])
 
     assert [r.message for r in tail.poll().records] == ["first"]
+
+
+def test_query_prefilter_skips_parsing_non_matching_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    logs = _logs(tmp_path, [_line(i, f"noise {i}") for i in range(300)] + [_line(5, "needle")])
+    parsed: list[bytes] = []
+    real = logfile.parse_record
+
+    def counting(raw: bytes, record_id: str) -> logfile.LogRecord:
+        parsed.append(raw)
+        return real(raw, record_id)
+
+    monkeypatch.setattr(logfile, "parse_record", counting)
+    page = read_page(logs, LogFilter(query="NEEDLE"), None, 10)
+
+    assert [r.message for r in page.records] == ["needle"]
+    assert len(parsed) == 1  # hanya kandidat yang lolos saringan byte mentah yang diurai
+
+
+def test_query_still_matches_only_redacted_text_after_prefilter(tmp_path: Path) -> None:
+    logs = _logs(tmp_path, [_line(1, f"key {API_KEY}")])
+
+    assert read_page(logs, LogFilter(query=API_KEY[:20]), None, 10).records == ()
+
+
+def test_fifo_named_like_the_log_does_not_hang(tmp_path: Path) -> None:
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    os.mkfifo(logs / "taos.log")
+
+    page = read_page(logs, LogFilter(), None, 10)  # O_NONBLOCK + S_ISREG: tidak menunggu penulis
+
+    assert page.records == ()
+    assert not page.available
+
+
+def test_symlinked_logs_directory_is_refused(tmp_path: Path) -> None:
+    real = _logs(tmp_path / "real", [_line(1, "outside")])
+    (tmp_path / "profile").mkdir()
+    (tmp_path / "profile" / "logs").symlink_to(real, target_is_directory=True)
+
+    page = read_page(tmp_path / "profile" / "logs", LogFilter(), None, 10)
+
+    assert page.records == ()
+    assert LogTail.start(tmp_path / "profile" / "logs", LogFilter()).poll().records == ()

@@ -52,6 +52,15 @@ class LogFilter:
     source: str | None = None  # prefiks nama logger
     query: str | None = None  # substring (tanpa beda besar-kecil) dari teks TERSENSOR
 
+    def may_match_raw(self, raw: bytes) -> bool:
+        """Saringan murah atas byte mentah SEBELUM urai+redaksi (review M4). Redaksi hanya
+        menghapus teks, jadi teks tersensor yang cocok pasti cocok juga di byte mentah; pencocokan
+        akhir tetap atas teks tersensor (`matches`). Konsekuensi: `q` yang memuat `***` tidak
+        pernah cocok."""
+        if self.query is None or not self.query.isascii():
+            return True
+        return self.query.lower().encode("ascii") in raw.lower()
+
     def matches(self, record: "LogRecord") -> bool:
         if self.min_level is not None and (
             record.level is None or LEVELS[record.level.lower()] < self.min_level
@@ -145,12 +154,19 @@ class LogFile:
     size: int
 
 
-def open_log(path: Path) -> LogFile | None:
-    """Buka berkas biasa hanya-baca; symlink, berkas hilang, atau bukan berkas biasa = None."""
+_MISSING = {errno.ENOENT, errno.ELOOP, errno.EACCES, errno.ENOTDIR, errno.ENXIO}
+# O_NONBLOCK: FIFO bernama `taos.log` tidak boleh membuat open() menunggu penulis (review L1).
+_FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
+_DIR_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECTORY
+
+
+def open_log(name: str, dir_fd: int) -> LogFile | None:
+    """Buka berkas biasa hanya-baca relatif ke folder log; symlink, berkas hilang, FIFO, atau
+    bukan berkas biasa = None."""
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
     except OSError as exc:
-        if exc.errno in {errno.ENOENT, errno.ELOOP, errno.EACCES, errno.ENOTDIR}:
+        if exc.errno in _MISSING:
             return None
         raise
     info = os.fstat(fd)
@@ -160,21 +176,31 @@ def open_log(path: Path) -> LogFile | None:
     return LogFile(fd, info.st_ino, info.st_size)
 
 
-def log_paths(logs_dir: Path) -> list[Path]:
+def log_names() -> list[str]:
     """Terbaru dulu: `taos.log`, lalu cadangan rotasi `taos.log.1..N`."""
-    backups = [logs_dir / f"{LOG_NAME}.{i}" for i in range(1, DEFAULT_BACKUP_COUNT + 1)]
-    return [logs_dir / LOG_NAME, *backups]
+    return [LOG_NAME, *(f"{LOG_NAME}.{i}" for i in range(1, DEFAULT_BACKUP_COUNT + 1))]
 
 
 @contextlib.contextmanager
 def opened_logs(logs_dir: Path) -> Generator[list[LogFile | None]]:
-    files = [open_log(p) for p in log_paths(logs_dir)]
+    """Folder log dibuka `O_DIRECTORY|O_NOFOLLOW` (symlink folder ditolak, review L2), lalu tiap
+    berkas dibuka relatif terhadap fd folder itu: tidak ada jalan pintas lewat path."""
     try:
+        dir_fd = os.open(logs_dir, _DIR_FLAGS)
+    except OSError as exc:
+        if exc.errno in _MISSING:
+            yield [None] * len(log_names())
+            return
+        raise
+    files: list[LogFile | None] = []
+    try:
+        files = [open_log(name, dir_fd) for name in log_names()]
         yield files
     finally:
         for item in files:
             if item is not None:
                 os.close(item.fd)
+        os.close(dir_fd)
 
 
 # --- baca mundur ---------------------------------------------------------------------------
@@ -289,6 +315,8 @@ def _scan(
         reader = BackwardReader(log, end if position == index else log.size, budget)
         while (item := reader.next()) is not None:
             offset, raw = item
+            if not collector.flt.may_match_raw(raw):
+                continue
             if not collector.add(parse_record(raw, f"{log.ino}-{offset}")):
                 return (log.ino, offset + len(raw)), False
         if reader.exhausted:
@@ -387,7 +415,11 @@ class LogTail:
     def _batch(
         self, items: list[tuple[int, int, bytes]], *, dropped: bool, rotated: bool
     ) -> TailBatch:
-        records = [parse_record(raw, f"{ino}-{offset}") for ino, offset, raw in items]
+        records = [
+            parse_record(raw, f"{ino}-{offset}")
+            for ino, offset, raw in items
+            if self._flt.may_match_raw(raw)
+        ]
         kept = [r for r in records if self._flt.matches(r)]
         if len(kept) > TAIL_RECORDS:
             kept, dropped = kept[:TAIL_RECORDS], True

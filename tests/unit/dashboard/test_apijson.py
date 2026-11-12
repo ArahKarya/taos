@@ -118,9 +118,9 @@ def test_cut_through_a_secret_never_leaves_a_fragment(offset: int) -> None:
 
 
 def test_named_secret_assignments_are_redacted_but_counts_are_not() -> None:
-    out = safe_text('BINANCE_API_SECRET=abc123 "api_key": "zz9" password: pw input_tokens=500')
+    out = safe_text('input_tokens=500 BINANCE_API_SECRET=abc123 "api_key": "zz9" password: p w')
 
-    assert out == 'BINANCE_API_SECRET=*** "api_key": "***" password: *** input_tokens=500'
+    assert out == 'input_tokens=500 BINANCE_API_SECRET=*** "api_key": "***" password: ***'
 
 
 def test_urls_keep_their_path_but_lose_credentials() -> None:

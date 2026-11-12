@@ -12,11 +12,11 @@ from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.dashboard import fmt, queries, readonly
 from taos.dashboard.board import read_board
+from taos.dashboard.skills_ro import load_strategies
 from taos.dashboard.views import ProfileView, StrategyView, VenueView
 from taos.obs.logging import redact
 from taos.risk.snapshot import RiskLimits
 from taos.runtime import running_pid
-from taos.skills.loader import load_strategies
 
 _log = logging.getLogger("taos.dashboard")
 
