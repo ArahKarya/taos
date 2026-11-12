@@ -208,7 +208,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
               </span>
             </div>
             <p id={`${ids.typed}-hint`} className={`m-0 ${typed.length > 0 && !typedOk ? "text-warn" : "text-muted"}`}>
-              {typed.length > 0 && !typedOk ? d.typeMismatch : typedOk ? "" : fmt(d.typeHint, { profile: spec.profile })}
+              {typed.length > 0 && !typedOk ? d.typeMismatch : ""}
             </p>
           </div>
         ) : null}
@@ -243,7 +243,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
         </div>
         <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-[0.25lh]">
           {blockText && phase.s !== "ok" ? (
-            <span id={ids.block} className="mr-auto text-muted">
+            <span id={ids.block} className="mr-auto text-muted max-sm:basis-full">
               {blockText}
             </span>
           ) : null}

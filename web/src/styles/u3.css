@@ -58,9 +58,32 @@ dialog.action-dialog[data-risk="reduce"] {
 dialog.action-dialog[data-risk="increase"] {
   border-color: var(--warn);
 }
+/* The title is a sticky header row inside the box (not set into the border) so a long title can
+   wrap on a phone and stays visible while the dialog scrolls. */
 dialog.action-dialog .pane-title {
   position: sticky;
   top: 0;
+  transform: none;
+  align-items: flex-start;
+  background: var(--bg);
+  border-bottom: 1px solid var(--line);
+  margin: -0.25lh -1ch 0.5lh;
+  padding: 0.25lh 0;
+  z-index: 1;
+}
+/* Long titles wrap instead of pushing the close button out of the box on a phone. */
+dialog.action-dialog .pane-title .title-text {
+  white-space: normal;
+  overflow: visible;
+  min-width: 0;
+}
+dialog.action-dialog .pane-title .title-aside {
+  flex-shrink: 0;
+}
+@media (pointer: coarse) {
+  .kill-seg {
+    padding-block: 0.3lh;
+  }
 }
 @media (max-width: 39.99rem) {
   dialog.action-dialog {
