@@ -38,6 +38,21 @@ ALL_ACTIONS = (
     "memory-reject",
     "chat",
     "chat-new",
+    # U4a/U4b/U5: non-operator juga ditolak untuk setelan, kunci, restart, strategi, promosi.
+    "settings-apply",
+    "settings-cancel",
+    "secret-set",
+    "secret-unset",
+    "daemon-restart",
+    "strategy-save",
+    "strategy-create",
+    "strategy-activate",
+    "strategy-archive",
+    "strategy-restore",
+    "promote",
+    "promote-commit",
+    "promote-cancel",
+    "demote",
 )
 
 

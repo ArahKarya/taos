@@ -19,6 +19,7 @@ import checks_http
 import checks_privsep
 import checks_services
 import checks_suite
+import checks_u45
 from rh_common import RESULTS, guarded, sh
 
 UNITS = ("taos-run@binance-testnet", "taos-run@hl-perps-paper", "taos-dashboard@binance-testnet")
@@ -43,6 +44,7 @@ def main() -> int:
     phases = [
         ("privsep", checks_privsep.run),
         ("http", checks_http.run),
+        ("u4-u5", checks_u45.run),
         ("files", checks_services.files),
         ("suite", lambda: None if args.skip_suite else checks_suite.run(args.archive)),
         ("stability", lambda: checks_services.stability(args.stable_seconds)),

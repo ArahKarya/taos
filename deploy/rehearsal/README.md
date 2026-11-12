@@ -59,7 +59,17 @@ satu `taos-dashboard@binance-testnet` yang melayani kedua profil (drop-in, lihat
   pause/un-pause strategi (berkas tetap 0640), pipeline-run, job backtest anak sampai `done`
   (dan job kedua ditolak), usulan memori accept/reject (seed lewat `MemoryStore`), chat web ditolak
   bersih tanpa kunci LLM (daemon tetap hidup). Untuk kedua profil.
-- Bukan operator / node bertag: baca 200, ke-12 aksi 403 `not_operator`/`tagged_node`, penolakan
+- U4a/U4b/U5 (profil pertama, paper): `settings-apply` pengetatan `risk.max_order_pct` (ditulis
+  0640, `pending.json`, ulang dengan `base_hash` lama = `stale_base`), `secret-set`/`secret-unset`
+  `GITHUB_TOKEN` (nilai tidak pernah di respons, journal, atau `logs/*.log`; `.env` 0600; bentuk
+  salah ditolak), `strategy-save` strategi aktif = versi staged (berkas tetap) lalu
+  `strategy-activate` (berkas berisi edit, 0640), `GET promotion` (paper: checklist terevaluasi,
+  berikutnya shadow di profil baru), `daemon-restart` dari web (exit 75 → systemd, penanda
+  dikonfirmasi, `restart_required` false), lalu **guard anti-brick**: config rusak yang ditulis
+  penulis setelan web (`write_config(web=True)`) ditolak `daemon-restart` (`config_invalid`) dan
+  dipulihkan `taos config-recover` saat `systemctl restart` (daemon tetap hidup, `recovery` dan
+  Audit `config_rolled_back`).
+- Bukan operator / node bertag: baca 200, ke-26 aksi 403 `not_operator`/`tagged_node`, penolakan
   tercatat di audit. 192.168.77.2: tanpa jawaban (IPAddressDeny). Alamat Pi sendiri: koneksi
   ditutup tanpa jawaban (cek peer di aplikasi).
 - Rotasi log di bawah hardening `taos-run@` (UMask 0077, RestrictSUIDSGID, ProtectSystem) tetap
@@ -74,6 +84,10 @@ satu `taos-dashboard@binance-testnet` yang melayani kedua profil (drop-in, lihat
 - **Tailscale sungguhan**: `tailscaled` palsu hanya menjawab `whois`; tidak ada WireGuard, ACL,
   MagicDNS, sertifikat `tailscale cert`. Bentuk jawaban `whois` mengikuti Pi, tapi bila versi
   tailscaled Pi berubah, gladi tidak akan tahu.
+- **U4/U5 di luar jalur di atas**: tunda pelonggaran 30 menit (hanya live/live_micro),
+  `settings-cancel`, `strategy-create/archive/restore`, backtest `version_id`, dan promosi
+  `promote`/`promote-commit`/`demote` (butuh profil shadow dengan venue; di sini paper saja)
+  tidak dijalankan; semuanya diuji di test suite.
 - **Bursa sungguhan dan mode shadow/live_micro**: kedua profil paper dengan pasar palsu
   (harga sintetis). `binance-testnet` di Pi adalah profil testnet ber-kunci; jalur venue live,
   rekonsiliasi akun, stop native, dan `taos doctor --live` tidak diuji di sini.
