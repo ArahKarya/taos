@@ -58,6 +58,7 @@ export function ReviewDetail({ settings, patch }: { settings: Settings; patch: P
       ) : (
         <p className="m-0 mt-[0.25lh] text-muted">{fmt(r.noDelay, { mode: settings.mode })}</p>
       )}
+      <p className="m-0 text-muted">{r.preview}</p>
       <p className="m-0 text-bright">{r.restart}</p>
       {!settings.file.comments_preserved ? (
         <p className="m-0 text-warn" data-testid="review-comments">
@@ -70,15 +71,19 @@ export function ReviewDetail({ settings, patch }: { settings: Settings; patch: P
 
 function Outcome({ result }: { result: ActionResult }) {
   const res = result.result as { backup?: string; changes?: AppliedChange[]; message?: string };
-  const staged = (res.changes ?? []).filter((c) => c.applied === "staged");
+  // The daemon's own classification per row is what counts (never the client's preview).
+  const rows = res.changes ?? [];
   return (
     <div className="text-muted">
       {res.backup ? <p className="m-0">{fmt(r.written, { backup: res.backup })}</p> : null}
-      {staged.map((c) => (
-        <p key={`${c.path}:${c.staged_id}`} className="m-0 text-warn">
-          {fmt(r.stagedRow, { path: fieldLabel(c.path, c.label), due: fmtDateTime(c.due_at) })}
-        </p>
-      ))}
+      {rows.length > 0 ? <p className="m-0">{r.serverRows}</p> : null}
+      <ul className="m-0 list-none p-0 pl-[2ch]" data-testid="server-rows">
+        {rows.map((c, i) => (
+          <li key={`${c.path}:${c.direction}:${i}`} className={c.applied === "staged" ? "text-warn" : ""} data-applied={c.applied}>
+            <span className="text-bright">{fieldLabel(c.path, c.label)}</span> · {r.dirWord[c.direction] ?? c.direction} · {fmt(r.applied[c.applied] ?? c.applied, { due: fmtDateTime(c.due_at) })}
+          </li>
+        ))}
+      </ul>
       <p className="m-0 text-bright">{r.restart}</p>
     </div>
   );

@@ -106,6 +106,13 @@ export interface DiffRow {
 
 function cmpDirection(field: SettingsField, oldV: FieldValue, newV: FieldValue): ChangeDirection {
   if (field.direction === "false_loosens") return newV === false ? "loosens" : "tightens";
+  if (field.direction === "order_loosens") {
+    // A later entry of `choices` loosens (notify level: all < trades < errors < none).
+    const order = field.choices ?? [];
+    const a = order.indexOf(String(oldV));
+    const b = order.indexOf(String(newV));
+    return a < 0 || b < 0 ? "neutral" : b > a ? "loosens" : "tightens";
+  }
   const a = typeof oldV === "number" ? new Big(oldV) : isDecimal(oldV) ? new Big(oldV) : null;
   const b = typeof newV === "number" ? new Big(newV) : isDecimal(newV) ? new Big(newV) : null;
   if (a === null || b === null) return "neutral";
@@ -119,7 +126,8 @@ function cmpDirection(field: SettingsField, oldV: FieldValue, newV: FieldValue):
 export function classify(field: SettingsField, newV: FieldValue, delayApplies: boolean): DiffRow[] {
   const oldV = field.value;
   if (sameValue(field, oldV, newV)) return [];
-  const limited = field.limit_kind === "risk" || field.limit_kind === "budget";
+  // Every limit kind except `none` is delayed (risk, budget, monitoring; review M2/L1).
+  const limited = field.limit_kind !== "none";
   const row = (direction: ChangeDirection, extra: Partial<DiffRow> = {}): DiffRow => ({
     path: field.path,
     field,

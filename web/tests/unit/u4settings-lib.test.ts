@@ -90,6 +90,15 @@ describe("classify against the file value", () => {
   });
 });
 
+describe("review L1/M2: notify level orders, monitoring is delayed too", () => {
+  const level = field({ path: "gateway.telegram.notify_level", kind: "enum", unit: null, min: null, max: null, choices: ["all", "trades", "errors", "none"], direction: "order_loosens", limit_kind: "monitoring", value: "trades" });
+  it("a later choice loosens, an earlier one tightens; loosening monitoring is staged when the delay applies", () => {
+    expect(classify(level, "errors", true)[0]).toMatchObject({ direction: "loosens", staged: true });
+    expect(classify(level, "all", true)[0]).toMatchObject({ direction: "tightens", staged: false });
+    expect(classify(level, "none", false)[0]).toMatchObject({ direction: "loosens", staged: false });
+  });
+});
+
 describe("buildPatch and groupDiff", () => {
   it("sends only changed, valid fields, with API types; invalid ones block", () => {
     const p = buildPatch(settings(true), { "risk.max_order_pct": "1.5", "risk.max_orders_per_day": "150", "risk.require_stop_loss": true, "gateway.telegram.notify_level": "all", "risk.min_stop_atr_mult": "x" });

@@ -238,7 +238,7 @@ function apply(req: ActionReq, def: ProfileDef, st: State, id: string): ActionOu
     const field = current(f0);
     if (!inRange(field, value)) return refusedMsg(id, "config_invalid", `${field.path}: must be between ${field.min ?? "-"} and ${field.max ?? "-"}`);
     const base = { path: field.path, label: field.label, old: field.value, staged_id: null, due_at: null, added: null, removed: null };
-    const limited = field.limit_kind === "risk" || field.limit_kind === "budget";
+    const limited = field.limit_kind !== "none";
     if (field.kind === "symbols") {
       const before = Array.isArray(field.value) ? field.value : [];
       const after = value as string[];

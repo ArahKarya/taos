@@ -59,7 +59,7 @@ export function sectionsFor(def: ProfileDef): { key: string; title: string; fiel
       key: "notifications",
       title: "Notifications",
       fields: [
-        f({ path: "gateway.telegram.notify_level", label: "Notify level", kind: "enum", choices: ["all", "trades", "errors", "none"], description: "all, trades, errors, atau none", direction: "neutral", limit_kind: "none", value: "trades", default: "trades", in_file: false }),
+        f({ path: "gateway.telegram.notify_level", label: "Notify level", kind: "enum", choices: ["all", "trades", "errors", "none"], description: "all, trades, errors, atau none", direction: "order_loosens", limit_kind: "monitoring", value: "trades", default: "trades", in_file: false }),
         f({ path: "gateway.telegram.daily_summary_at", label: "Daily summary at", kind: "time", description: "jam ringkasan harian (WIB)", direction: "neutral", limit_kind: "none", value: "07:00", default: "07:00" }),
       ],
     },
@@ -119,6 +119,10 @@ export function directionOf(field: SettingsField, value: FieldValue): Direction 
   const b = num(value);
   if (field.kind === "bool") return field.value === value ? "unchanged" : field.direction === "false_loosens" ? (value === false ? "loosens" : "tightens") : "neutral";
   if (a && b ? a.eq(b) : field.value === value) return "unchanged";
+  if (field.direction === "order_loosens") {
+    const order = field.choices ?? [];
+    return order.indexOf(String(value)) > order.indexOf(String(field.value)) ? "loosens" : "tightens";
+  }
   if (field.direction === "neutral" || !a || !b) return "neutral";
   const up = b.gt(a);
   return field.direction === "lower_loosens" ? (up ? "tightens" : "loosens") : up ? "loosens" : "tightens";

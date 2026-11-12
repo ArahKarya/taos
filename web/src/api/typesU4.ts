@@ -7,8 +7,8 @@ import type { Iso } from "./types";
 // ---------- U4a settings ----------
 
 export type FieldKind = "decimal" | "int" | "bool" | "enum" | "time" | "symbols";
-export type Direction = "higher_loosens" | "lower_loosens" | "false_loosens" | "add_loosens" | "neutral";
-export type LimitKind = "risk" | "budget" | "none";
+export type Direction = "higher_loosens" | "lower_loosens" | "false_loosens" | "add_loosens" | "order_loosens" | "neutral";
+export type LimitKind = "risk" | "budget" | "monitoring" | "none";
 /** A value as the API carries it: decimal string, int, bool, enum/time string, symbol list. */
 export type FieldValue = string | number | boolean | string[] | null;
 
