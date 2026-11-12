@@ -1,0 +1,40 @@
+import { expect, type Page } from "@playwright/test";
+
+export const TOKEN = "demo-token-not-a-secret";
+
+/** Collects console errors and CSP violations; the expected 401 on the first /session is ignored. */
+export function watchConsole(page: Page): string[] {
+  const problems: string[] = [];
+  page.on("console", (m) => {
+    const text = m.text();
+    if (m.type() !== "error" && !/Content Security Policy/i.test(text)) return;
+    if (/status of 401/.test(text)) return;
+    problems.push(`${m.type()}: ${text}`);
+  });
+  page.on("pageerror", (e) => problems.push(`pageerror: ${e.message}`));
+  return problems;
+}
+
+export const ORIGIN = "http://localhost:4317";
+
+export async function setScenario(page: Page, scenario: string): Promise<void> {
+  await page.context().addCookies([{ name: "taos_mock", value: scenario, url: ORIGIN }]);
+}
+
+export async function login(page: Page, scheme?: string): Promise<void> {
+  await page.goto("/app/");
+  if (scheme) {
+    await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);
+    await page.reload();
+  }
+  const input = page.getByLabel("token dashboard");
+  await expect(input).toBeVisible();
+  await input.fill(TOKEN);
+  await input.press("Enter");
+  await expect(page.getByRole("heading", { name: /perlu perhatian/i })).toBeVisible();
+}
+
+export async function noHorizontalOverflow(page: Page): Promise<void> {
+  const { scroll, width } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, width: window.innerWidth }));
+  expect(scroll, "page must not scroll sideways").toBeLessThanOrEqual(width);
+}
