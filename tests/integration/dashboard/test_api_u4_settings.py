@@ -65,6 +65,8 @@ def test_every_u4_settings_fixture_matches_the_real_handlers() -> None:
         settings = _check("settings", r.get("settings"))["data"]
         assert settings["running"]["daemon"] == "up"
         assert settings["delay_applies"] is True
+        assert settings["delay_reason"] == "file_mode_live"
+        assert settings["running"]["mode"] == "live_micro"
         assert settings["file"]["file_hash"] == file_hash(r.paths.config.read_bytes())
         _check("secrets", r.get("secrets"))
         _check("action_settings_apply", _apply(r, 1, ("risk.max_order_pct", "1.5")))

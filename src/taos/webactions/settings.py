@@ -67,17 +67,23 @@ class SettingsActions:
         self._promotion_pending = promotion_pending
         self.lock = threading.Lock()  # satu penulis config/.env per profil
 
-    def delays_loosening(self, file_mode: str) -> bool:
-        """Review M2: tunda bila mode BERKAS atau mode BERJALAN live/live_micro, atau ada stage
-        promosi ke sana. Demosi (berkas langsung `shadow`) tidak pernah memperpendek tunda selama
-        daemon live masih berjalan atau promosi berikutnya sedang menunggu cool-off."""
-        if file_mode in DELAY_MODES or self._running_mode in DELAY_MODES:
-            return True
+    def delay_reason(self, file_mode: str) -> str | None:
+        """Review M2: kenapa pelonggaran ditunda (None = tidak ditunda). Mode BERKAS atau mode
+        BERJALAN live/live_micro, atau stage promosi ke sana. Demosi (berkas langsung `shadow`)
+        tidak memperpendek tunda selama daemon live berjalan atau promosi menunggu cool-off.
+        Satu aturan untuk `settings-apply` dan `GET settings` (`delay_applies`/`delay_reason`)."""
+        if file_mode in DELAY_MODES:
+            return "file_mode_live"
+        if self._running_mode in DELAY_MODES:
+            return "running_mode_live"
         try:
-            return self._promotion_pending()
+            return "promotion_stage_open" if self._promotion_pending() else None
         except Exception:
             _log.exception("could not read the promotion stage; delaying the loosening")
-            return True  # fail-closed
+            return "promotion_stage_unknown"  # fail-closed
+
+    def delays_loosening(self, file_mode: str) -> bool:
+        return self.delay_reason(file_mode) is not None
 
     def executors(self) -> dict[str, Executor]:
         return {"settings-apply": self.apply, "settings-cancel": self.cancel}

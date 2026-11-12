@@ -52,8 +52,10 @@ class SettingsOps:
         request_restart: Callable[[], None] | None,
         environ: Mapping[str, str],
         clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        delay_reason: Callable[[str], str | None] | None = None,
     ) -> None:
         self._paths = paths
+        self._delay_reason = delay_reason
         self._store = store
         self._lock = lock
         self._request_restart = request_restart
@@ -76,7 +78,17 @@ class SettingsOps:
             "env_restart_required": _env_hash(self._paths) != self._env_at_start,
             "secrets": envfile.status(self._paths.env),
             "required": sorted(_required_now(self._paths)),
+            **self._delay_info(),
         }  # fmt: skip
+
+    def _delay_info(self) -> dict[str, object]:
+        """Review M2: mode berjalan + alasan tunda dengan aturan yang SAMA dengan settings-apply."""
+        try:
+            file_mode = load_config(self._paths.config).mode
+        except ConfigError:
+            file_mode = "unknown"
+        reason = self._delay_reason(file_mode) if self._delay_reason is not None else None
+        return {"running_mode": self._running_mode, "delay_reason": reason}
 
     # --- rahasia -----------------------------------------------------------------------------
 

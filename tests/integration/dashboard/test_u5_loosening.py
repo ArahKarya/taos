@@ -107,3 +107,23 @@ def test_demote_keeps_pending_loosenings_and_says_so() -> None:
         assert _staged(r) == before  # tidak dibatalkan, jatuh tempo tidak dimajukan
         assert data["result"]["pending_settings"] == [before[0][0]]
         assert "keep their due time" in data["result"]["warning"]
+
+
+def _delay(r: Rig) -> tuple[bool, str | None, str | None]:
+    reply = r.get("settings")
+    assert reply.status_code == 200, reply.text
+    found = reply.json()["data"]
+    return found["delay_applies"], found["delay_reason"], found["running"]["mode"]
+
+
+def test_get_settings_reports_the_same_delay_rule_as_settings_apply() -> None:
+    """`delay_applies`/`delay_reason` = aturan daemon M2 (bukan hanya mode berkas)."""
+    with rig() as r:
+        assert _delay(r) == (False, None, "shadow")
+        r.post("promote", body(1))
+        assert _delay(r) == (True, "promotion_stage_open", "shadow")
+    with rig(config=LIVE_MICRO, running=LIVE_MICRO) as r:
+        assert _delay(r) == (True, "file_mode_live", "live_micro")
+        _demote(r, 1)
+        assert _delay(r) == (True, "running_mode_live", "live_micro")
+        assert _apply(r, 2, "risk.max_order_pct", "5")["result_code"] == "staged"

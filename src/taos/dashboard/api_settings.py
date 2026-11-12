@@ -7,6 +7,7 @@ rahasia tidak pernah sampai ke proses ini.
 
 import hashlib
 import json
+import re
 import sqlite3
 from collections.abc import Sequence
 from datetime import datetime
@@ -95,17 +96,20 @@ def settings(app: "DashboardApp", name: str, now: datetime) -> Result:
     running_hash = str(info["config_hash"]) if info and info.get("config_hash") else None
     mode = config.mode if config is not None else "unknown"
     staged, recovery, available = _state(paths, now)
+    reason = _delay_reason(info, mode)
     result: Json = {
         "mode": mode,
         "file": {"config_hash": file_config_hash, "file_hash": hashlib.sha256(data).hexdigest(),
                  "modified_at": iso(modified), "valid": not issues, "issues": issues,
                  "comments_preserved": False},
         "running": {"daemon": daemon, "config_hash": running_hash,
+                    "mode": _running_mode(info),
                     "started_at": iso(cast("str | None", info.get("started_at"))) if info else None,
                     "restart_required": None if running_hash is None
                     else running_hash != file_config_hash},
         "loosen_delay_s": LOOSEN_DELAY_S,
-        "delay_applies": mode in DELAY_MODES,
+        "delay_applies": reason is not None,
+        "delay_reason": reason,
         "staged_available": available,
         "sections": _sections(config, _in_file(text)),
         "staged": staged,
@@ -113,6 +117,27 @@ def settings(app: "DashboardApp", name: str, now: datetime) -> Result:
         "cli_only": list(CLI_ONLY),
     }  # fmt: skip
     return result, {}
+
+
+_MODE = re.compile(r"[a-z_]{1,20}")
+DELAY_REASONS = frozenset({"file_mode_live", "running_mode_live", "promotion_stage_open",
+                           "promotion_stage_unknown"})  # fmt: skip
+
+
+def _running_mode(info: dict[str, Any] | None) -> str | None:
+    found = info.get("running_mode") if info else None
+    return found if isinstance(found, str) and _MODE.fullmatch(found) else None
+
+
+def _delay_reason(info: dict[str, Any] | None, file_mode: str) -> str | None:
+    """Review M2: alasan dari DAEMON (aturan yang sama dengan `settings-apply`). Daemon tidak
+    bisa ditanya (atau versi lama tanpa kunci ini): hanya mode berkas yang diketahui."""
+    if info is not None and "delay_reason" in info:
+        found = info.get("delay_reason")
+        if found is None:
+            return None
+        return found if found in DELAY_REASONS else "promotion_stage_unknown"  # fail-closed
+    return "file_mode_live" if file_mode in DELAY_MODES else None
 
 
 def _in_file(text: str) -> set[str]:

@@ -65,9 +65,10 @@ Not paginated. Reads `config.yaml` (0640) and `state.db` (`mode=ro`) itself; ask
 |---|---|---|
 | `mode` | string | current `mode` of the file (read-only here) |
 | `file` | object | `{config_hash, file_hash, modified_at, valid (bool), issues: [{field, message}], comments_preserved (bool)}`. `config_hash` = the normalised hash the journal records (`taos.config.loader.config_hash`); `file_hash` = sha256 of the raw file bytes = **the `base_hash` the client sends back** (§3.1). `valid` = the file passes the same Pydantic schema + `validate_combinations` the CLI/daemon use, plus the `taos run` mode rule; `issues` otherwise (messages ≤ 300 chars). `comments_preserved` is always `false` (see §3.1 "Comments"). |
-| `running` | object | `{daemon: "up" \| "down" \| "no_ui_socket", config_hash (string or null), started_at (string or null), restart_required (bool or null)}`; `restart_required` = the running daemon's hash differs from the file's (null when the daemon is not answering) |
+| `running` | object | `{daemon: "up" \| "down" \| "no_ui_socket", config_hash (string or null), started_at (string or null), restart_required (bool or null), mode (string or null)}`; `restart_required` = the running daemon's hash differs from the file's (null when the daemon is not answering); `mode` = the mode the daemon runs (null when it is not answering) |
 | `loosen_delay_s` | int | 1800 (B61, constant in code, not configurable) |
-| `delay_applies` | bool | true when the file's `mode` is `live` or `live_micro` |
+| `delay_applies` | bool | true when a loosening would be **staged** now: exactly the daemon's rule of §3.1 step 5 (review M2), i.e. `delay_reason != null` |
+| `delay_reason` | string or null | from the daemon (`ui.config`), first match: `file_mode_live` (file mode `live`/`live_micro`), `running_mode_live` (the running daemon is `live`/`live_micro`, e.g. after a demotion before the restart), `promotion_stage_open` (a U5 promotion stage to `live_micro`/`live` is open), `promotion_stage_unknown` (the stage could not be read: fail-closed); null = loosenings apply now. Daemon not answering: only the file is known (`file_mode_live` or null) |
 | `sections` | object[] | `[{key, title, fields: [field]}]`, order as in §1 |
 | `staged_available` | bool | false when state.db is not migrated to `0015` yet (`staged` is then `[]`) |
 | `staged` | object[] | pending staged loosening changes (§3.2): `{id, path, op ("set" \| "allowlist_add"), value, old, login, action_id, created_at, due_at, remaining_s (int)}` |
