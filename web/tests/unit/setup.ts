@@ -6,7 +6,7 @@ import { afterAll, afterEach, beforeAll } from "vitest";
 import { handleMock, resetMock } from "../../mock/handler";
 
 /** A one-cookie jar so the mock session behaves like the browser's HttpOnly cookie. */
-export const jar = { cookie: "" as string, scenario: "normal" };
+export const jar = { cookie: "" as string, scenario: "normal", auth: "tailnet" as "tailnet" | "token" };
 
 export const server = setupServer(
   http.all("*/api/v1/*", async ({ request }) => {
@@ -14,7 +14,7 @@ export const server = setupServer(
     const out = handleMock({
       method: request.method,
       url: request.url,
-      cookie: [jar.cookie, `taos_mock=${jar.scenario}`].filter(Boolean).join("; "),
+      cookie: [jar.cookie, `taos_mock=${jar.scenario}`, `taos_auth=${jar.auth}`].filter(Boolean).join("; "),
       body,
       contentType: request.headers.get("content-type"),
     });
@@ -36,6 +36,7 @@ afterEach(() => {
   resetMock();
   jar.cookie = "";
   jar.scenario = "normal";
+  jar.auth = "tailnet";
   try {
     window.localStorage.clear();
   } catch {

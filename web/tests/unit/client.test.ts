@@ -1,11 +1,12 @@
 import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, get, onUnauthorized } from "../../src/api/client";
+import { ApiError, get, onForbidden, onUnauthorized } from "../../src/api/client";
 import { api } from "../../src/api/endpoints";
 import { jar, server } from "./setup";
 
 describe("api client", () => {
-  it("returns 401 as ApiError and notifies the app", async () => {
+  it("returns 401 as ApiError and notifies the app (token mode)", async () => {
+    jar.auth = "token";
     const listener = vi.fn();
     const off = onUnauthorized(listener);
     await expect(api.session()).rejects.toMatchObject({ status: 401, code: "unauthorized" });
@@ -13,11 +14,33 @@ describe("api client", () => {
     off();
   });
 
-  it("unwraps the envelope after login", async () => {
+  it("unwraps the envelope after login (token mode)", async () => {
+    jar.auth = "token";
     await api.login("demo-token-not-a-secret");
     const { data, meta } = await api.session();
+    expect(data.auth).toBe("token");
     expect(data.profiles).toContain("demo");
     expect(meta.api_version).toBe("1");
+  });
+
+  it("tailnet mode needs no login and refuses one with 409", async () => {
+    const { data } = await api.session();
+    expect(data.auth).toBe("tailnet");
+    expect(data.login_required).toBe(false);
+    await expect(api.login("x")).rejects.toMatchObject({ status: 409, code: "login_not_used" });
+  });
+
+  it("a 403 on data requests notifies the forbidden listener, not the login", async () => {
+    jar.scenario = "forbidden";
+    const forbidden = vi.fn();
+    const unauthorized = vi.fn();
+    const offF = onForbidden(forbidden);
+    const offU = onUnauthorized(unauthorized);
+    await expect(api.session()).rejects.toMatchObject({ status: 403 });
+    expect(forbidden).toHaveBeenCalledTimes(1);
+    expect(unauthorized).not.toHaveBeenCalled();
+    offF();
+    offU();
   });
 
   it("maps 429 with Retry-After", async () => {
@@ -32,7 +55,6 @@ describe("api client", () => {
   });
 
   it("passes cursor and limit, and exposes next_cursor", async () => {
-    await api.login("demo-token-not-a-secret");
     const first = await api.decisions("demo", "all", { limit: 10 });
     expect(first.items).toHaveLength(10);
     expect(first.nextCursor).not.toBeNull();
@@ -41,7 +63,6 @@ describe("api client", () => {
   });
 
   it("treats 503 as unavailable with the server message", async () => {
-    await api.login("demo-token-not-a-secret");
     jar.scenario = "error";
     const err = (await get("/profiles/demo/jobs").catch((e: unknown) => e)) as ApiError;
     expect(err.isUnavailable).toBe(true);

@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { App } from "../../src/app/App";
 import { Login } from "../../src/app/Login";
 import { PrefsProvider } from "../../src/app/prefs";
@@ -23,7 +23,31 @@ function wrap(ui: ReactNode, path = "/") {
   );
 }
 
-describe("login", () => {
+describe("entry", () => {
+  it("tailnet mode opens straight into the overview, no login", async () => {
+    wrap(<App />);
+    expect(await screen.findByRole("heading", { name: /perlu perhatian/i })).toBeInTheDocument();
+    expect(screen.queryByLabelText("token dashboard")).toBeNull();
+    expect(await screen.findByText(/auth tailnet 100\.64\.0\.7/)).toBeInTheDocument();
+  });
+
+  it("403 shows the device-not-allowed screen with retry", async () => {
+    jar.scenario = "forbidden";
+    const user = userEvent.setup();
+    wrap(<App />);
+    expect(await screen.findByRole("heading", { name: /AKSES DITOLAK/ })).toBeInTheDocument();
+    expect(screen.queryByLabelText("token dashboard")).toBeNull();
+    jar.scenario = "normal";
+    await user.keyboard("r");
+    expect(await screen.findByRole("heading", { name: /perlu perhatian/i })).toBeInTheDocument();
+  });
+});
+
+describe("login (token mode)", () => {
+  beforeEach(() => {
+    jar.auth = "token";
+  });
+
   it("shows the login screen on 401 and enters after a valid token", async () => {
     const user = userEvent.setup();
     wrap(<App />);
@@ -56,7 +80,6 @@ describe("login", () => {
 
 describe("decisions view", () => {
   async function renderPane() {
-    await api.login("demo-token-not-a-secret");
     return wrap(
       <ProfileContext.Provider value={{ current: "demo", all: ["demo"], pollS: 15, select: () => undefined }}>
         <DecisionsPane profile="demo" />

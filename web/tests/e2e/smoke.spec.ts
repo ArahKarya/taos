@@ -1,16 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { login, noHorizontalOverflow, setScenario, watchConsole } from "./helpers";
+import { login, noHorizontalOverflow, open, setAuth, setScenario, watchConsole } from "./helpers";
 
-test("login → overview → trading → decision → theme → palette", async ({ page, isMobile }) => {
+test("open → overview → trading → decision → theme → palette (tailnet, no login)", async ({ page, isMobile }) => {
   const problems = watchConsole(page);
 
-  // Login: wrong token first, then the right one.
-  await page.goto("/app/");
-  const input = page.getByLabel("token dashboard");
-  await input.fill("not-the-token");
-  await input.press("Enter");
-  await expect(page.getByRole("alert")).toContainText("Token ditolak");
-  await login(page);
+  await open(page);
+  await expect(page.getByLabel("token dashboard")).toHaveCount(0);
   await expect(page.locator("header.statusline")).toContainText("TAOS");
   await noHorizontalOverflow(page);
 
@@ -61,9 +56,32 @@ test("login → overview → trading → decision → theme → palette", async 
   expect(problems).toEqual([]);
 });
 
+test("token mode: wrong token, then login", async ({ page }) => {
+  const problems = watchConsole(page);
+  await setAuth(page, "token");
+  await page.goto("/app/");
+  const input = page.getByLabel("token dashboard");
+  await input.fill("not-the-token");
+  await input.press("Enter");
+  await expect(page.getByRole("alert")).toContainText("Token ditolak");
+  await login(page);
+  await expect(page.getByRole("heading", { name: /perlu perhatian/i })).toBeVisible();
+  expect(problems).toEqual([]);
+});
+
+test("403: device not on the tailnet gets its own screen and can retry", async ({ page }) => {
+  await setScenario(page, "forbidden");
+  await page.goto("/app/");
+  await expect(page.getByRole("heading", { name: /AKSES DITOLAK/ })).toBeVisible();
+  await expect(page.getByLabel("token dashboard")).toHaveCount(0);
+  await setScenario(page, "normal");
+  await page.getByRole("button", { name: /Coba lagi/ }).click();
+  await expect(page.getByRole("heading", { name: /perlu perhatian/i })).toBeVisible();
+});
+
 test("help overlay and keyboard view switching", async ({ page, isMobile }) => {
   test.skip(isMobile, "hardware keyboard only");
-  await login(page);
+  await open(page);
   await page.keyboard.press("?");
   await expect(page.getByRole("dialog", { name: "Bantuan tombol" })).toBeVisible();
   await page.keyboard.press("Escape");
@@ -72,7 +90,7 @@ test("help overlay and keyboard view switching", async ({ page, isMobile }) => {
   await expect(page).toHaveURL(/\/app\/sistem/);
 });
 
-test("stream refused → polling banner; 401 later → login", async ({ page }) => {
+test("stream refused → polling banner; 401 later → login (token mode)", async ({ page }) => {
   await setScenario(page, "busy");
   await login(page);
   await expect(page.getByText(/Stream tidak tersedia/)).toBeVisible();
@@ -83,7 +101,7 @@ test("stream refused → polling banner; 401 later → login", async ({ page }) 
 
 test("SPA deep link and empty states", async ({ page }) => {
   await setScenario(page, "empty");
-  await login(page);
+  await open(page);
   await page.goto("/app/trading/demo");
   await expect(page.getByText(/Tidak ada posisi terbuka/)).toBeVisible();
   await expect(page.getByText(/Belum ada order intent/)).toBeVisible();

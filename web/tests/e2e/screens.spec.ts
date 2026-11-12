@@ -3,7 +3,7 @@
  * phone. Run with `pnpm screenshots`; output goes to web/screenshots/.
  */
 import { expect, test, type Page } from "@playwright/test";
-import { login, setScenario } from "./helpers";
+import { open, setAuth, setScenario } from "./helpers";
 
 const OUT = "screenshots";
 const VIEWPORTS = { desktop: { width: 1440, height: 900 }, mobile: { width: 375, height: 812 } } as const;
@@ -25,6 +25,8 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
       test.setTimeout(120_000);
       const full = vp === "desktop";
       await page.setViewportSize(size);
+      // Token mode only for the login screenshot; everything else runs in tailnet mode.
+      await setAuth(page, "token");
       await page.goto("/app/");
       await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);
       await page.reload();
@@ -32,9 +34,16 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
       await page.getByLabel("token dashboard").fill("wrong-token");
       await page.getByLabel("token dashboard").press("Enter");
       await expect(page.getByRole("alert")).toBeVisible();
-      await shoot(page, `01-login-${scheme}-${vp}`, false);
+      await shoot(page, `01-login-token-mode-${scheme}-${vp}`, false);
 
-      await login(page);
+      await setAuth(page, "tailnet");
+      await setScenario(page, "forbidden");
+      await page.reload();
+      await expect(page.getByRole("heading", { name: /AKSES DITOLAK/ })).toBeVisible();
+      await shoot(page, `01b-forbidden-403-${scheme}-${vp}`, false);
+      await setScenario(page, "normal");
+
+      await open(page);
       await shoot(page, `02-overview-${scheme}-${vp}`, full);
 
       await page.goto("/app/trading/demo");
@@ -84,7 +93,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
 test("screens states", async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop);
   await setScenario(page, "empty");
-  await login(page, "amber");
+  await open(page, "amber");
   await page.goto("/app/trading/demo");
   await expect(page.getByText(/Tidak ada posisi terbuka/)).toBeVisible();
   await shoot(page, "11-empty-amber-desktop", true);

@@ -57,6 +57,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
   const session = useSession().data?.data;
   const profiles = useMemo(() => session?.profiles ?? [], [session]);
   const pollS = session?.poll_interval_s ?? 15;
+  const tokenAuth = session?.auth === "token";
   const { current, select } = useProfileState(profiles);
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -108,10 +109,15 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
       { id: "scanlines", group: s.palette.theme, label: `${s.palette.scanlines}: ${prefs.scanlines ? "on" : "off"}`, run: () => update({ scanlines: !prefs.scanlines }) },
       { id: "rail", group: s.palette.go, label: s.palette.rail, hint: "[", run: () => update({ railCollapsed: !prefs.railCollapsed }) },
       { id: "help", group: s.palette.go, label: s.palette.help, hint: "?", run: () => setHelp(true) },
-      { id: "add-profile", group: s.palette.profile, label: s.palette.addProfile, run: onAddProfile },
-      { id: "logout", group: s.palette.profile, label: s.palette.logout, run: () => void logout() },
+      // Tailnet mode has no login, so nothing to add or log out of.
+      ...(tokenAuth
+        ? [
+            { id: "add-profile", group: s.palette.profile, label: s.palette.addProfile, run: onAddProfile },
+            { id: "logout", group: s.palette.profile, label: s.palette.logout, run: () => void logout() },
+          ]
+        : []),
     ],
-    [current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update],
+    [current, logout, navigate, onAddProfile, prefs, profiles, select, toggleTheme, update, tokenAuth],
   );
 
   useGlobalKeys({

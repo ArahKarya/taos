@@ -36,6 +36,16 @@ export function emitUnauthorized(): void {
   for (const listener of unauthorizedListeners) listener();
 }
 
+const forbiddenListeners = new Set<(error: ApiError) => void>();
+
+/** 403 on a data request: this device is not allowed (tailnet mode), not a login problem. */
+export function onForbidden(listener: (error: ApiError) => void): () => void {
+  forbiddenListeners.add(listener);
+  return () => forbiddenListeners.delete(listener);
+}
+
+const AUTH_ROUTES = ["/login", "/logout"];
+
 function retryAfter(res: Response): number | null {
   const raw = res.headers.get("Retry-After");
   if (!raw) return null;
@@ -85,6 +95,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const message = isEnvelope(body) && !body.ok ? (body.error.message ?? code) : res.statusText;
   const error = new ApiError(res.status, code, message, retryAfter(res));
   if (error.isUnauthorized) emitUnauthorized();
+  if (error.status === 403 && !AUTH_ROUTES.includes(path)) for (const l of forbiddenListeners) l(error);
   throw error;
 }
 

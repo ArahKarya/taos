@@ -24,7 +24,14 @@ export interface ApiErrorBody {
   error: { code: string; message?: string };
 }
 
+export type AuthMode = "tailnet" | "token";
+
 export interface Session {
+  /** tailnet: no login at all; token: cookie session from POST /login. */
+  auth: AuthMode;
+  login_required: boolean;
+  /** The client address as the server sees it (socket peer). */
+  peer: string;
   profiles: string[];
   server_version: string;
   api_version: string;
@@ -385,7 +392,7 @@ export interface CandleSeries {
   markers: CandleMarker[];
 }
 
-export const TIMEFRAMES = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d"] as const;
+export const TIMEFRAMES = ["1m", "5m", "15m", "1h", "4h", "1d"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export interface Page<T> {

@@ -1,4 +1,4 @@
-import { useOverview } from "../api/queries";
+import { useOverview, useSession } from "../api/queries";
 import { s } from "../i18n";
 import { feedHealth, killText } from "../lib/health";
 import { fmtClock } from "../lib/time";
@@ -26,6 +26,18 @@ function StreamSeg() {
       </span>{" "}
       <span className={isLive ? "text-bright" : "text-muted"}>{s.status.stream[live.status]}</span>
       {isLive ? <span className="cursor-block ml-1" aria-hidden="true" /> : null}
+    </span>
+  );
+}
+
+/** How this browser is authenticated, kept quiet: `auth tailnet 100.64.0.7`. */
+function AuthSeg() {
+  const session = useSession().data?.data;
+  if (!session) return null;
+  const mode = session.auth;
+  return (
+    <span className="seg whitespace-nowrap text-muted max-lg:hidden" title={`${s.auth.label}: ${mode} · ${session.peer}`}>
+      {s.auth.label} {s.auth[mode]} {session.peer}
     </span>
   );
 }
@@ -77,6 +89,7 @@ export function StatusLine({ onSwitchProfile }: { onSwitchProfile: () => void })
           {feed ? <span className={feed.tag === "ok" ? "text-fg" : feed.tag === "off" ? "text-muted" : "text-warn"}>{feed.text}</span> : "-"}
         </span>
         <StreamSeg />
+        <AuthSeg />
         <span className="ml-auto max-md:hidden">
           <Clock />
         </span>

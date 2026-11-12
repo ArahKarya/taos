@@ -66,6 +66,11 @@ function Server() {
       <QueryView query={q} lines={3}>
         {({ data }) => (
           <dl className="kv m-0 [&_dd]:text-left">
+            <dt>{s.auth.label}</dt>
+            <dd>
+              <span className="text-bright">{s.auth[data.auth]}</span>
+              {data.peer ? <span className="text-muted"> · {data.peer}</span> : null}
+            </dd>
             <dt>{s.system.version}</dt>
             <dd className="text-bright">{data.server_version}</dd>
             <dt>{s.system.api}</dt>

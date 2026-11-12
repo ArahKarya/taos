@@ -2,8 +2,10 @@
  * The mock API, framework-free: one function from request to response. Used by the Vite
  * dev/preview middleware (Playwright, screenshots, `pnpm dev:mock`) and by MSW in unit tests.
  *
- * Scenario (cookie `taos_mock`): normal | empty | error | busy. `busy` refuses the stream with
- * 503 stream_busy so the UI falls back to polling.
+ * Scenario (cookie `taos_mock`): normal | empty | error | busy | forbidden. `busy` refuses the
+ * stream with 503 stream_busy so the UI falls back to polling; `forbidden` answers 403 like a
+ * device that is not on the tailnet.
+ * Auth mode (cookie `taos_auth`): tailnet (default; no login, every profile visible) | token.
  */
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
@@ -22,7 +24,9 @@ export interface MockResponse {
   body: unknown;
 }
 
-export type Scenario = "normal" | "empty" | "error" | "busy";
+export type Scenario = "normal" | "empty" | "error" | "busy" | "forbidden";
+export type AuthMode = "tailnet" | "token";
+export const MOCK_PEER = "100.64.0.7";
 
 const SESSION_COOKIE = "taos_dash";
 const sessions = new Map<string, Set<string>>();
@@ -72,15 +76,21 @@ function page<T>(items: readonly T[], q: URLSearchParams, extra: Record<string, 
 
 export function scenarioOf(req: MockRequest): Scenario {
   const v = cookies(req.cookie).taos_mock;
-  return v === "empty" || v === "error" || v === "busy" ? v : "normal";
+  return v === "empty" || v === "error" || v === "busy" || v === "forbidden" ? v : "normal";
+}
+
+export function authModeOf(req: MockRequest): AuthMode {
+  return cookies(req.cookie).taos_auth === "token" ? "token" : "tailnet";
 }
 
 export function sessionProfiles(req: MockRequest): Set<string> | null {
+  if (authModeOf(req) === "tailnet") return new Set(PROFILES.map((p) => p.name));
   const sid = cookies(req.cookie)[SESSION_COOKIE];
   return sid ? (sessions.get(sid) ?? null) : null;
 }
 
 function login(req: MockRequest): MockResponse {
+  if (authModeOf(req) === "tailnet") return fail(409, "login_not_used", "login is not used in tailnet mode");
   if (failures >= LOCKOUT_AFTER) return fail(429, "rate_limited", "too many failed attempts", { "Retry-After": "300" });
   if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
   let token: unknown;
@@ -174,11 +184,16 @@ export function handleMock(req: MockRequest): MockResponse {
     if (sid) sessions.delete(sid);
     return ok({ logged_out: true }, {}, { "Set-Cookie": `${SESSION_COOKIE}=; Max-Age=0; Path=/` });
   }
+  if (scenarioOf(req) === "forbidden") return fail(403, "forbidden", `peer 192.0.2.44 is not on the tailnet`);
   const visible = sessionProfiles(req);
   if (!visible) return fail(401, "unauthorized", "unauthorized", { "WWW-Authenticate": 'Bearer realm="taos"' });
   const names = PROFILES.map((p) => p.name).filter((n) => visible.has(n));
   if (path === "/session") {
+    const auth = authModeOf(req);
     return ok({
+      auth,
+      login_required: auth === "token",
+      peer: MOCK_PEER,
       profiles: names,
       server_version: "0.9.0-mock",
       api_version: "1",

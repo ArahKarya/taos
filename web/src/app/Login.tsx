@@ -16,6 +16,8 @@ export function loginErrorText(error: unknown): string {
       return s.login.forbidden;
     case 413:
       return s.login.tooLarge;
+    case 409:
+      return s.login.notUsed;
     case 429:
       return fmt(s.login.locked, { min: Math.max(1, Math.ceil((error.retryAfterS ?? 300) / 60)) });
     default:

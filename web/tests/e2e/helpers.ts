@@ -21,7 +21,23 @@ export async function setScenario(page: Page, scenario: string): Promise<void> {
   await page.context().addCookies([{ name: "taos_mock", value: scenario, url: ORIGIN }]);
 }
 
+export async function setAuth(page: Page, auth: "tailnet" | "token"): Promise<void> {
+  await page.context().addCookies([{ name: "taos_auth", value: auth, url: ORIGIN }]);
+}
+
+/** Tailnet mode (default): opening the app goes straight to the overview. */
+export async function open(page: Page, scheme?: string): Promise<void> {
+  await page.goto("/app/");
+  if (scheme) {
+    await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);
+    await page.reload();
+  }
+  await expect(page.getByRole("heading", { name: /perlu perhatian/i })).toBeVisible();
+}
+
+/** Token mode: the login screen first. */
 export async function login(page: Page, scheme?: string): Promise<void> {
+  await setAuth(page, "token");
   await page.goto("/app/");
   if (scheme) {
     await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);

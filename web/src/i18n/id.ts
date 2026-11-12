@@ -98,10 +98,28 @@ export const id = {
     locked: "Klien ini dikunci karena terlalu banyak percobaan gagal. Coba lagi dalam {min} menit.",
     forbidden: "Permintaan ditolak (lintas situs). Buka UI dari alamat dashboard yang sama.",
     tooLarge: "Token terlalu panjang.",
+    notUsed: "Server ini memakai mode tailnet: tidak perlu login. Muat ulang halaman.",
     note: "Token tidak disimpan di browser. Sesi berupa cookie HttpOnly, berlaku 12 jam, hilang saat dashboard restart.",
     addTitle: "TAMBAH PROFIL",
     cancel: "Batal",
     ok: "Profil ditambahkan: {list}",
+  },
+  forbidden: {
+    title: "AKSES DITOLAK",
+    lead: "Perangkat ini tidak diizinkan membuka dashboard TAOS.",
+    why: "Dashboard hanya menjawab perangkat yang terhubung ke jaringan Tailscale operator. Tidak ada login: terhubung ke tailnet adalah autentikasinya.",
+    server: "pesan server",
+    steps: [
+      "Nyalakan Tailscale di perangkat ini dan pastikan statusnya terhubung.",
+      "Buka dashboard lewat alamat tailnet (nama mesin atau IP 100.x.y.z), bukan alamat LAN atau publik.",
+      "Kalau perangkat ini baru, pastikan sudah disetujui di tailnet operator.",
+    ],
+    retry: "Coba lagi",
+  },
+  auth: {
+    label: "auth",
+    tailnet: "tailnet",
+    token: "token",
   },
   overview: {
     title: "Beranda",

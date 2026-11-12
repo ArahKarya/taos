@@ -30,9 +30,10 @@ function shapeDiff(a: unknown, b: unknown, path = "$"): string[] {
   return typeof a === typeof b ? [] : [`${path}: ${typeof a} vs ${typeof b}`];
 }
 
+/** Token-mode session cookie (the shared fixtures describe token mode). */
 function login(): string {
-  const res = handleMock({ method: "POST", url: "/api/v1/login", body: JSON.stringify({ token: "demo-token-not-a-secret" }), contentType: "application/json" });
-  return (res.headers["Set-Cookie"] ?? "").split(";")[0] ?? "";
+  const res = handleMock({ method: "POST", url: "/api/v1/login", cookie: "taos_auth=token", body: JSON.stringify({ token: "demo-token-not-a-secret" }), contentType: "application/json" });
+  return `taos_auth=token; ${(res.headers["Set-Cookie"] ?? "").split(";")[0] ?? ""}`;
 }
 
 const ROUTES: Record<string, string> = {
@@ -73,6 +74,17 @@ describe("mock API matches the U1 contract fixtures", () => {
       expect(shapeDiff(fixture, res.body)).toEqual([]);
     });
   }
+
+  it("tailnet session and refused login match their fixtures", () => {
+    const session = JSON.parse(readFileSync(join(DIR, "session_tailnet.json"), "utf8")) as unknown;
+    const s1 = handleMock({ method: "GET", url: "/api/v1/session", cookie: "taos_auth=tailnet" });
+    expect(s1.status).toBe(200);
+    expect(shapeDiff(session, s1.body)).toEqual([]);
+    const refused = JSON.parse(readFileSync(join(DIR, "login_tailnet.json"), "utf8")) as unknown;
+    const l = handleMock({ method: "POST", url: "/api/v1/login", cookie: "taos_auth=tailnet", body: "{}", contentType: "application/json" });
+    expect(l.status).toBe(409);
+    expect(l.body).toEqual(refused);
+  });
 
   it("errors use the error envelope", () => {
     const fixture = JSON.parse(readFileSync(join(DIR, "error.json"), "utf8")) as unknown;

@@ -28,6 +28,10 @@ function toMock(req: IncomingMessage, body: string | null): MockRequest {
 function stream(req: IncomingMessage, res: ServerResponse): void {
   const mreq = toMock(req, null);
   const visible = sessionProfiles(mreq);
+  if (scenarioOf(mreq) === "forbidden") {
+    res.writeHead(403, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"forbidden","message":"peer is not on the tailnet"}}');
+    return;
+  }
   if (!visible) {
     res.writeHead(401, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"unauthorized"}}');
     return;

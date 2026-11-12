@@ -18,9 +18,16 @@ pnpm screenshots     # regenerate web/screenshots/ (dark/light, desktop/phone)
 pnpm exec playwright install chromium   # once, for e2e
 ```
 
-Mock login tokens (invented, not secrets): `demo-token-not-a-secret` (three profiles: paper,
-live_micro, live) and `demo-token-paper-only`. Mock scenarios via the `taos_mock` cookie:
-`normal`, `empty`, `error` (503 on journal reads), `busy` (stream refused, polling fallback).
+Auth (contract §2): the app always starts with `GET /api/v1/session`. In `tailnet` mode there is
+no login at all (the status line and Sistem show `auth tailnet <peer>`, logout is hidden); in
+`token` mode a 401 shows the token login. A 403 shows the "device not allowed" screen (retry
+with `r`). `public/403.html` is a self-contained page the server can return for 403 on `/app`
+itself (its only inline `<style>` has CSP hash `sha256-T9kMHWttRhVaicNccV5UgzGZzWl5nmcuRMfjOc9JEwc=`).
+
+Mock (all values invented): tailnet mode by default, three profiles (paper, live_micro, live).
+Cookie `taos_auth=token` switches to token mode with tokens `demo-token-not-a-secret` (all
+profiles) and `demo-token-paper-only`. Cookie `taos_mock` picks a scenario: `normal`, `empty`,
+`error` (503 on journal reads), `busy` (stream refused, polling fallback), `forbidden` (403).
 
 ## Layout of the code
 
