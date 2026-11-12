@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "config.yaml changed since you loaded it; reload settings",
+    "action_id": "a-77aa88bb99cc00dd",
+    "result_code": "stale_base"
+  }
+}
