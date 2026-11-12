@@ -80,7 +80,9 @@ test("strategy: playbook renders as text only, list row opens the detail", async
   await expect(playbook.getByText('<script>alert("x")</script>', { exact: false })).toBeVisible();
   await expect(playbook.locator("script, a, b, img")).toHaveCount(0);
   await expect(page.locator("#overrides").getByText("[KETAT]").first()).toBeVisible();
-  await expect(page.getByText(/Hasil backtest tidak disimpan/)).toBeVisible();
+  // U3: persisted backtests replace the old "tidak disimpan" note.
+  await expect(page.getByText(/Hasil backtest tidak disimpan/)).toHaveCount(0);
+  await expect(page.locator("#backtest").getByTestId("backtest-job").first()).toContainText("[DONE]");
 });
 
 test("research: pick a run, the DAG and the proposal label show", async ({ page }) => {

@@ -27,6 +27,8 @@ export async function setAuth(page: Page, auth: "tailnet" | "token"): Promise<vo
 
 /** Tailnet mode (default): opening the app goes straight to the overview. */
 export async function open(page: Page, scheme?: string): Promise<void> {
+  // The mock keeps U3 action state in memory (kill, audit rows): start every test from scratch.
+  await page.request.post(`${ORIGIN}/api/v1/__mock/reset`, { data: {} });
   await page.goto("/app/");
   if (scheme) {
     await page.evaluate((sc) => localStorage.setItem("taos.ui.prefs", JSON.stringify({ scheme: sc })), scheme);
