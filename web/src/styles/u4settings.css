@@ -44,7 +44,7 @@ input.settings-input {
   max-width: 100%;
 }
 input.settings-input-wide {
-  width: 48ch;
+  width: min(48ch, 100%);
 }
 input.tui-check {
   accent-color: var(--pri);

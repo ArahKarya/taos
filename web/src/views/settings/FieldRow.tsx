@@ -86,7 +86,7 @@ export function FieldRow({ field, draft, delayApplies, disabled, onChange, onRes
         <span className="block text-muted [overflow-wrap:anywhere]">{field.path}</span>
       </label>
       <div className="settings-control">
-        <span className="inline-flex flex-wrap items-center gap-x-1">
+        <span className="flex min-w-0 flex-wrap items-center gap-x-1">
           <Input field={field} draft={draft} disabled={disabled} onChange={onChange} id={id} describedBy={`${id}-meta`} />
           {unit ? <span className="text-muted">{unit}</span> : null}
           {edited ? (
