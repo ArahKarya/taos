@@ -102,7 +102,10 @@ class SettingsActions:
 
     def _finish(self, found: Plan, written: _Written | None, ctx: Context) -> Outcome:
         staged_paths = {s.path for s in found.staged}
-        self._store.supersede(sorted(found.touched - staged_paths), f"changed by {ctx.action_id}")
+        dropped = self._store.supersede(sorted(found.touched - staged_paths), ctx.action_id)
+        if dropped:  # pengetatan/nilai sama membuang pelonggaran tertunda path itu: tercatat
+            self._store.record(Record("settings_staged_cancelled", ctx.action_id, ctx.who.login,
+                                      tuple(dropped), detail="superseded"))  # fmt: skip
         ids = self._store.stage(found.staged, login=ctx.who.login, action_id=ctx.action_id,
                                 delay_s=self._delay_s)  # fmt: skip
         by_path = {s.path: ids[i] for i, s in enumerate(found.staged)}
