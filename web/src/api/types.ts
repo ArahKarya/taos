@@ -26,6 +26,13 @@ export interface ApiErrorBody {
 
 export type AuthMode = "tailnet" | "token";
 
+export interface TlsStatus {
+  not_after: Iso | null;
+  days_left: number | null;
+  last_reload_error: string | null;
+  last_reload_at: Iso | null;
+}
+
 export interface Session {
   /** tailnet: no login at all; token: cookie session from POST /login. */
   auth: AuthMode;
@@ -37,6 +44,8 @@ export interface Session {
   api_version: string;
   server_time: Iso;
   tls: boolean;
+  /** null without TLS. */
+  tls_status: TlsStatus | null;
   stream: { interval_s: number; heartbeat_s: number; max_duration_s: number };
   poll_interval_s: number;
 }

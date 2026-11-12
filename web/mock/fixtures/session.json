@@ -11,6 +11,7 @@
     "api_version": "1",
     "server_time": "2026-11-11T05:00:00Z",
     "tls": false,
+    "tls_status": null,
     "stream": {
       "interval_s": 5,
       "heartbeat_s": 15,

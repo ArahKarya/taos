@@ -1,9 +1,9 @@
 import { ApiError } from "../../api/client";
 import { useJobs, useOverviews, usePipeline, useSession } from "../../api/queries";
-import type { Job, PipelineRun, PipelineTask } from "../../api/types";
+import type { Job, PipelineRun, PipelineTask, Session } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
-import { s } from "../../i18n";
-import { feedHealth, reconHealth } from "../../lib/health";
+import { fmt, s } from "../../i18n";
+import { feedHealth, reconHealth, TLS_WARN_DAYS } from "../../lib/health";
 import { fmtClock, fmtDateTime } from "../../lib/time";
 import { ModeBadge } from "../../ui/ModeBadge";
 import { Pane } from "../../ui/Pane";
@@ -59,6 +59,19 @@ function Services() {
   );
 }
 
+function TlsLine({ data }: { data: Session }) {
+  if (!data.tls || !data.tls_status) return data.tls ? <Tag kind="ok" /> : <span className="text-muted">off (Tailscale)</span>;
+  const t = data.tls_status;
+  const warn = t.days_left !== null && t.days_left < TLS_WARN_DAYS;
+  return (
+    <span className="flex flex-wrap gap-x-1">
+      <Tag kind={t.last_reload_error ? "fail" : warn ? "warn" : "ok"} />
+      {t.not_after ? <span className={warn ? "text-warn" : "text-muted"}>{fmt(s.system.tlsUntil, { date: fmtDateTime(t.not_after), days: t.days_left ?? "?" })}</span> : null}
+      {t.last_reload_error ? <span className="text-loss">{fmt(s.system.tlsReloadError, { msg: t.last_reload_error })}</span> : null}
+    </span>
+  );
+}
+
 function Server() {
   const q = useSession();
   return (
@@ -76,7 +89,9 @@ function Server() {
             <dt>{s.system.api}</dt>
             <dd>v{data.api_version}</dd>
             <dt>{s.system.tls}</dt>
-            <dd>{data.tls ? <Tag kind="ok" /> : <span className="text-muted">off (Tailscale)</span>}</dd>
+            <dd>
+              <TlsLine data={data} />
+            </dd>
             <dt>stream</dt>
             <dd className="text-muted">
               {data.stream.interval_s}s · heartbeat {data.stream.heartbeat_s}s · maks {data.stream.max_duration_s}s

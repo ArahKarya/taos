@@ -70,6 +70,12 @@ describe("api client", () => {
     expect(kills.items[0]).toMatchObject({ action: "on", scope: "venue" });
   });
 
+  it("logout sends JSON (415 otherwise) and candles refuse unknown symbols", async () => {
+    await expect(api.logout()).resolves.toMatchObject({ data: { logged_out: true } });
+    await expect(api.candles("demo", "DOGE/USDT", "1h")).rejects.toMatchObject({ status: 400 });
+    await expect(api.decisions("demo", "all", { cursor: "not-a-cursor" })).rejects.toMatchObject({ code: "bad_cursor" });
+  });
+
   it("treats 503 as unavailable with the server message", async () => {
     jar.scenario = "error";
     const err = (await get("/profiles/demo/jobs").catch((e: unknown) => e)) as ApiError;

@@ -1,4 +1,5 @@
-import type { Equity, KillSwitch, MarketData, Reconciliation, Severity } from "../api/types";
+import type { Alert, Equity, KillSwitch, MarketData, Reconciliation, Session, Severity } from "../api/types";
+import { fmt, s as strings } from "../i18n";
 import type { TagKind } from "../ui/Tag";
 import { toBig } from "./decimal";
 import { fmtAgeSeconds } from "./time";
@@ -54,4 +55,21 @@ export function severityTag(severity: Severity | string): TagKind {
 
 export function severityRank(severity: Severity | string): number {
   return severity === "critical" ? 0 : severity === "warning" ? 1 : 2;
+}
+
+/** The contract asks for a warning below 14 days or when the last certificate reload failed. */
+export const TLS_WARN_DAYS = 14;
+
+/** Client-side alerts about the dashboard server itself (not tied to a profile). */
+export function serverAlerts(session: Session | undefined): Alert[] {
+  const tls = session?.tls_status;
+  if (!tls) return [];
+  const out: Alert[] = [];
+  if (tls.last_reload_error) {
+    out.push({ code: "tls_reload_error", severity: "critical", message: fmt(strings.system.tlsBroken, { msg: tls.last_reload_error }), venue: null, symbol: null });
+  }
+  if (tls.days_left !== null && tls.days_left < TLS_WARN_DAYS) {
+    out.push({ code: "tls_expiring", severity: tls.days_left < 3 ? "critical" : "warning", message: fmt(strings.system.tlsExpiring, { days: tls.days_left }), venue: null, symbol: null });
+  }
+  return out;
 }

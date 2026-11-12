@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useTrades } from "../../api/queries";
+import { qk, useBadCursorReset, useTrades } from "../../api/queries";
 import type { Trade, TradeState } from "../../api/types";
 import { s } from "../../i18n";
 import { fmtNum, fmtPrice } from "../../lib/decimal";
@@ -68,6 +68,7 @@ export function TradesPane({ profile, base, symbols, strategies }: { profile: st
   const [strategy, setStrategy] = useState("");
   // Server-side exact-match filters (contract 3.7): pagination stays correct.
   const q = useTrades(profile, state, { symbol: symbol || undefined, strategy: strategy || undefined });
+  const badCursor = useBadCursorReset(qk.trades(profile, state, symbol || undefined, strategy || undefined), q.error);
   const rows = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
   const cols = useMemo(() => columns(base), [base]);
   const filtered = symbol !== "" || strategy !== "";
@@ -100,7 +101,8 @@ export function TradesPane({ profile, base, symbols, strategies }: { profile: st
         ) : null}
       </div>
       {q.isPending ? <Skeleton lines={5} width={80} /> : null}
-      {q.error && !q.data ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
+      {badCursor ? <p className="m-0 text-info">{s.errors.badCursor}</p> : null}
+      {q.error && !q.data && !badCursor ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
       {q.data && rows.length === 0 ? <Empty>{filtered ? s.trading.tradesFilteredEmpty : s.trading.tradesEmpty}</Empty> : null}
       {rows.length > 0 ? <Table caption={s.trading.trades} columns={cols} rows={rows} rowKey={(t) => t.id} /> : null}
       <LoadMore loaded={rows.length} total={rows.length} hasMore={!!q.hasNextPage} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} filtered={false} />

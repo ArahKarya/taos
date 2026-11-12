@@ -34,7 +34,8 @@ export const api = {
   session: () => get<Session>("/session"),
   profiles: () => get<ProfileSummary[]>("/profiles"),
   login: (token: string) => post<{ profiles: string[] }>("/login", { token }),
-  logout: () => post<{ logged_out: boolean }>("/logout"),
+  // The server requires a JSON content type (415 otherwise); the body is an empty object.
+  logout: () => post<{ logged_out: boolean }>("/logout", {}),
   overview: (profile: string) => get<Overview>(`${p(profile)}/overview`),
   equity: (profile: string, range: Range) => get<EquitySeries>(`${p(profile)}/equity`, { range }),
   positions: (profile: string, a: PageArgs = {}) => getPage<Position>(`${p(profile)}/positions`, { ...a }),

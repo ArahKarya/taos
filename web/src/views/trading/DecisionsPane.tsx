@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useDecisions } from "../../api/queries";
+import { qk, useBadCursorReset, useDecisions } from "../../api/queries";
 import type { Decision, Outcome, RiskCheck } from "../../api/types";
 import { checkName, fmt, padCheck, s } from "../../i18n";
 import { CHECK_CLASS, CHECK_GLYPH, decisionMatches, decisiveCheck, orderedChecks, summarize } from "../../lib/checks";
@@ -141,6 +141,7 @@ export function DecisionsPane({ profile }: { profile: string }) {
   const [filter, setFilter] = useState("");
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const q = useDecisions(profile, outcome);
+  const badCursor = useBadCursorReset(qk.decisions(profile, outcome), q.error);
   const all = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data]);
   const rows = useMemo(() => all.filter((d) => decisionMatches(d, filter)), [all, filter]);
   const toggle = (id: string) =>
@@ -168,7 +169,8 @@ export function DecisionsPane({ profile }: { profile: string }) {
         <FilterInput value={filter} onChange={setFilter} label={`${s.common.filter} ${s.trading.decisions}`} placeholder="simbol / strategi / R9" />
       </div>
       {q.isPending ? <Skeleton lines={6} width={70} /> : null}
-      {q.error && !q.data ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
+      {badCursor ? <p className="m-0 text-info">{s.errors.badCursor}</p> : null}
+      {q.error && !q.data && !badCursor ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
       {q.data && all.length === 0 ? <Empty>{s.trading.decisionsEmpty}</Empty> : null}
       {q.data && all.length > 0 && rows.length === 0 ? <Empty>{s.trading.decisionsFilteredEmpty}</Empty> : null}
       {rows.length > 0 ? (

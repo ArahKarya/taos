@@ -1,4 +1,4 @@
-import { useKillHistory, useOverview, useRisk } from "../../api/queries";
+import { qk, useBadCursorReset, useKillHistory, useOverview, useRisk } from "../../api/queries";
 import type { KillEvent, RiskLimit } from "../../api/types";
 import { useCurrentProfile } from "../../app/profile";
 import { checkName, padCheck, s } from "../../i18n";
@@ -62,11 +62,13 @@ const killColumns: Column<KillEvent>[] = [
 
 function KillHistory({ profile }: { profile: string }) {
   const q = useKillHistory(profile);
+  const badCursor = useBadCursorReset(qk.kill(profile), q.error);
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
   return (
     <Pane title={s.risk.killHistory} id="kill-history">
       {q.isPending ? <Skeleton lines={3} width={60} /> : null}
-      {q.error && !q.data ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
+      {badCursor ? <p className="m-0 text-info">{s.errors.badCursor}</p> : null}
+      {q.error && !q.data && !badCursor ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
       {q.data && rows.length === 0 ? <Empty>{s.risk.killHistoryEmpty}</Empty> : null}
       {rows.length > 0 ? <Table caption={s.risk.killHistory} columns={killColumns} rows={rows} rowKey={(k) => k.id} /> : null}
       <LoadMore loaded={rows.length} total={rows.length} hasMore={!!q.hasNextPage} busy={q.isFetchingNextPage} onMore={() => void q.fetchNextPage()} filtered={false} />

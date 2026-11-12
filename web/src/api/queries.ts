@@ -1,4 +1,5 @@
-import { useInfiniteQuery, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useEffect } from "react";
 import { usePollInterval } from "../live/LiveProvider";
 import { ApiError } from "./client";
 import { api } from "./endpoints";
@@ -74,6 +75,19 @@ export function useFills(profile: string, limit = 20) {
   return useQuery({ queryKey: qk.fills(profile), queryFn: () => api.fills(profile, { limit }), refetchInterval: TABLE_REFRESH_MS });
 }
 
+/**
+ * 400 bad_cursor: the cursor no longer matches (rows changed, filter changed). Drop the loaded
+ * pages and start again from the first page; the caller shows a short notice.
+ */
+export function useBadCursorReset(key: readonly unknown[], error: unknown): boolean {
+  const client = useQueryClient();
+  const bad = error instanceof ApiError && error.code === "bad_cursor";
+  useEffect(() => {
+    if (bad) void client.resetQueries({ queryKey: key, exact: true });
+  }, [bad, client, key]);
+  return bad;
+}
+
 export function useTrades(profile: string, state: TradeState, filters: { symbol?: string; strategy?: string } = {}, limit = 25) {
   return useInfiniteQuery({
     queryKey: qk.trades(profile, state, filters.symbol, filters.strategy),
@@ -123,14 +137,17 @@ export function useStrategies(profile: string) {
   return useQuery({ queryKey: qk.strategies(profile), queryFn: () => api.strategies(profile, { limit: 200 }), staleTime: 60_000 });
 }
 
+export const CANDLE_BACKOFF_MS = 15_000;
+
 export function useCandles(profile: string, symbol: string | null, timeframe: string) {
   return useQuery({
     queryKey: qk.candles(profile, symbol ?? "", timeframe),
     queryFn: () => api.candles(profile, symbol as string, timeframe),
     enabled: !!symbol,
-    refetchInterval: 30_000,
-    // 503 here means the daemon is down: say so at once instead of retrying.
-    retry: (count: number, error: Error) => !(error instanceof ApiError && error.status === 503) && count < 2,
+    // 503 = daemon down or the dashboard's 15 s backoff after a daemon failure; 400 = symbol not
+    // allowed. Neither improves with immediate retries: show the state, ask again after 15 s.
+    refetchInterval: (query) => (query.state.error instanceof ApiError && query.state.error.status === 503 ? CANDLE_BACKOFF_MS : 30_000),
+    retry: (count: number, error: Error) => !(error instanceof ApiError && (error.status === 503 || error.status === 400)) && count < 2,
   });
 }
 

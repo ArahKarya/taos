@@ -62,13 +62,22 @@ const fail = (status: number, code: string, message: string, headers: Record<str
   body: { ok: false, error: { code, message } },
 });
 
+function decodeCursor(cursor: string | null): number {
+  if (!cursor) return 0;
+  try {
+    return Number.parseInt(atob(cursor), 10);
+  } catch {
+    return Number.NaN;
+  }
+}
+
 /** Keyset-like pagination over an in-memory list; the cursor is an opaque offset. */
 function page<T>(items: readonly T[], q: URLSearchParams, extra: Record<string, unknown> = {}): MockResponse {
   const limit = q.has("limit") ? Number(q.get("limit")) : 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) return fail(400, "bad_request", "limit must be an integer 1..200");
   const cursor = q.get("cursor");
-  const offset = cursor ? Number.parseInt(atob(cursor), 10) : 0;
-  if (cursor && !Number.isFinite(offset)) return fail(400, "bad_request", "malformed cursor");
+  const offset = decodeCursor(cursor);
+  if (cursor && (!Number.isFinite(offset) || offset > items.length)) return fail(400, "bad_cursor", "cursor does not match this list");
   const slice = items.slice(offset, offset + limit);
   const next = offset + limit < items.length ? btoa(String(offset + limit)) : null;
   return ok(slice, { limit, next_cursor: next, ...extra });
@@ -169,6 +178,8 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       const symbol = q.get("symbol");
       const tf = q.get("timeframe");
       if (!symbol || !tf) return fail(400, "bad_request", "symbol and timeframe are required");
+      const known = new Set([...Object.values(data.risk.allowlist).flat(), ...data.strategies.flatMap((st) => st.symbols)]);
+      if (!known.has(symbol)) return fail(400, "bad_request", "symbol is not in the allowlist or a strategy");
       const series = buildCandles(data, symbol, tf, Number(q.get("limit") ?? 200), now);
       return ok(empty ? { ...series, candles: [], markers: [] } : series);
     }
@@ -185,6 +196,7 @@ export function handleMock(req: MockRequest): MockResponse {
     return req.method === "POST" ? login(req) : fail(405, "method_not_allowed", "method not allowed", { Allow: "POST" });
   }
   if (path === "/logout") {
+    if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
     const sid = cookies(req.cookie)[SESSION_COOKIE];
     if (sid) sessions.delete(sid);
     return ok({ logged_out: true }, {}, { "Set-Cookie": `${SESSION_COOKIE}=; Max-Age=0; Path=/` });
@@ -204,6 +216,7 @@ export function handleMock(req: MockRequest): MockResponse {
       api_version: "1",
       server_time: meta().server_time,
       tls: false,
+      tls_status: null,
       stream: { interval_s: 3, heartbeat_s: 15, max_duration_s: 900 },
       poll_interval_s: 10,
     });

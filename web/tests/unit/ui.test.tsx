@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { filterCommands, matchScore } from "../../src/app/commands";
 import { decisionMatches, decisiveCheck, summarize } from "../../src/lib/checks";
-import { feedHealth, pnlTodayPct, reconHealth } from "../../src/lib/health";
+import { feedHealth, pnlTodayPct, reconHealth, serverAlerts } from "../../src/lib/health";
 import { fmtAgeSeconds, fmtClock } from "../../src/lib/time";
 import { blocks, Meter, meterLevel } from "../../src/ui/Meter";
 import { direction, Signed } from "../../src/ui/Signed";
@@ -86,6 +86,12 @@ describe("helpers", () => {
     expect(pnlTodayPct({ value: "1045.5", at: null, age_s: null, realized: null, unrealized: null, day_start: "1000", peak: null, pnl_today: "45.5", drawdown_pct: null })?.startsWith("4.55")).toBe(true);
     expect(reconHealth([{ venue: "paper", status: "mismatch", at: null, age_s: 120, diffs: 1 }]).tag).toBe("fail");
     expect(feedHealth({ available: false, reason: "daemon is not running", venue: null, transport: null, quotes: [] }).tag).toBe("off");
+  });
+  it("warns about TLS expiry and reload errors", () => {
+    const base = { tls: true, tls_status: { not_after: "2026-11-20T00:00:00Z", days_left: 8, last_reload_error: null, last_reload_at: null } };
+    expect(serverAlerts(base as never).map((a) => a.code)).toEqual(["tls_expiring"]);
+    expect(serverAlerts({ tls: true, tls_status: { not_after: null, days_left: 60, last_reload_error: "bad key", last_reload_at: null } } as never)[0]?.severity).toBe("critical");
+    expect(serverAlerts({ tls: false, tls_status: null } as never)).toEqual([]);
   });
   it("finds why a decision was rejected", () => {
     expect(decisiveCheck(decision)?.check).toBe("R9");

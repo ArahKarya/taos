@@ -1,6 +1,6 @@
 import { useOverview, useSession } from "../api/queries";
 import { s } from "../i18n";
-import { feedHealth, killText } from "../lib/health";
+import { feedHealth, killText, serverAlerts } from "../lib/health";
 import { fmtClock } from "../lib/time";
 import { useLive } from "../live/LiveProvider";
 import { ModeBadge } from "../ui/ModeBadge";
@@ -35,10 +35,18 @@ function AuthSeg() {
   const session = useSession().data?.data;
   if (!session) return null;
   const mode = session.auth;
+  const tlsBad = serverAlerts(session).length > 0;
   return (
-    <span className="seg whitespace-nowrap text-muted max-lg:hidden" title={`${s.auth.label}: ${mode} · ${session.peer}`}>
-      {s.auth.label} {s.auth[mode]} {session.peer}
-    </span>
+    <>
+      {tlsBad ? (
+        <span className="seg whitespace-nowrap">
+          <span className="tag tag-warn">[TLS]</span>
+        </span>
+      ) : null}
+      <span className="seg whitespace-nowrap text-muted max-lg:hidden" title={`${s.auth.label}: ${mode} · ${session.peer}`}>
+        {s.auth.label} {s.auth[mode]} {session.peer}
+      </span>
+    </>
   );
 }
 

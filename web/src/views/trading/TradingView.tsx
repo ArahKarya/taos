@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useOverview, usePositions, useStrategies } from "../../api/queries";
+import { useOverview, usePositions, useRisk, useStrategies } from "../../api/queries";
 import { useCurrentProfile } from "../../app/profile";
 import { s } from "../../i18n";
 import { ModeBadge } from "../../ui/ModeBadge";
@@ -11,11 +11,13 @@ import { PositionsPane } from "./PositionsPane";
 import { TradesPane } from "./TradesPane";
 
 /**
- * Symbols worth charting: what the daemon quotes first (its candle cache can only hold those),
- * then open positions, then strategy symbols.
+ * Symbols the chart may ask for: the API only serves candles for allowlisted or strategy
+ * symbols (anything else is 400). Ordered: what the daemon quotes (its cache holds those),
+ * then open positions, then the rest.
  */
-export function chartSymbols(positions: readonly string[], quotes: readonly string[], strategies: readonly string[]): string[] {
-  return [...new Set([...quotes, ...positions, ...strategies])];
+export function chartSymbols(allowed: readonly string[], quotes: readonly string[], positions: readonly string[]): string[] {
+  const ok = new Set(allowed);
+  return [...new Set([...quotes, ...positions, ...allowed])].filter((sym) => ok.has(sym));
 }
 
 function Trading({ profile }: { profile: string }) {
@@ -27,15 +29,17 @@ function Trading({ profile }: { profile: string }) {
   const strategies = useMemo(() => strategiesQ.data?.items ?? [], [strategiesQ.data]);
   const [picked, setPicked] = useState<string | null>(null);
   const [pickedTf, setTimeframe] = useState<string | null>(null);
+  const risk = useRisk(profile).data?.data;
   const symbols = useMemo(
     () =>
       chartSymbols(
-        positions.map((p) => p.symbol),
+        [...Object.values(risk?.allowlist ?? {}).flat(), ...strategies.flatMap((st) => st.symbols)],
         ov.data?.data.market_data.quotes.map((q) => q.symbol) ?? [],
-        strategies.flatMap((st) => st.symbols),
+        positions.map((p) => p.symbol),
       ),
-    [positions, ov.data, strategies],
+    [positions, ov.data, strategies, risk],
   );
+  const tradeSymbols = useMemo(() => [...new Set([...symbols, ...positions.map((p) => p.symbol)])], [symbols, positions]);
   const symbol = picked ?? symbols[0] ?? null;
   // Default to the timeframe the active strategy trades: that is what the daemon caches.
   const strategyTf = strategies.find((st) => st.status === "active" && (CHART_TIMEFRAMES as readonly string[]).includes(st.timeframe))?.timeframe;
@@ -62,10 +66,11 @@ function Trading({ profile }: { profile: string }) {
           timeframe={timeframe}
           onTimeframe={setTimeframe}
           position={positions.find((p) => p.symbol === symbol)}
+          daemonRunning={ov.data?.data.daemon.running ?? false}
         />
         <DecisionsPane profile={profile} />
       </div>
-      <TradesPane profile={profile} base={base} symbols={symbols} strategies={strategies.map((st) => st.name)} />
+      <TradesPane profile={profile} base={base} symbols={tradeSymbols} strategies={strategies.map((st) => st.name)} />
     </div>
   );
 }

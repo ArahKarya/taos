@@ -180,6 +180,13 @@ test.describe("token mode", () => {
     await input.press("Enter");
     await expect(page.getByRole("heading", { name: /perlu perhatian/i })).toBeVisible();
     await expect(page.locator("header.statusline")).toContainText("LIVE", { timeout: 20_000 });
+    // Logout through the palette: POST /api/v1/logout with a JSON body, then back to login.
+    const logout = page.waitForResponse((r) => r.url().endsWith("/api/v1/logout"));
+    await page.keyboard.press("Control+k");
+    await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").fill("keluar");
+    await page.getByRole("dialog", { name: "Palet perintah" }).getByRole("combobox").press("Enter");
+    expect((await logout).status()).toBe(200);
+    await expect(page.getByLabel("token dashboard")).toBeVisible();
     expect(w.problems).toEqual([]);
   });
 });

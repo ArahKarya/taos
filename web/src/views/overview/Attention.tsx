@@ -21,8 +21,10 @@ export function collectAlerts(profiles: readonly string[], results: readonly Use
 }
 
 /** The focal point of the overview: everything that needs the operator, worst first, across profiles. */
-export function Attention({ profiles, results }: { profiles: readonly string[]; results: readonly UseQueryResult<Result<Overview>>[] }) {
-  const rows = collectAlerts(profiles, results);
+export function Attention({ profiles, results, server = [] }: { profiles: readonly string[]; results: readonly UseQueryResult<Result<Overview>>[]; server?: readonly Alert[] }) {
+  const rows = [...server.map((alert) => ({ profile: "dashboard", alert })), ...collectAlerts(profiles, results)].sort(
+    (a, b) => severityRank(a.alert.severity) - severityRank(b.alert.severity),
+  );
   const pending = results.some((r) => r.isPending);
   const failed = results.filter((r) => r.error);
   const crit = rows.filter((r) => r.alert.severity === "critical").length;
