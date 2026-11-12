@@ -139,3 +139,20 @@ def test_plain_integers_still_work() -> None:
 def test_heartbeat_url_with_trailing_newline_is_rejected() -> None:
     with pytest.raises(ConfigError, match=r"heartbeat\.url"):
         parse_config('heartbeat:\n  url: "https://hc.example/x\\n"\n')
+
+
+def test_dump_and_hash_accept_path_fields() -> None:
+    # dashboard.tls_cert/tls_key bertipe Path: `taos run` menghitung hash config saat start, dan
+    # yaml.safe_dump tidak bisa menulis PosixPath (daemon gagal start setelah TLS diaktifkan).
+    from taos.config.loader import config_hash, dump_config  # noqa: PLC0415
+    from taos.config.schema import TaosConfig  # noqa: PLC0415
+
+    data = {"dashboard": {"tls_cert": "/var/lib/taos/tls/fullchain.pem",
+                          "tls_key": "/var/lib/taos/tls/privkey.pem"}}  # fmt: skip
+    config = TaosConfig.model_validate(data)
+
+    text = dump_config(config)
+
+    assert "tls_cert: /var/lib/taos/tls/fullchain.pem" in text
+    assert config_hash(config) == config_hash(TaosConfig.model_validate(data))
+    assert config_hash(config) != config_hash(TaosConfig())
