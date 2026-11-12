@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "risk_overrides: risk override max_order_pct=5 would loosen the profile limit 2",
+    "action_id": "a-77aa88bb99cc00dd",
+    "result_code": "overrides_loosen"
+  }
+}
