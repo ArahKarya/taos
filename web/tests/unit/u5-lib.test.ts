@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { ApiError } from "../../src/api/client";
+import { PROMOTION_RETRIES, promotionRetry, promotionRetryDelay } from "../../src/api/queriesU5";
 import type { CheckItem, Promotion } from "../../src/api/typesU5";
 import { errorText, outcomeText } from "../../src/i18n/u3";
 import { checkLabel, reasonText, u5 } from "../../src/i18n/u5";
@@ -10,6 +12,19 @@ import { clockText, deadlineOf, secondsLeft } from "../../src/lib/remaining";
 const fx = (name: string) => (JSON.parse(readFileSync(join(__dirname, "../../mock/fixtures/u5", `${name}.json`), "utf8")) as { data: unknown }).data;
 
 const item = (id: string, status: string): CheckItem => ({ id, label: id, source: "web", status, value: null, threshold: null, detail: "" });
+
+describe("promotion GET under the per-peer limit", () => {
+  it("429 and 503 busy back off (Retry-After first), other errors keep the usual rule", () => {
+    const limited = new ApiError(429, "rate_limited", "x", 7);
+    expect(promotionRetry(0, limited)).toBe(true);
+    expect(promotionRetry(PROMOTION_RETRIES, limited)).toBe(false);
+    expect(promotionRetryDelay(0, limited)).toBe(7000);
+    expect(promotionRetryDelay(2, new ApiError(503, "busy", "x"))).toBe(8000);
+    expect(promotionRetryDelay(9, new ApiError(503, "busy", "x"))).toBe(60_000);
+    expect(promotionRetry(0, new ApiError(503, "unavailable", "x"))).toBe(false);
+    expect(promotionRetry(0, new ApiError(404, "not_found", "x"))).toBe(false);
+  });
+});
 
 describe("checklist tags", () => {
   it("pass/fail/unknown map to [ OK ]/[FAIL]/[ ?? ]; anything else fails closed as ??", () => {
