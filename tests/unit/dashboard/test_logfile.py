@@ -193,7 +193,8 @@ def test_scan_budget_bounds_a_search_without_matches(tmp_path: Path) -> None:
 
 
 def test_page_text_is_capped(tmp_path: Path) -> None:
-    lines = [_line(i, "z " * 990) for i in range(400)]  # ~2 KB per pesan
+    detail = "".join(f"  frame {j} " + "q " * 20 + "\n" for j in range(100))  # > 4000 karakter
+    lines = [_line(i, "z " * 990) + detail for i in range(400)]  # ~6 KB teks per rekaman
     page = read_page(_logs(tmp_path, lines), LogFilter(), None, 200)
 
     text = sum(len(r.message) + len(r.detail or "") for r in page.records)
