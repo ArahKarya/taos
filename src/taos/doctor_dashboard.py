@@ -31,7 +31,11 @@ def _tls(settings: DashboardConfig) -> CheckResult | None:
         found = check(files, now=datetime.now(UTC), allowed_hosts=settings.allowed_hosts)
     except TlsError as exc:
         return CheckResult("dashboard:tls", "fail", str(exc))
-    until = f"valid until {found.not_after.date().isoformat()} for {', '.join(found.names)}"
+    days = (found.not_after - datetime.now(UTC)).days
+    until = (
+        f"valid until {found.not_after.date().isoformat()} ({days} days left)"
+        f" for {', '.join(found.names)}"
+    )
     if found.warnings:
         return CheckResult("dashboard:tls", "warn", f"{until}; {'; '.join(found.warnings)}")
     return CheckResult("dashboard:tls", "ok", until)

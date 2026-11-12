@@ -13,6 +13,7 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.net import trusted_plain_host
 from taos.config.profile import ProfileError, profile_paths, taos_home
 from taos.config.schema import DashboardConfig
+from taos.dashboard import netif
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.auth import DashboardError
 from taos.dashboard.server import make_server
@@ -87,12 +88,22 @@ def prepare(options: DashboardOptions) -> DashboardPlan:
     host = _host(settings, options)
     port = options.port if options.port is not None else settings.port
     tls, warnings = _tls(settings)
+    if settings.auth == "tailnet":
+        warnings = (*warnings, *_interface(host))
     app = DashboardApp.create(
         profiles, refresh_s=options.refresh_s, allowed_hosts=settings.allowed_hosts, tls=tls,
         auth_mode=settings.auth, allowed_peers=settings.allowed_peers,
         trust_loopback=settings.trust_loopback,
     )  # fmt: skip
     return DashboardPlan(app=app, host=host, port=port, warnings=warnings)
+
+
+def _interface(host: str) -> tuple[str, ...]:
+    try:
+        warning = netif.check_tailscale_bind(host)
+    except netif.InterfaceError as exc:
+        raise DashboardError(f"tailnet mode: {exc}") from None
+    return (warning,) if warning else ()
 
 
 def _tls(settings: DashboardConfig) -> tuple[TlsProvider | None, tuple[str, ...]]:

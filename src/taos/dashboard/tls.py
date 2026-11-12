@@ -152,6 +152,8 @@ class TlsProvider:
     _current: TlsCheck | None = None
     _mtime: tuple[int, int] = (0, 0)
     _checked: float = 0.0
+    _last_error: str | None = None
+    _reloaded_at: datetime | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     def start(self) -> TlsCheck:
@@ -178,8 +180,26 @@ class TlsProvider:
             fresh = check(self.files, now=self.wall(), allowed_hosts=self.allowed_hosts)
         except TlsError as exc:
             _log.error("TLS reload failed, keeping the previous certificate: %s", exc)
+            self._last_error = str(exc)
             return
         self._current = fresh
+        self._last_error = None
+        self._reloaded_at = self.wall()
         _log.info("TLS certificate reloaded (valid until %s)", fresh.not_after.date().isoformat())
         for warning in fresh.warnings:
             _log.warning("%s", warning)
+
+    def health(self) -> dict[str, object]:
+        """Kesehatan TLS untuk `/api/v1/session` dan doctor: masa berlaku + error muat ulang."""
+        with self._lock:
+            current, error, reloaded = self._current, self._last_error, self._reloaded_at
+        if current is None:
+            return {"not_after": None, "days_left": None, "last_reload_error": error,
+                    "last_reload_at": None}  # fmt: skip
+        left = current.not_after - self.wall()
+        return {
+            "not_after": current.not_after.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+            "days_left": left.days,
+            "last_reload_error": error,
+            "last_reload_at": reloaded.isoformat().replace("+00:00", "Z") if reloaded else None,
+        }

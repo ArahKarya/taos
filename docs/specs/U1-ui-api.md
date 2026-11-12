@@ -36,6 +36,7 @@ Every JSON response (success or error) is `application/json; charset=utf-8` and 
 | HTTP | `code` | When |
 |---|---|---|
 | 400 | `bad_request` | invalid query parameter / body (message says which) |
+| 400 | `bad_cursor` | `cursor` is malformed, from another endpoint/filter, or has the wrong shape |
 | 401 | `unauthorized` | no or invalid credentials, or the session expired. Never a redirect. |
 | 403 | `forbidden` | cross-site request (`Sec-Fetch-Site: cross-site`, or a foreign `Origin` on POST), or (tailnet mode) a peer address that is not accepted |
 | 409 | `login_not_used` | `POST /login` in tailnet mode |
@@ -96,13 +97,16 @@ always start with `GET /api/v1/session` and branch on `data.auth`:
 
 ### 2.1 `tailnet` mode (`dashboard.auth: tailnet`)
 
-No token, cookie or login. A request is authenticated **only by its TCP peer address** (the socket
-peer; `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP` and similar headers are
-ignored). Accepted peers: loopback and Tailscale addresses (100.64.0.0/10, and fd7a:115c:a1e0::/48
-when the server binds IPv6). If `dashboard.allowed_peers` is set, only those addresses (plus
-loopback) are accepted. Every other peer gets `403 forbidden` on every route (API, stream, `/app`,
-`/`) before anything else is processed. All profiles the dashboard was started with are visible.
-The Host allowlist (421) and the cross-site rejection (`Sec-Fetch-Site: cross-site` → 403) apply
+No token, cookie or login (`?token=` is ignored; no cookie is ever set). A request is
+authenticated **only by its TCP peer address** (the socket peer; `X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP`, `X-Real-IP` and similar headers are
+ignored). Accepted peers: Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48). Loopback and
+the dashboard's own listening address (= local processes on the Pi) are **refused** unless
+`dashboard.trust_loopback: true` (only for local testing or a deliberate local proxy).
+Non-Tailscale peers are closed silently in the accept path (no HTTP response at all). Tailscale
+devices not listed in `dashboard.allowed_peers` (when set) get `403 forbidden` on every route
+(JSON on the API, `403.html` for browser navigations). All profiles the dashboard was started with are visible.
+Without `trust_loopback`, `Host: localhost` / loopback literals are refused too; `Host` must be
+the bind IP or a name in `allowed_hosts`. The Host allowlist (421) and the cross-site rejection (`Sec-Fetch-Site: cross-site` → 403) apply
 to every route in both modes; they are what stops a malicious web page in the operator's browser
 (DNS rebinding / cross-site fetch) from driving the dashboard. State-changing routes in later
 stages will additionally require a same-origin `Origin`.
@@ -135,9 +139,10 @@ session cookie does not count as a failure.
 { "token": "<contents of dashboard.token>" }
 ```
 
-Same-origin required: the request is refused `403 forbidden` when `Sec-Fetch-Site` is present and
-not `same-origin`/`none`, or when `Origin` is present and does not equal the scheme + `Host` of the
-request. (Browsers always send one of them on a `fetch` POST.)
+Same-origin required: `Origin` must be present and equal the request's own origin (scheme + `Host`
+including port), and `Sec-Fetch-Site`, when sent, must be `same-origin` (`same-site` is refused).
+Without `Origin` only scripts sending `Authorization: Bearer <token>` are accepted (token mode).
+Otherwise `403 forbidden`.
 
 On success: `200`, `Set-Cookie: taos_dash=...` and
 
@@ -152,7 +157,7 @@ Errors: 400 (not JSON / no string `token`), 401 (wrong token, counted), 403, 413
 
 ### `POST /api/v1/logout`
 
-No body needed. Same-origin rule as login. Deletes the server-side session (if any) and clears the
+Send `Content-Type: application/json` (body `{}`), else `415`. Same-origin rule as login. Deletes the server-side session (if any) and clears the
 cookie. Always `200` with `data: {"logged_out": true}` (also when not logged in). In tailnet mode
 it is a no-op that also answers `200` with `data: {"logged_out": true}`; hide the logout button
 when `session.auth` is `"tailnet"`.
@@ -175,6 +180,7 @@ Which profiles this session may see and server facts. Fixture: `session.json`.
 | `api_version` | string | `"1"` |
 | `server_time` | timestamp | |
 | `tls` | bool | the server speaks HTTPS |
+| `tls_status` | object or null | null without TLS; else `{not_after, days_left (int), last_reload_error (string or null), last_reload_at}` — show a warning when `days_left` < 14 or `last_reload_error` is set |
 | `stream` | object | `interval_s`, `heartbeat_s`, `max_duration_s` of `/stream` |
 | `poll_interval_s` | int | suggested polling interval when not streaming |
 
@@ -348,6 +354,11 @@ current stop of the open position (`{kind: "stop", at: null, price, qty, side, o
 
 Timeframes accepted: `1m 5m 15m 1h 4h 1d` (the daemon's timeframes).
 
+`symbol` must be in the profile's allowlist or a loaded strategy's symbols, and `venue` (if given)
+must be a configured venue name, allowlist venue or venue exchange; otherwise `400 bad_request`
+before the daemon is asked. After a daemon failure the dashboard waits 15 s before asking that
+profile's daemon again (`503 unavailable` in between).
+
 ### 3.16b `GET /profiles/{p}/kill-switch`
 
 Kill switch history from `kill_switch_events`, newest first. Paginated. Fixture:
@@ -438,6 +449,11 @@ reachable).
 - be0222e: `session.auth`, `session.login_required`, `session.peer`; tailnet mode; `POST /login`
   answers 409 `login_not_used` in tailnet mode; timeframes are `1m 5m 15m 1h 4h 1d`; strategies
   lists every loadable strategy.
+- security review: `session.tls_status`; error code `bad_cursor`; strict `Origin` on POST and JSON
+  content type on logout; tailnet mode refuses loopback/own-address peers (silent close) unless
+  `trust_loopback`; candles validates `symbol`/`venue`; free text fields are redacted
+  (`***`) and absolute paths shortened; `Cross-Origin-Resource-Policy` and
+  `Cross-Origin-Opener-Policy: same-origin` on every response.
 - later: positions `mark_price` + `mark_age_s`; trades `symbol`/`strategy` filters; new
   `GET /profiles/{p}/kill-switch`; `/` redirects to `/app/` when a build exists, old page at
   `/legacy`; optional `webapp/403.html` for refused peers; `.html`/`.webp` assets.
