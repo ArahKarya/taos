@@ -31,12 +31,17 @@ export function ActionsProvider({ children }: { children: ReactNode }) {
   const open = useCallback((spec: ActionSpec) => setCurrent((c) => ({ spec, n: (c?.n ?? 0) + 1 })), []);
   // A confirmation belongs to the screen it was opened on: any navigation closes it (the outcome
   // line under the status bar keeps a settled result).
+  // Exception: the action's own follow-up navigation (`spec.onDone`, e.g. to the new strategy)
+  // keeps the dialog so its outcome stays readable.
   const { key: locationKey } = useLocation();
   const [openedAt, setOpenedAt] = useState(locationKey);
+  const [ownNav, setOwnNav] = useState(false);
   if (openedAt !== locationKey) {
     setOpenedAt(locationKey);
-    if (current) setCurrent(null);
+    if (ownNav) setOwnNav(false);
+    else if (current) setCurrent(null);
   }
+  const allowOwnNav = useCallback(() => setOwnNav(true), []);
   const overviewOf = useCallback((p: string) => queryClient.getQueryData<{ data: Overview }>(qk.overview(p))?.data ?? null, [queryClient]);
 
   const kill = useCallback(
@@ -74,7 +79,7 @@ export function ActionsProvider({ children }: { children: ReactNode }) {
   return (
     <Ctx.Provider value={value}>
       {children}
-      {current ? <ActionDialog key={current.n} spec={current.spec} onClose={() => setCurrent(null)} onOutcome={setOutcome} /> : null}
+      {current ? <ActionDialog key={current.n} spec={current.spec} onClose={() => setCurrent(null)} onOutcome={setOutcome} onOwnNavigation={allowOwnNav} /> : null}
     </Ctx.Provider>
   );
 }

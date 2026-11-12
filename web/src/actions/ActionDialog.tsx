@@ -108,6 +108,8 @@ interface Props {
   spec: ActionSpec;
   onClose: () => void;
   onOutcome: (o: Outcome) => void;
+  /** Called right before `spec.onDone`, which may navigate: that navigation keeps the dialog. */
+  onOwnNavigation?: () => void;
 }
 
 /**
@@ -116,7 +118,7 @@ interface Props {
  * (local + server declaration) says so; sends once per opening (useActionRunner); shows the
  * outcome in place and reports it to the outcome line under the status bar.
  */
-export function ActionDialog({ spec, onClose, onOutcome }: Props) {
+export function ActionDialog({ spec, onClose, onOutcome, onOwnNavigation }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
   const actor = useActor(spec.profile);
@@ -141,6 +143,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
     const o = outcomeOf(phase, spec);
     if (o) onOutcome(o);
     if (phase.s === "ok") {
+      if (spec.onDone) onOwnNavigation?.();
       spec.onDone?.(phase.result);
       closeBtn.current?.focus();
     }
