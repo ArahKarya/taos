@@ -1,6 +1,7 @@
 """Dashboard hanya-baca (#135, B46): tidak ada jalur kode yang membuka journal untuk menulis."""
 
 import ast
+import re
 from pathlib import Path
 
 # Pembuka DB yang bisa menulis (migrasi, transaksi) dan pemanggilan penulis journal.
@@ -72,3 +73,35 @@ def test_journal_browse_only_opens_readonly_connections(repo_root: Path) -> None
 
     assert found == []
     assert "open_readonly" in (package / "query.py").read_text(encoding="utf-8")
+
+
+# U2 (B59): log dibaca dari berkas profil. Tidak ada jalur dashboard yang membuka berkas untuk
+# menulis atau mengubah sistem berkas (membuat, mengganti nama, menghapus, mengubah izin).
+WRITE_MARKERS = re.compile(
+    r"O_WRONLY|O_RDWR|O_CREAT|O_TRUNC|O_APPEND|write_text|write_bytes|os\.replace|os\.rename"
+    r"|\.unlink\(|\.chmod\(|\.mkdir\(|\.touch\(|open\([^)]*['\"][wax+]"
+)
+
+
+def test_dashboard_never_writes_files(repo_root: Path) -> None:
+    package = repo_root / "src" / "taos" / "dashboard"
+    found = [
+        f"{path.name}: {match.group(0)}"
+        for path in sorted(package.rglob("*.py"))
+        for match in WRITE_MARKERS.finditer(path.read_text(encoding="utf-8"))
+    ]
+
+    assert found == []
+
+
+def test_write_detector_sees_write_modes() -> None:
+    assert WRITE_MARKERS.search("os.open(p, os.O_RDWR)")
+    assert WRITE_MARKERS.search("path.open('a')")
+    assert not WRITE_MARKERS.search("os.open(p, os.O_RDONLY | os.O_NOFOLLOW)")
+
+
+def test_log_reader_opens_read_only(repo_root: Path) -> None:
+    source = (repo_root / "src" / "taos" / "dashboard" / "logfile.py").read_text("utf-8")
+
+    assert "os.O_RDONLY | os.O_NOFOLLOW" in source
+    assert "os.pread" in source
