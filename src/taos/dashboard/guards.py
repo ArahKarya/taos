@@ -54,6 +54,15 @@ def cross_site(fetch_site: str | None) -> bool:
     return (fetch_site or "").strip().lower() == "cross-site"
 
 
+def document_navigation(mode: str | None, dest: str | None) -> bool:
+    """Navigasi tingkat atas (tautan diketuk): bukan fetch, iframe, atau subresource.
+
+    Tautan dari aplikasi/situs lain tiba sebagai `cross-site` + `navigate` + `document`. Situs
+    asal tidak bisa membaca jawabannya, jadi rute yang tidak memuat data boleh melayaninya.
+    """
+    return (mode or "").strip().lower() == "navigate" and (dest or "").strip().lower() == "document"
+
+
 type Verdict = Literal["accept", "exclude", "reject"]
 
 

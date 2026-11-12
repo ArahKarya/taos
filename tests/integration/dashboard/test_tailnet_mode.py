@@ -13,6 +13,7 @@ import pytest
 
 from taos.dashboard.app import DashboardApp
 from taos.dashboard.guards import host_allowed, tailnet_verdict
+from taos.dashboard.static import WebApp
 from tests.integration.dashboard.seed import TOKEN, make_profile, seed_journal
 from tests.integration.dashboard.test_server import serving
 
@@ -181,3 +182,57 @@ def test_token_mode_is_unchanged() -> None:
     assert anonymous.status_code == 401
     assert session.json()["data"]["auth"] == "token"
     assert session.json()["data"]["login_required"] is True
+
+
+NAVIGATION = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+              "Sec-Fetch-Dest": "document"}  # fmt: skip
+
+
+@pytest.fixture
+def app_url() -> Iterator[str]:
+    seed_journal(make_profile("demo", token=None))
+    webapp = WebApp(b"<!doctype html><title>shell</title>", {"x.js": b"1"})
+    with serving(("demo",), auth_mode="tailnet", trust_loopback=True, webapp=webapp) as base:
+        yield base
+
+
+@pytest.mark.parametrize("path", ["/", "/app", "/app/", "/app/trading/demo"])
+def test_link_from_another_app_opens_the_shell(app_url: str, path: str) -> None:
+    url = app_url
+    # Tautan yang diketuk dari aplikasi/situs lain (chat, email) tiba sebagai navigasi tingkat
+    # atas `cross-site`. Cangkang SPA dan redirect `/` tidak memuat data, jadi harus terbuka;
+    # tanpa ini operator melihat "cross-site requests are refused" di HP.
+    response = httpx.get(url + path, headers=NAVIGATION, follow_redirects=False)
+
+    assert response.status_code in (200, 302)
+    assert "BTC/USDT" not in response.text
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/api/v1/session", "/api/v1/profiles/demo/overview", "/api/v1/stream", "/api/summary.json",
+     "/legacy", "/app/assets/x.js"],
+)  # fmt: skip
+def test_cross_site_navigation_never_reaches_data_routes(app_url: str, path: str) -> None:
+    url = app_url
+    response = httpx.get(url + path, headers=NAVIGATION)
+
+    assert response.status_code == 403
+
+
+def test_cross_site_navigation_needs_a_real_document_load(app_url: str) -> None:
+    url = app_url
+    # iframe, fetch dan subresource lintas situs tetap ditolak walau menuju cangkang.
+    for headers in (
+        {**NAVIGATION, "Sec-Fetch-Dest": "iframe"},
+        {**NAVIGATION, "Sec-Fetch-Mode": "no-cors"},
+        {**NAVIGATION, "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty"},
+    ):
+        assert httpx.get(f"{url}/app/", headers=headers).status_code == 403
+    post = httpx.post(f"{url}/api/v1/logout", json={}, headers={**NAVIGATION, "Origin": url})
+    assert post.status_code == 403
+
+
+def test_without_a_build_the_root_page_stays_refused_cross_site(url: str) -> None:
+    # Tanpa build, `/` adalah halaman lama yang memuat data: tetap ditolak.
+    assert httpx.get(f"{url}/", headers=NAVIGATION).status_code == 403

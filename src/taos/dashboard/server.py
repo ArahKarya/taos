@@ -27,6 +27,7 @@ from taos.dashboard.guards import (
     MAX_HEADER_BYTES,
     MAX_REQUEST_LINE,
     cross_site,
+    document_navigation,
     host_allowed,
     tailnet_verdict,
 )
@@ -155,7 +156,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             host, self.bound_host, self.app.allowed_hosts, loopback_names=loopback_names
         ):
             return text(HTTPStatus.MISDIRECTED_REQUEST, "host not allowed\n")
-        if cross_site(self.headers.get("Sec-Fetch-Site")):
+        if cross_site(self.headers.get("Sec-Fetch-Site")) and not self._shell_navigation(path):
             if _is_api(path):
                 return api_error(ApiError(403, "forbidden", "cross-site requests are refused"))
             return text(HTTPStatus.FORBIDDEN, "cross-site requests are refused\n")
@@ -165,6 +166,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 return api_error(ApiError(429, "rate_limited", "too many failed attempts"), retry)
             return text(HTTPStatus.TOO_MANY_REQUESTS, "too many failed attempts\n", retry)
         return None
+
+    def _shell_navigation(self, path: str) -> bool:
+        """Tautan dari aplikasi lain ke cangkang SPA (atau redirect `/` ke sana): tanpa data.
+
+        Hanya GET/HEAD, hanya navigasi dokumen tingkat atas, hanya `/app*` di luar aset dan `/`
+        saat build ada (di sana `/` cuma mengalihkan). API, stream, aset, `/legacy`, dan semua
+        POST lintas situs tetap ditolak.
+        """
+        if self.command not in {"GET", "HEAD"} or self.app.webapp.index is None:
+            return False
+        if not document_navigation(
+            self.headers.get("Sec-Fetch-Mode"), self.headers.get("Sec-Fetch-Dest")
+        ):
+            return False
+        shell = static.is_app_path(path) and not path.startswith(static.ASSETS)
+        return shell or (path == PAGE and not urlsplit(self.path).query)
 
     @property
     def _secure(self) -> bool:
