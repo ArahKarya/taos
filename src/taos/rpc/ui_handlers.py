@@ -15,7 +15,9 @@ from taos.rpc.handlers import DaemonControl
 
 Handler = Callable[[dict[str, object]], object]
 READ_METHODS = ("market", "candles")
-UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal"})
+UI_METHODS = frozenset({"market", "candles", "ui.hello", "ui.action", "ui.refusal", "ui.config"})
+# Dari layanan aksi: pintu aksi, catatan penolakan, dan (U4a) bacaan hash/boolean rahasia.
+ACTION_HANDLERS = frozenset({"ui.action", "ui.refusal", "ui.config"})
 
 
 def ui_handlers(
@@ -26,7 +28,7 @@ def ui_handlers(
     """`actions`: `ui.action`/`ui.refusal` dari layanan aksi (None = daemon tanpa aksi web)."""
     registry: dict[str, Handler] = {name: getattr(control, name) for name in READ_METHODS}
     extra = dict(actions or {})
-    unknown = set(extra) - {"ui.action", "ui.refusal"}
+    unknown = set(extra) - ACTION_HANDLERS
     if unknown:
         raise ValueError(f"not a UI action method: {sorted(unknown)}")
     registry.update(extra)
