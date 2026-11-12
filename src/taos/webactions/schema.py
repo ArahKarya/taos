@@ -23,6 +23,9 @@ _SPAN = re.compile(r"\d{1,4}[hdw]")
 _GRID = re.compile(r"[a-z0-9_.]{1,64}=[0-9.,-]{1,100}")
 _JOB = re.compile(r"bt-[0-9a-f]{8,32}")
 _CHECK = re.compile(r"[0-9a-f]{6}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_TEMPLATE = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+MAX_SOURCE_BYTES = 20_000  # = skills.source_check.MAX_SOURCE_BYTES (modul ini tanpa impor berat)
 MAX_REASON = 500
 MAX_CHAT = 4000
 MAX_GRID = 4
@@ -80,6 +83,8 @@ def _backtest(body: Body, _profile: str) -> Params:
         raise _bad("train/test/step/holdout/grid are walk-forward options")
     if str(params["from"]) >= str(params["to"]):
         raise _bad("from must be before to")
+    if "version_id" in body:  # U4b: backtest versi tersimpan tertentu
+        params["version_id"] = _version_id(body)
     return params
 
 
@@ -121,6 +126,52 @@ def _nothing(_body: Body, _profile: str) -> Params:
     return {}
 
 
+# --- U4b (B62): editor strategi ---------------------------------------------------------------
+
+
+def _version_id(body: Body) -> int:
+    value = body.get("version_id")
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value < 2**53:
+        raise _bad("version_id must be a positive integer")
+    return value
+
+
+def _content(body: Body) -> str:
+    value = body.get("content")
+    if not isinstance(value, str) or not value.strip():
+        raise _bad("content must be the SKILL.md text")
+    if len(value.encode("utf-8")) > MAX_SOURCE_BYTES:
+        raise ValidationError("too_large", f"SKILL.md is larger than {MAX_SOURCE_BYTES} bytes")
+    if any((ord(c) < 32 and c not in "\n\t") or c == "\x7f" for c in value):
+        raise _bad("content contains control characters")
+    return value
+
+
+def _save(body: Body, _profile: str) -> Params:
+    return {"strategy": _text(body, "strategy", _STRATEGY), "content": _content(body),
+            "base_sha256": _text(body, "base_sha256", _SHA)}  # fmt: skip
+
+
+def _create(body: Body, _profile: str) -> Params:
+    return {"strategy": _text(body, "strategy", _STRATEGY),
+            "template": _text(body, "template", _TEMPLATE)}  # fmt: skip
+
+
+def _activate(body: Body, _profile: str) -> Params:
+    params: Params = {"strategy": _text(body, "strategy", _STRATEGY),
+                      "sha256": _text(body, "sha256", _SHA), "version_id": None}  # fmt: skip
+    if body.get("version_id") is not None:
+        params["version_id"] = _version_id(body)
+    return params
+
+
+def _restore(body: Body, _profile: str) -> Params:
+    target = body.get("to")
+    if target not in {"watch", "draft"}:
+        raise _bad("to must be watch or draft (never straight to active)")
+    return {"strategy": _text(body, "strategy", _STRATEGY), "to": target}
+
+
 @dataclass(frozen=True)
 class ActionSpec:
     name: str
@@ -139,7 +190,7 @@ def _spec(name: str, klass: str, keys: str, parse: Callable[[Body, str], Params]
     return ActionSpec(name, klass, allowed, parse, **flags)
 
 
-_BT_KEYS = "strategy mode from to fee_bps slippage_bps train test step holdout grid"
+_BT_KEYS = "strategy mode from to fee_bps slippage_bps train test step holdout grid version_id"
 SPECS: Mapping[str, ActionSpec] = {
     s.name: s
     for s in (
@@ -157,11 +208,22 @@ SPECS: Mapping[str, ActionSpec] = {
               lambda b, p: _proposal(b, p, check=False)),
         _spec("chat", "chat", "text", _chat),
         _spec("chat-new", "control", "", _nothing),
+        # U4b (B62): editor strategi; eksekusi di daemon, dashboard tidak pernah menulis berkas.
+        _spec("strategy-save", "control", "strategy content base_sha256", _save),
+        _spec("strategy-create", "control", "strategy template", _create),
+        _spec("strategy-activate", "control", "strategy sha256 version_id", _activate,
+              confirm=True),
+        _spec("strategy-archive", "control", "strategy", _strategy, confirm=True),
+        _spec("strategy-restore", "control", "strategy to", _restore, confirm=True),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "emergency": (6, 60), "control": (20, 60), "chat": (10, 60), "backtest": (6, 3600),
+    "validate": (60, 60),  # U4b: `POST strategies/validate` per peer (bukan aksi)
 }  # fmt: skip
+# Body maksimum per aksi (dashboard); aksi yang membawa SKILL.md lebih besar dari 8 KiB.
+MAX_BODY = 8192
+MAX_BODY_FOR: Mapping[str, int] = {"strategy-save": 64 * 1024}
 
 
 @dataclass(frozen=True)

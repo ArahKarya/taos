@@ -26,15 +26,23 @@ from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import ActionStore, Outcome
 
 StatusHook = Callable[[str, str], None]
+EditedSince = Callable[[str, str], bool]
 
 
 class StrategyStatusActions:
     def __init__(
-        self, paths: ProfilePaths, store: ActionStore, *, on_change: StatusHook | None = None
+        self,
+        paths: ProfilePaths,
+        store: ActionStore,
+        *,
+        on_change: StatusHook | None = None,
+        edited_since: EditedSince | None = None,
     ) -> None:
         self._paths = paths
         self._store = store
         self._on_change = on_change
+        # U4b (B62): tulisan editor sesudah pause = un-pause tidak boleh mengaktifkan isi baru.
+        self._edited_since = edited_since
 
     def executors(self) -> dict[str, Executor]:
         return {"strategy-pause": self.pause, "strategy-unpause": self.unpause}
@@ -55,6 +63,7 @@ class StrategyStatusActions:
             and paused is not None
             and (resumed is None or resumed[0] < paused[0])
             and not self._curated_since(name, paused[0])
+            and not (self._edited_since is not None and self._edited_since(name, paused[0]))
         )
         if not still:
             raise Refused("not_paused", f"strategy {name} is not paused from the web")

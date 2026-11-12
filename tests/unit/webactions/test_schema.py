@@ -29,7 +29,8 @@ def _code(name: str, body: Mapping[str, object], profile: str = "demo") -> str:
 def test_every_dangerous_action_needs_typed_confirmation() -> None:
     dangerous = {n for n, s in SPECS.items() if s.confirm}
 
-    assert dangerous == {"kill", "panic", "resume", "strategy-unpause"}
+    assert dangerous == {"kill", "panic", "resume", "strategy-unpause", "strategy-activate",
+                         "strategy-archive", "strategy-restore"}  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
 
@@ -38,6 +39,9 @@ def test_no_action_can_touch_config_limits_or_keys() -> None:
     assert set(SPECS) == {
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
+        # U4b (B62): hanya SKILL.md lewat daemon; tidak ada config/batas/kunci.
+        "strategy-save", "strategy-create", "strategy-activate", "strategy-archive",
+        "strategy-restore",
     }  # fmt: skip
 
 
@@ -138,3 +142,24 @@ def test_real_child_runs_with_cpu_limit_nice_and_minimal_env(
     out, _err = child.communicate(timeout=30)
 
     assert out.decode().split() == [str(CPU_LIMIT_S), str(NICE), "False", "True"]
+
+
+def test_u4_strategy_bodies() -> None:
+    sha = "a" * 64
+    base = {"idempotency_key": KEY, "strategy": "ema-trend"}
+
+    assert _code("strategy-save", {**base, "content": "x" * 20_001,
+                                   "base_sha256": sha}) == "too_large"  # fmt: skip
+    assert _code("strategy-save", {**base, "content": "---\x00", "base_sha256": sha}) == (
+        "bad_request"
+    )
+    assert _code("strategy-save", {**base, "content": "---", "base_sha256": "short"}) == (
+        "bad_request"
+    )
+    assert _code("strategy-restore", {**base, "to": "active", "confirm": "demo"}) == "bad_request"
+    assert _code("strategy-activate", {**base, "sha256": sha, "confirm": "x"}) == (
+        "confirm_mismatch"
+    )
+    ok = validate("strategy-activate", {**base, "sha256": sha, "version_id": 3,
+                                        "confirm": "demo"}, "demo")  # fmt: skip
+    assert ok.params == {"strategy": "ema-trend", "sha256": sha, "version_id": 3}
