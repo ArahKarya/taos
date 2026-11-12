@@ -99,6 +99,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         request = actions.ActionRequest(
             headers=self.headers, peer=self.client_address[0], port=int(self.client_address[1]),
             scheme="https" if self._secure else "http", read_body=self.rfile.read,
+            local=self._local_address(),
         )  # fmt: skip
         return actions.handle_action(self.app, path, request)
 
@@ -141,6 +142,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._send(self._peer_refused(), head=self.command == "HEAD")
             return False
         return True
+
+    def _local_address(self) -> str | None:
+        try:
+            return str(cast("tuple[str, int]", self.connection.getsockname())[0])
+        except OSError:
+            return None  # peer tetap dinilai lokal bila loopback; lainnya whois seperti biasa
 
     def _verdict(self) -> str:
         local = cast("tuple[str, int]", self.connection.getsockname())[0]
@@ -236,7 +243,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # `?token=` di API mengautentikasi permintaan ini saja, tanpa redirect.
             peer, port = self.client_address[0], int(self.client_address[1])
             reply = api.handle_get(self.app, url.path, query, credentials.profiles, peer=peer,
-                                   port=port)  # fmt: skip
+                                   port=port, local=self._local_address())  # fmt: skip
             return Response(reply.status, reply.body, JSON_TYPE, reply.headers)
         if query_token is not None and not self.app.tailnet:
             # Mode tailnet: `?token=` diabaikan sepenuhnya (tidak ada cookie sesi dibuat).

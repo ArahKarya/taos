@@ -1,5 +1,6 @@
 """U3 (B60): identitas whois di `/api/v1/session` dan aturan `can_act`."""
 
+import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 
@@ -8,7 +9,7 @@ import pytest
 
 from taos.dashboard.identity import PrivsepCache
 from taos.tailnet.whois import WhoisCache, socket_lookup
-from tests.fake_localapi import FakeLocalApi, fake_localapi, whois_body
+from tests.fake_localapi import FakeLocalApi, fake_localapi, not_local, whois_body
 from tests.integration.dashboard.seed import make_profile, seed_journal
 from tests.integration.dashboard.test_server import serving
 
@@ -23,11 +24,12 @@ def tailnet_server(
     nodes: tuple[str, ...] = (),
     privsep: str | None = None,
 ) -> Iterator[str]:
-    whois = WhoisCache(socket_lookup(api.path)) if api is not None else None
+    whois = WhoisCache(socket_lookup(api.path, owner_uid=os.getuid())) if api is not None else None
     check = PrivsepCache(("demo",), check=lambda _n: privsep)
     with serving(
         ("demo",), auth_mode="tailnet", trust_loopback=True, operators=operators,
         operator_nodes=nodes, whois=whois, privsep=check,
+        local_peer=not_local,
     ) as base:  # fmt: skip
         yield base
 
@@ -98,3 +100,23 @@ def test_token_mode_never_acts() -> None:
     assert data["can_act"] is False
     assert data["act_reason"] == "token_mode"
     assert data["identity"] is None
+
+
+def test_loopback_never_acts_even_with_trust_loopback() -> None:
+    """Review U3 L2: tanpa seam test, klien 127.0.0.1 (proses di Pi) = `local_peer`."""
+    with fake_localapi() as api:
+        api.set("127.0.0.1", whois_body(LOGIN))
+        check = PrivsepCache(("demo",), check=lambda _n: None)
+        whois = WhoisCache(socket_lookup(api.path, owner_uid=os.getuid()))
+        with serving(
+            ("demo",), auth_mode="tailnet", trust_loopback=True, operators=(LOGIN,),
+            whois=whois, privsep=check,
+        ) as base:  # fmt: skip
+            data = _session(base)
+            refused = httpx.post(f"{base}/api/v1/profiles/demo/actions/kill", json={},
+                                 headers={"Origin": base, "X-TAOS-Action": "1"})  # fmt: skip
+
+    assert (data["can_act"], data["act_reason"], data["identity"]) == (False, "local_peer", None)
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "local_peer"
+    assert api.requests == []  # peer lokal tidak pernah ditanyakan ke whois

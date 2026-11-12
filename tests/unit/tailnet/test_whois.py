@@ -1,12 +1,16 @@
 """U3 (B60): klien LocalAPI tailscaled `whois` terhadap LocalAPI palsu di socket unix."""
 
 import json
+import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
 from taos.tailnet.whois import (
     MAX_BODY,
+    WRITE_TTL_S,
     TailnetIdentity,
     WhoisCache,
     WhoisError,
@@ -20,7 +24,7 @@ from tests.fake_localapi import fake_localapi, whois_body
 def test_whois_request_format_and_parsing() -> None:
     with fake_localapi() as api:
         api.set("100.101.102.103", whois_body())
-        found = socket_lookup(api.path)("100.101.102.103", 51234)
+        found = socket_lookup(api.path, owner_uid=os.getuid())("100.101.102.103", 51234)
 
     assert found == TailnetIdentity(
         login="alice@example.com", display_name="Alice", node="alice-phone",
@@ -35,7 +39,7 @@ def test_whois_request_format_and_parsing() -> None:
 def test_ipv6_peer_is_bracketed() -> None:
     with fake_localapi() as api:
         api.set("fd7a:115c:a1e0::1", whois_body())
-        socket_lookup(api.path)("fd7a:115c:a1e0::1", 443)
+        socket_lookup(api.path, owner_uid=os.getuid())("fd7a:115c:a1e0::1", 443)
 
     assert api.requests[0]["addr"] == "[fd7a:115c:a1e0::1]:443"
 
@@ -112,3 +116,84 @@ def test_cache_hits_and_failure_expiry() -> None:
     now[0] += 30
     cache.resolve("good", 1)
     assert calls == ["good", "bad", "bad", "good"]
+
+
+def _ident(login: str = "a@b") -> TailnetIdentity:
+    return TailnetIdentity(login, None, None, None, ())
+
+
+def test_write_decisions_use_a_ten_second_ttl() -> None:
+    now = [0.0]
+    calls: list[str] = []
+
+    def lookup(peer: str, _port: int) -> TailnetIdentity:
+        calls.append(peer)
+        return _ident()
+
+    cache = WhoisCache(lookup, clock=lambda: now[0])
+    cache.resolve("p", 1)
+    now[0] += 11  # > 10 s: bacaan masih memakai cache 30 s, keputusan tulis tidak
+    cache.resolve("p", 1)
+    assert calls == ["p"]
+    cache.resolve("p", 1, write=True)
+    assert calls == ["p", "p"]
+    now[0] += 9
+    cache.resolve("p", 1, write=True)
+    assert calls == ["p", "p"]
+    assert WRITE_TTL_S <= 10.0
+
+
+def test_lookup_does_not_hold_a_global_lock_and_dedupes_per_peer() -> None:
+    release = threading.Event()
+    calls: list[str] = []
+
+    def lookup(peer: str, _port: int) -> TailnetIdentity:
+        calls.append(peer)
+        if peer == "slow":
+            assert release.wait(5)
+        return _ident(peer)
+
+    cache = WhoisCache(lookup)
+    results: list[str] = []
+    slow = [threading.Thread(target=lambda: results.append(cache.resolve("slow", 1).login))
+            for _ in range(3)]  # fmt: skip
+    for thread in slow:
+        thread.start()
+    deadline = time.monotonic() + 5
+    while "slow" not in calls and time.monotonic() < deadline:
+        time.sleep(0.01)
+    fast = threading.Thread(target=lambda: results.append(cache.resolve("fast", 1).login))
+    fast.start()
+    fast.join(2)
+    assert not fast.is_alive()  # IP lain tidak tertahan lookup yang lambat
+    assert results == ["fast"]
+    release.set()
+    for thread in slow:
+        thread.join(5)
+    assert results == ["fast", "slow", "slow", "slow"]
+    assert calls.count("slow") == 1  # satu lookup untuk tiga permintaan serentak
+
+
+def test_socket_must_be_owned_by_root() -> None:
+    with fake_localapi() as api:
+        api.set("100.64.0.8", whois_body())
+        with pytest.raises(WhoisError, match="not owned by root"):
+            socket_lookup(api.path)("100.64.0.8", 1)  # milik user test, bukan uid 0
+        assert api.requests == []  # tidak ada permintaan ke socket yang tidak dipercaya
+
+
+def test_symlinked_socket_is_refused(tmp_path: Path) -> None:
+    with fake_localapi() as api:
+        api.set("100.64.0.8", whois_body())
+        link = tmp_path / "ts.sock"
+        link.symlink_to(api.path)
+        with pytest.raises(WhoisError, match="symlink"):
+            socket_lookup(link, owner_uid=os.getuid())("100.64.0.8", 1)
+        assert api.requests == []
+
+
+def test_regular_file_is_not_a_socket(tmp_path: Path) -> None:
+    fake = tmp_path / "ts.sock"
+    fake.write_text("")
+    with pytest.raises(WhoisError, match="not a socket"):
+        socket_lookup(fake, owner_uid=os.getuid())("100.64.0.8", 1)

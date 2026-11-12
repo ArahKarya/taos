@@ -104,7 +104,10 @@ Host: local-tailscaled.sock
 over the unix socket `dashboard.tailscale_socket` (default `/var/run/tailscale/tailscaled.sock`),
 timeout 1 s, response ≤ 64 KiB. From the JSON answer it keeps `UserProfile.LoginName`,
 `UserProfile.DisplayName`, `Node.ComputedName` (else `Node.Name` without the MagicDNS suffix),
-`Node.StableID` and `Node.Tags`. Results are cached per peer IP for 30 s (failures for 5 s).
+`Node.StableID` and `Node.Tags`. Results are cached per peer IP for 30 s (failures for 5 s);
+an action request never uses an entry older than 10 s. Lookups run outside the cache lock (one
+in-flight lookup per peer IP; other IPs are not blocked). The LocalAPI socket is trusted only if
+it is a real socket (not a symlink) owned by uid 0; otherwise `identity_unavailable`.
 Any failure (socket missing, timeout, non-200, bad JSON, missing login) = no identity = **no
 writes** (fail closed); reads keep the U1 rules (peer address + `allowed_peers`).
 
@@ -113,6 +116,7 @@ Rules for `can_act`:
 | condition | `can_act` | `act_reason` |
 |---|---|---|
 | `dashboard.auth: token` | false | `token_mode` (writes are disabled in token mode in U3; no override) |
+| peer is loopback or equals the dashboard socket's own local address (a process on the Pi; also with `trust_loopback`; whois is not asked) | false | `local_peer` |
 | dashboard not privilege-separated (§1) | false | `not_privilege_separated` |
 | whois failed | false | `identity_unavailable` |
 | node has tags (tagged device: no human login) | false | `tagged_node` |
@@ -214,7 +218,7 @@ New error codes (in addition to U1 §1.2):
 | HTTP | `code` | when |
 |---|---|---|
 | 403 | `missing_action_header` | no `X-TAOS-Action: 1` |
-| 403 | `token_mode`, `not_privilege_separated`, `identity_unavailable`, `tagged_node`, `no_operators_configured`, `not_operator`, `node_not_allowed` | §2.1 |
+| 403 | `token_mode`, `local_peer`, `not_privilege_separated`, `identity_unavailable`, `tagged_node`, `no_operators_configured`, `not_operator`, `node_not_allowed` | §2.1 |
 | 400 | `confirm_mismatch` | `confirm` missing or not the profile name |
 | 400 | `reason_required` | `reason` missing/empty/too long |
 | 409 | `idempotency_conflict`, `in_progress` | see Idempotency |

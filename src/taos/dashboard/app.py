@@ -10,7 +10,14 @@ from taos.dashboard.api import OverviewCache
 from taos.dashboard.auth import Authenticator, load_tokens
 from taos.dashboard.collect import CollectOptions, collect_profile
 from taos.dashboard.daemon import DaemonActions, DaemonReader
-from taos.dashboard.identity import Actor, IdentityPolicy, PrivsepCache, resolve_actor
+from taos.dashboard.identity import (
+    Actor,
+    IdentityPolicy,
+    LocalPeerCheck,
+    PrivsepCache,
+    is_local_peer,
+    resolve_actor,
+)
 from taos.dashboard.readonly import DEFAULT_TIMEOUT_S
 from taos.dashboard.static import WebApp
 from taos.dashboard.stream import StreamSettings
@@ -95,6 +102,7 @@ class DashboardApp:
         whois: WhoisCache | None = None,
         privsep: PrivsepCache | None = None,
         actions: DaemonActions | None = None,
+        local_peer: LocalPeerCheck = is_local_peer,
     ) -> "DashboardApp":
         """Mode token: memuat `dashboard.token` tiap profil (tanpa token = start ditolak). Mode
         tailnet: berkas token tidak dibaca sama sekali."""
@@ -126,11 +134,15 @@ class DashboardApp:
                     WhoisCache(socket_lookup(tailscale_socket)) if auth_mode == "tailnet" else None
                 ),
                 privsep=privsep or PrivsepCache(tuple(profiles)),
+                local_peer=local_peer,
             ),
         )
 
-    def actor(self, peer: str, port: int) -> Actor:
-        return resolve_actor(self.identity, tailnet=self.tailnet, peer=peer, port=port)
+    def actor(
+        self, peer: str, port: int, *, local: str | None = None, write: bool = False
+    ) -> Actor:
+        return resolve_actor(self.identity, tailnet=self.tailnet, peer=peer, port=port,
+                             local=local, write=write)  # fmt: skip
 
     def views(self, allowed: Sequence[str], now: datetime) -> list[ProfileView]:
         return [collect_profile(p, self.collect, now) for p in self.profiles if p in allowed]

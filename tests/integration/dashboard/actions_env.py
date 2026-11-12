@@ -29,7 +29,7 @@ from taos.runtime import TradingRuntime, build_paper_runtime
 from taos.tailnet.whois import WhoisCache, socket_lookup
 from taos.webactions.chat import WebChannel, web_factory_for
 from taos.webactions.wiring import WebActions, WebParts, build_web_actions
-from tests.fake_localapi import FakeLocalApi, fake_localapi, whois_body
+from tests.fake_localapi import FakeLocalApi, fake_localapi, not_local, whois_body
 from tests.integration.dashboard.test_server import serving
 from tests.integration.test_operator import FakeSource
 
@@ -182,9 +182,11 @@ def rig(config: str = CONFIG, *, with_desk: bool = True, web_desk: bool = True) 
         assert serve_ui_rpc(paths, runtime, stack, lambda _l: None, web.handlers(), web.info)
         api = stack.enter_context(fake_localapi())
         api.set("127.0.0.1", whois_body(LOGIN))
-        whois = WhoisCache(socket_lookup(api.path), ttl_s=0.0, failure_ttl_s=0.0)
+        lookup = socket_lookup(api.path, owner_uid=os.getuid())
+        whois = WhoisCache(lookup, ttl_s=0.0, failure_ttl_s=0.0)
         url = stack.enter_context(serving(
             (PROFILE,), auth_mode="tailnet", trust_loopback=True, operators=(LOGIN,),
             whois=whois, privsep=PrivsepCache((PROFILE,), check=lambda _n: None),
+        local_peer=not_local,
         ))  # fmt: skip
         yield Rig(url, paths, runtime, api, web, spawner, model)

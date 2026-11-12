@@ -40,7 +40,7 @@ _DAEMON_CODES = {
 }  # fmt: skip
 _IDENTITY_CODES = frozenset({
     "token_mode", "identity_unavailable", "tagged_node", "no_operators_configured",
-    "not_operator", "node_not_allowed", "not_privilege_separated",
+    "not_operator", "node_not_allowed", "not_privilege_separated", "local_peer",
 })  # fmt: skip
 
 
@@ -51,6 +51,7 @@ class ActionRequest:
     port: int
     scheme: str
     read_body: Callable[[int], bytes]
+    local: str | None = None  # alamat socket dashboard sendiri (L2: peer = alamat ini = lokal)
 
 
 def is_action_path(path: str) -> bool:
@@ -65,7 +66,7 @@ def handle_action(app: "DashboardApp", path: str, request: ActionRequest) -> Res
     if not app.tailnet:
         # Mode token: aksi tulis mati (U3). Tanpa identitas, tidak dicatat (hindari banjir).
         return api_error(ApiError(403, "token_mode", "actions are disabled in token mode"))
-    actor = app.actor(request.peer, request.port)
+    actor = app.actor(request.peer, request.port, local=request.local, write=True)
     try:
         body = _checked_body(request)
         params = _authorized(app, actor, profile, name, body)

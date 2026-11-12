@@ -120,10 +120,15 @@ class ApiReply:
     headers: tuple[tuple[str, str], ...] = ()
 
 
-def session_data(
-    app: "DashboardApp", profiles: Sequence[str], now: datetime, peer: str, port: int = 0
+def session_data(  # noqa: PLR0913, PLR0917 - konteks permintaan
+    app: "DashboardApp",
+    profiles: Sequence[str],
+    now: datetime,
+    peer: str,
+    port: int = 0,
+    local: str | None = None,
 ) -> Json:
-    actor = app.actor(peer, port)
+    actor = app.actor(peer, port, local=local)
     return {
         "profiles": list(profiles),
         "auth": app.auth_mode,
@@ -200,11 +205,17 @@ def profile_result(
 
 
 def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
-    app: "DashboardApp", parts: list[str], query: Query, allowed: list[str], peer: str, port: int
+    app: "DashboardApp",
+    parts: list[str],
+    query: Query,
+    allowed: list[str],
+    peer: str,
+    port: int,
+    local: str | None = None,
 ) -> ApiReply:
     now = app.clock()
     if parts == ["session"]:
-        data = session_data(app, allowed, now, peer, port)
+        data = session_data(app, allowed, now, peer, port, local)
         return ApiReply(200, dumps(ok_body(data, now=now)))
     if parts == ["profiles"]:
         items = [_profile_item(p) for p in allowed]
@@ -215,7 +226,7 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
             raise NOT_FOUND  # sama persis dengan profil yang tidak ada
         route = tuple(parts[2:])
         if route[0] in ACTOR_ROUTES:
-            actor = app.actor(peer, port)
+            actor = app.actor(peer, port, local=local)
             data, meta = actor_result(app, parts[1], route, query, now, actor)
         else:
             data, meta = profile_result(app, parts[1], route, query, now)
@@ -268,10 +279,11 @@ def handle_get(  # noqa: PLR0913 - konteks permintaan, peer/port keyword-only
     *,
     peer: str,
     port: int = 0,
+    local: str | None = None,
 ) -> ApiReply:
     parts = [p for p in path[len(PREFIX) :].split("/") if p]
     try:
-        return _dispatch(app, parts, Query(query), visible(app, profiles), peer, port)
+        return _dispatch(app, parts, Query(query), visible(app, profiles), peer, port, local)
     except ApiError as exc:
         return ApiReply(exc.status, dumps(error_body(exc)), exc.headers)
     except Exception:
