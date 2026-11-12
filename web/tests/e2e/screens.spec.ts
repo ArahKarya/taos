@@ -59,7 +59,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
       await shoot(page, `06-system-${scheme}-${vp}`, full);
 
       await page.goto("/app/trading/spot-live");
-      await expect(page.getByRole("heading", { name: "Posisi terbuka" })).toBeVisible();
+      await expect(page.getByText(/Grafik butuh daemon/)).toBeVisible();
       await shoot(page, `07-live-daemon-down-${scheme}-${vp}`, false);
 
       await page.goto("/app/strategi");
@@ -90,6 +90,7 @@ test("screens states", async ({ page }) => {
   await shoot(page, "11-empty-amber-desktop", true);
   await setScenario(page, "error");
   await page.goto("/app/sistem/demo");
+  await expect(page.getByRole("alert").first()).toBeVisible({ timeout: 15_000 });
   await shoot(page, "12-error-amber-desktop", false);
   await setScenario(page, "busy");
   await page.goto("/app/");

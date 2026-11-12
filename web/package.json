@@ -11,10 +11,10 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "playwright test",
+    "e2e": "playwright test --project=desktop --project=mobile",
     "screenshots": "playwright test --project=screens",
-    "licenses": "node scripts/check-licenses.mjs",
-    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm licenses && pnpm build"
+    "license-check": "node scripts/check-licenses.mjs",
+    "check": "pnpm typecheck && pnpm lint && pnpm test && pnpm license-check && pnpm build"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.107.1",

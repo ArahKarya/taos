@@ -1,5 +1,6 @@
 import { useInfiniteQuery, useQueries, useQuery, type QueryClient } from "@tanstack/react-query";
 import { usePollInterval } from "../live/LiveProvider";
+import { ApiError } from "./client";
 import { api } from "./endpoints";
 import { qk } from "./keys";
 import type { Outcome, Range, TradeState } from "./types";
@@ -118,6 +119,8 @@ export function useCandles(profile: string, symbol: string | null, timeframe: st
     queryFn: () => api.candles(profile, symbol as string, timeframe),
     enabled: !!symbol,
     refetchInterval: 30_000,
+    // 503 here means the daemon is down: say so at once instead of retrying.
+    retry: (count: number, error: Error) => !(error instanceof ApiError && error.status === 503) && count < 2,
   });
 }
 

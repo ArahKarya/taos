@@ -81,6 +81,8 @@ a {
   white-space: nowrap;
 }
 .pane-title .title-text {
+  flex-shrink: 0;
+  max-width: 100%;
   color: var(--pri);
   font-weight: 700;
   text-transform: uppercase;
@@ -92,6 +94,9 @@ a {
 }
 .pane-title .title-aside {
   margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--muted);
 }
 
@@ -229,15 +234,30 @@ a {
   border-bottom: 1px solid var(--line);
 }
 .statusline[data-mode="live"] {
+  /* Live: the whole status line turns inverse red. Tailwind's --color-* tokens resolve at :root,
+     so both the raw and the utility tokens are overridden here. White on #b3201a is 6.7:1. */
   background: var(--danger-bg);
   color: var(--danger-ink);
   border-bottom-color: var(--danger-bg);
-  --muted: rgb(255 255 255 / 0.82);
+  --muted: #ffffff;
   --fg: #ffffff;
   --bright: #ffffff;
   --pri: #ffffff;
   --profit: #ffffff;
   --loss: #ffffff;
+  --color-muted: #ffffff;
+  --color-fg: #ffffff;
+  --color-bright: #ffffff;
+  --color-pri: #ffffff;
+  --color-profit: #ffffff;
+  --color-loss: #ffffff;
+  --color-warn: #ffffff;
+}
+.statusline[data-mode="live"] .tag-danger,
+.statusline[data-mode="live"] .tag-fail,
+.statusline[data-mode="live"] .tag-warn {
+  background: #ffffff;
+  color: var(--danger-bg);
 }
 .statusline .seg + .seg::before {
   content: "│";
@@ -354,6 +374,7 @@ a {
 
 /* ---------- dialogs (command palette, help) ---------- */
 dialog.tui-dialog {
+  overflow: visible; /* the pane title sits in the dialog's top border */
   background: var(--bg);
   color: var(--fg);
   border: 1px solid var(--pri);

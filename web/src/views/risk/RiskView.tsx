@@ -26,8 +26,16 @@ function Usage({ l }: { l: RiskLimit }) {
 }
 
 const columns: Column<RiskLimit>[] = [
-  { key: "check", label: "cek", render: (l) => <span className="text-pri">{padCheck(l.check)}</span> },
-  { key: "name", label: "pemeriksaan", primary: true, render: (l) => checkName(l.check) || l.key },
+  {
+    key: "name",
+    label: "pemeriksaan",
+    primary: true,
+    render: (l) => (
+      <span>
+        <span className="text-pri">{padCheck(l.check)}</span> {checkName(l.check) || l.key}
+      </span>
+    ),
+  },
   { key: "key", label: "kunci config", render: (l) => <span className="text-muted">{l.key}</span> },
   { key: "value", label: "batas", num: true, render: (l) => <span className="text-bright">{limitText(l.value, l.unit)}</span> },
   { key: "used", label: s.risk.usage, render: (l) => <Usage l={l} /> },

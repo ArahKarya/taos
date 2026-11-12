@@ -29,7 +29,7 @@ function CheckLine({ c, decisive }: { c: RiskCheck; decisive: boolean }) {
   const valueLimit = c.value || c.limit ? `${c.value || "-"}${c.limit ? ` / ${c.limit}` : ""}` : "";
   return (
     <li
-      className={`grid grid-cols-[4ch_2ch_minmax(0,1fr)] gap-x-1 md:grid-cols-[4ch_2ch_17ch_minmax(10ch,18ch)_minmax(0,1fr)] ${decisive ? "bg-bg-2 shadow-[inset_2px_0_0_var(--loss)]" : ""}`}
+      className={`grid grid-cols-[4ch_2ch_minmax(0,1fr)_auto] gap-x-1 md:grid-cols-[4ch_2ch_17ch_minmax(10ch,18ch)_minmax(0,1fr)] ${decisive ? "bg-bg-2 shadow-[inset_2px_0_0_var(--loss)]" : ""}`}
     >
       <span className={c.status === "failed" ? "text-loss font-bold" : "text-fg"}>{padCheck(c.check)}</span>
       <span className={CHECK_CLASS[c.status]}>
@@ -37,8 +37,8 @@ function CheckLine({ c, decisive }: { c: RiskCheck; decisive: boolean }) {
         <span className="sr-only">{s.checkStatus[c.status]}</span>
       </span>
       <span className={`truncate ${c.status === "skipped" ? "text-muted" : "text-fg"}`}>{checkName(c.check) || c.check}</span>
-      <span className="col-start-3 truncate text-muted md:col-start-auto">{valueLimit}</span>
-      <span className={`col-start-3 min-w-0 md:col-start-auto ${c.status === "failed" ? "text-loss" : "text-muted"}`}>{c.detail}</span>
+      <span className="truncate text-right text-muted md:text-left">{valueLimit}</span>
+      <span className={`col-span-2 col-start-3 min-w-0 empty:hidden md:col-span-1 md:col-start-auto ${c.status === "failed" ? "text-loss" : "text-muted"}`}>{c.detail}</span>
     </li>
   );
 }
