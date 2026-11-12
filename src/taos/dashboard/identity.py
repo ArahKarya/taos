@@ -5,9 +5,14 @@ untuk login di `dashboard.operators` (+ node di `operator_nodes` bila diisi), no
 hanya bila dashboard benar-benar terpisah hak dari daemon (`taos.privsep.separated`). Kegagalan
 apa pun = tanpa aksi tulis (fail closed); hak BACA tidak berubah (aturan U1).
 
+Peer lokal (loopback, atau alamat yang sama dengan alamat socket dashboard sendiri = proses di
+Pi itu sendiri) tidak pernah boleh menulis, juga dengan `trust_loopback` (review U3 L2): whois
+alamat Pi sendiri menjawab identitas node Pi, bukan manusia di depan browser.
+
 Mode `token`: aksi tulis mati di U3, tanpa pengecualian.
 """
 
+import ipaddress
 import threading
 import time
 from collections.abc import Callable
@@ -69,21 +74,55 @@ class PrivsepCache:
             return "profile directory is not valid"
 
 
+def _ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        found = ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+    if isinstance(found, ipaddress.IPv6Address) and found.ipv4_mapped is not None:
+        return found.ipv4_mapped
+    return found
+
+
+def is_local_peer(peer: str, local: str | None) -> bool:
+    """Loopback, sama dengan alamat socket lokal, atau tak terbaca (fail closed) = peer lokal."""
+    address = _ip(peer)
+    if address is None or address.is_loopback or address.is_unspecified:
+        return True
+    return local is not None and address == _ip(local)
+
+
+type LocalPeerCheck = Callable[[str, str | None], bool]
+
+
 @dataclass(frozen=True)
 class IdentityPolicy:
     operators: tuple[str, ...] = ()
     operator_nodes: tuple[str, ...] = ()
     whois: WhoisCache | None = None
     privsep: PrivsepCache | None = None
+    # Seam test saja (test HTTP selalu datang dari 127.0.0.1); tidak pernah dari config.
+    local_peer: LocalPeerCheck = is_local_peer
 
 
-def resolve_actor(policy: IdentityPolicy, *, tailnet: bool, peer: str, port: int) -> Actor:
+def resolve_actor(  # noqa: PLR0913 - konteks koneksi
+    policy: IdentityPolicy,
+    *,
+    tailnet: bool,
+    peer: str,
+    port: int,
+    local: str | None = None,
+    write: bool = False,
+) -> Actor:
+    """`write=True` (permintaan aksi): identitas whois paling tua 10 s, bukan 30 s."""
     if not tailnet:
         return Actor(peer, None, can_act=False, reason="token_mode")
+    if policy.local_peer(peer, local):
+        return Actor(peer, None, can_act=False, reason="local_peer")
     identity: TailnetIdentity | None = None
     if policy.whois is not None:
         try:
-            identity = policy.whois.resolve(peer, port)
+            identity = policy.whois.resolve(peer, port, write=write)
         except WhoisError:
             identity = None
     reason = _refusal(policy, identity)

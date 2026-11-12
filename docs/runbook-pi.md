@@ -1280,7 +1280,15 @@ lewat Risk Engine -> OMS). Retensi: baris `ui_actions`, `web_chat_turns`, dan `b
 yang sudah selesai dan lebih tua dari 180 hari dihapus saat `taos run` start.
 
 Perangkat bertag (`tag:...`) tidak pernah boleh beraksi. Whois gagal = baca saja. Mode `token`:
-semua aksi tulis mati di U3. Setelah mengubah `operators`: restart `taos-run@` DAN
+semua aksi tulis mati di U3. Peer lokal (loopback atau alamat Tailscale Pi sendiri, mis. browser
+/agent di Pi) tidak pernah boleh beraksi, juga dengan `trust_loopback` (`act_reason: local_peer`).
+Socket tailscaled hanya dipercaya bila socket asli milik root (bukan symlink); identitas untuk
+aksi paling tua 10 s.
+
+`rpc-ui.sock` juga memeriksa uid peer dari kernel (`SO_PEERCRED`): hanya root, user daemon
+(`taos`), dan user dashboard (`taos-dash`, atau `TAOS_DASHBOARD_USER` di lingkungan `taos-run@`).
+Koneksi lain ditutup tanpa diproses; log `rpc-ui refused a connection from uid N` (sekali per uid
+per menit) = ada proses lain di grup `taos-ui` yang mencoba menyambung. Setelah mengubah `operators`: restart `taos-run@` DAN
 `taos-dashboard@` (keduanya membaca config saat start).
 
 **Aksi dan aturannya** (ringkas; rinci di spesifikasi §4): kill/panic butuh ketik nama profil;

@@ -42,7 +42,9 @@ from taos.memory.review import BackgroundReviewer
 from taos.obs.logging import configure_logging, shutdown_logging
 from taos.oms.clock_drift import CLOCK_CHECK_INTERVAL_S, ClockDriftMonitor
 from taos.pipeline.wiring import serve_board
+from taos.privsep import DASHBOARD_USER
 from taos.rpc.handlers import DaemonControl, daemon_handlers
+from taos.rpc.peercred import dashboard_user, ui_allowed_uids
 from taos.rpc.server import (
     UI_MAX_CONNECTIONS,
     RpcServer,
@@ -480,6 +482,7 @@ def serve_ui_rpc(  # noqa: PLR0913, PLR0917 - titik perakitan proses
     server = RpcServer(
         ui_socket_path(paths), ui_handlers(DaemonControl(runtime), actions, info),
         mode=mode, max_connections=UI_MAX_CONNECTIONS,
+        allowed_uids=ui_allowed_uids(dashboard_user(DASHBOARD_USER)),
     )  # fmt: skip
     try:
         server.start()

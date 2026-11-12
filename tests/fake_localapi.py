@@ -17,6 +17,11 @@ from typing import cast
 from urllib.parse import parse_qs, unquote, urlsplit
 
 
+def not_local(_peer: str, _local: str | None) -> bool:
+    """Seam `local_peer` untuk test HTTP: klien test selalu 127.0.0.1, bukan peer tailnet."""
+    return False
+
+
 def whois_body(  # noqa: PLR0913 - satu argumen per kolom jawaban
     login: str = "alice@example.com",
     *,

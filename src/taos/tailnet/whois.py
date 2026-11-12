@@ -7,12 +7,19 @@
 
 Fail closed: socket hilang, timeout, status bukan 200, JSON rusak, jawaban > 64 KiB, atau login
 kosong = `WhoisError` (pemanggil memperlakukannya sebagai "tanpa identitas" = tanpa aksi tulis).
-Hasil di-cache per IP peer (30 s; kegagalan 5 s) agar tiap permintaan tidak memukul tailscaled.
+Hasil di-cache per IP peer (bacaan 30 s; keputusan TULIS paling tua 10 s; kegagalan 5 s) agar
+tiap permintaan tidak memukul tailscaled. Lookup tidak memegang kunci global: permintaan untuk IP
+yang sama menunggu lookup yang sedang berjalan (dedupe per kunci), IP lain tidak ikut tertahan.
+
+Sebelum socket dipercaya: path harus socket (bukan symlink) milik root (uid 0); selain itu
+`WhoisError` (= `identity_unavailable`). User non-root boleh query whois (diverifikasi di Pi).
 """
 
 import http.client
 import json
+import os
 import socket
+import stat
 import threading
 import time
 from collections.abc import Callable
@@ -26,6 +33,7 @@ HOST = "local-tailscaled.sock"
 TIMEOUT_S = 1.0
 MAX_BODY = 64 * 1024
 CACHE_TTL_S = 30.0
+WRITE_TTL_S = 10.0
 FAILURE_TTL_S = 5.0
 MAX_CACHE = 256
 _MAX_TEXT = 256
@@ -60,8 +68,22 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
+def check_socket_owner(path: Path, *, owner_uid: int = 0) -> None:
+    """Socket LocalAPI hanya dipercaya bila berupa socket asli (bukan symlink) milik `owner_uid`."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        raise WhoisError("tailscaled is not answering (no socket)") from None
+    if stat.S_ISLNK(info.st_mode):
+        raise WhoisError("tailscaled socket is a symlink; refusing to trust it")
+    if not stat.S_ISSOCK(info.st_mode):
+        raise WhoisError("tailscaled socket is not a socket")
+    if info.st_uid != owner_uid:
+        raise WhoisError("tailscaled socket is not owned by root; refusing to trust it")
+
+
 def fetch_whois(path: Path, peer: str, port: int, *, timeout_s: float = TIMEOUT_S) -> bytes:
-    """Badan jawaban mentah LocalAPI untuk `peer:port`."""
+    """Badan jawaban mentah LocalAPI `peer:port` (tanpa cek pemilik; lihat `socket_lookup`)."""
     host = f"[{peer}]" if ":" in peer else peer
     target = "/localapi/v0/whois?addr=" + quote(f"{host}:{port}", safe="")
     conn = _UnixConnection(path, timeout_s)
@@ -124,47 +146,76 @@ type Lookup = Callable[[str, int], TailnetIdentity]
 
 @dataclass
 class WhoisCache:
-    """Cache per IP peer. Satu lookup per IP sekaligus; yang lain menunggu lalu memakai cache."""
+    """Cache per IP peer. Kunci global hanya untuk kamus; lookup berjalan di luar kunci, satu per IP
+    sekaligus (yang lain untuk IP itu menunggu hasilnya). `write=True` = umur maksimum 10 s."""
 
     lookup: Lookup
     clock: Callable[[], float] = time.monotonic
     ttl_s: float = CACHE_TTL_S
     failure_ttl_s: float = FAILURE_TTL_S
+    write_ttl_s: float = WRITE_TTL_S
 
     def __post_init__(self) -> None:
         self._items: dict[str, tuple[float, TailnetIdentity | str]] = {}
+        self._inflight: dict[str, threading.Event] = {}
         self._lock = threading.Lock()
 
-    def resolve(self, peer: str, port: int) -> TailnetIdentity:
-        with self._lock:
-            found = self._fresh(peer)
-            if found is None:
-                found = self._load(peer, port)
+    def resolve(self, peer: str, port: int, *, write: bool = False) -> TailnetIdentity:
+        found = self._get(peer, port, write=write)
         if isinstance(found, str):
             raise WhoisError(found)
         return found
 
-    def _fresh(self, peer: str) -> TailnetIdentity | str | None:
+    def _get(self, peer: str, port: int, *, write: bool) -> TailnetIdentity | str:
+        while True:
+            with self._lock:
+                found = self._fresh(peer, write=write)
+                if found is not None:
+                    return found
+                waiting = self._inflight.get(peer)
+                if waiting is None:
+                    done = threading.Event()
+                    self._inflight[peer] = done
+                    break
+            waiting.wait(TIMEOUT_S * 2)  # lookup lain untuk IP ini; lalu baca cache lagi
+        try:
+            value = self._lookup(peer, port)
+            with self._lock:
+                self._store(peer, value)
+            return value
+        finally:
+            with self._lock:
+                del self._inflight[peer]
+            done.set()
+
+    def _fresh(self, peer: str, *, write: bool) -> TailnetIdentity | str | None:
         item = self._items.get(peer)
         if item is None:
             return None
-        ttl = self.failure_ttl_s if isinstance(item[1], str) else self.ttl_s
+        if isinstance(item[1], str):
+            ttl = self.failure_ttl_s
+        else:
+            ttl = min(self.ttl_s, self.write_ttl_s) if write else self.ttl_s
         return item[1] if self.clock() - item[0] < ttl else None
 
-    def _load(self, peer: str, port: int) -> TailnetIdentity | str:
+    def _lookup(self, peer: str, port: int) -> TailnetIdentity | str:
         try:
-            value: TailnetIdentity | str = self.lookup(peer, port)
+            return self.lookup(peer, port)
         except WhoisError as exc:
-            value = str(exc)
-        if len(self._items) >= MAX_CACHE:
+            return str(exc)
+
+    def _store(self, peer: str, value: TailnetIdentity | str) -> None:
+        if peer not in self._items and len(self._items) >= MAX_CACHE:
             oldest = min(self._items, key=lambda k: self._items[k][0])
             del self._items[oldest]
         self._items[peer] = (self.clock(), value)
-        return value
 
 
-def socket_lookup(path: Path, *, timeout_s: float = TIMEOUT_S) -> Lookup:
+def socket_lookup(path: Path, *, timeout_s: float = TIMEOUT_S, owner_uid: int = 0) -> Lookup:
+    """`owner_uid` hanya untuk test (LocalAPI palsu milik user test); produksi selalu 0 (root)."""
+
     def lookup(peer: str, port: int) -> TailnetIdentity:
+        check_socket_owner(path, owner_uid=owner_uid)
         return parse_whois(fetch_whois(path, peer, port, timeout_s=timeout_s))
 
     return lookup
