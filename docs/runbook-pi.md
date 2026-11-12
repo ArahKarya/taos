@@ -1238,8 +1238,30 @@ sudo systemctl daemon-reload
 sudo systemctl restart taos-run@binance-live               # daemon membuat rpc-ui.sock + izin 0640
 sudo systemctl restart taos-dashboard@binance-live         # kini sebagai taos-dash
 sudo -u taos-dash TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos dashboard-check-access --profile binance-live
-sudo -u taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
+sudo -u taos TAOS_HOME=/var/lib/taos /opt/taos/.venv/bin/taos doctor --profile binance-live   # baris dashboard:privsep
 ```
+
+`sudo` membuang `TAOS_HOME` (env_reset): tanpa `TAOS_HOME=/var/lib/taos` di baris perintah,
+`dashboard-check-access` dan `doctor` mencari profil di home user tersebut.
+
+**Beberapa profil, satu dashboard.** Config `dashboard:` (bind, port, TLS, operators) harus sama di
+semua profil yang dilayani satu proses, jadi dua instance `taos-dashboard@a` dan
+`taos-dashboard@b` dengan config identik **bentrok** (yang kedua gagal "Address already in use",
+terbukti di gladi Linux). Jalankan SATU instance yang melayani semua profil, dengan
+`InaccessiblePaths` untuk rahasia profil tambahan:
+
+```bash
+sudo systemctl edit taos-dashboard@binance-testnet     # isi drop-in:
+#   [Service]
+#   ExecStart=
+#   ExecStart=/opt/taos/.venv/bin/taos dashboard --profile %i --profile hl-perps-paper
+#   InaccessiblePaths=-/var/lib/taos/profiles/hl-perps-paper/.env -/var/lib/taos/profiles/hl-perps-paper/rpc.sock -/var/lib/taos/profiles/hl-perps-paper/market.duckdb
+sudo systemctl disable --now taos-dashboard@hl-perps-paper   # bila sempat dinyalakan
+sudo systemctl restart taos-dashboard@binance-testnet
+```
+
+Gladi bersih Linux sebelum deploy: `deploy/rehearsal/run.sh` di Mac (lihat
+`deploy/rehearsal/README.md`).
 
 `dashboard-check-access` harus `ok` di semua baris (`.env` EACCES, `rpc.sock` EACCES, folder
 profil tidak bisa ditulis, `trades.db`/`state.db` terbuka hanya-baca, `rpc-ui.sock` menerima
