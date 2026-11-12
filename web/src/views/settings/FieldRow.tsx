@@ -78,7 +78,7 @@ export function FieldRow({ field, draft, delayApplies, disabled, onChange, onRes
   const rows = parsed?.ok ? classify(field, parsed.value, delayApplies) : [];
   const edited = draft !== undefined && (parsed?.ok === false || rows.length > 0);
   const unit = unitText(field.unit);
-  const range = field.min !== null || field.max !== null ? `${field.min ?? "…"}..${field.max ?? "…"}` : null;
+  const range = field.min !== null && field.max !== null ? `${field.min}..${field.max}` : field.min !== null ? `≥ ${field.min}` : field.max !== null ? `≤ ${field.max}` : null;
   return (
     <li className="settings-field" data-edited={edited ? "true" : undefined} data-path={field.path}>
       <label htmlFor={id} className="settings-label">
