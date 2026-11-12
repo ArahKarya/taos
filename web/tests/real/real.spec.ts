@@ -7,6 +7,8 @@ import { expect, test, type Page } from "@playwright/test";
 const DAEMON = process.env.TAOS_REAL_DAEMON ?? "up";
 const AUTH = process.env.TAOS_REAL_AUTH ?? "tailnet";
 const TOKEN = process.env.TAOS_REAL_TOKEN ?? "";
+/** 1 = the profile was filled by tests/integration/dashboard/u2_seed.py (synthetic journal rows, not Risk Engine output). */
+const SEEDED = process.env.TAOS_REAL_SEEDED === "1";
 const SHOTS = "screenshots/real";
 
 interface Watch {
@@ -84,7 +86,7 @@ test.describe("tailnet mode", () => {
     await row.click();
     await expect(row).toHaveAttribute("aria-expanded", "true");
     const checks = decisions.getByRole("list", { name: "Pemeriksaan" }).first().getByRole("listitem");
-    expect(await checks.count()).toBeGreaterThanOrEqual(19);
+    expect(await checks.count()).toBeGreaterThanOrEqual(SEEDED ? 1 : 19);
 
     // Server-side trade filter: the request carries symbol=.
     const req = page.waitForRequest((r) => r.url().includes("/trades") && r.url().includes("symbol=BTC%2FUSDT"));
@@ -131,7 +133,8 @@ test.describe("tailnet mode", () => {
   });
 
   test("quick reloads and a second tab stay LIVE (no empty responses, no POLL)", async ({ page, context }) => {
-    const w = await watch(page);
+    // Daemon down: the trading chart's candles answer 503 by design (contract U1 §3.16).
+    const w = await watch(page, DAEMON === "down" ? [/503 .*\/candles/, /status of 503/] : []);
     await page.goto("/app/trading/demo");
     for (let i = 0; i < 3; i += 1) await page.reload();
     await expect(page.locator("header.statusline")).toContainText("LIVE", { timeout: 15_000 });
