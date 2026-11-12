@@ -197,3 +197,70 @@ def test_regular_file_is_not_a_socket(tmp_path: Path) -> None:
     fake.write_text("")
     with pytest.raises(WhoisError, match="not a socket"):
         socket_lookup(fake, owner_uid=os.getuid())("100.64.0.8", 1)
+
+
+def _burst(cache: WhoisCache, n: int) -> list[str]:
+    out: list[str] = []
+    lock = threading.Lock()
+
+    def one() -> None:
+        try:
+            got = cache.resolve("p", 1, write=True).login
+        except WhoisError as exc:
+            got = f"error:{exc}"
+        except RuntimeError as exc:
+            got = f"crash:{exc}"
+        with lock:
+            out.append(got)
+
+    threads = [threading.Thread(target=one) for _ in range(n)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(10)
+    assert not any(t.is_alive() for t in threads)  # tidak ada penunggu yang menggantung
+    return out
+
+
+def test_burst_shares_one_slow_lookup_and_its_failure() -> None:
+    """Leader lambat lalu gagal: semua penunggu menerima kegagalan yang sama (fail closed), bukan
+    None/hasil basi, dan hanya satu lookup yang menyentuh tailscaled."""
+    calls: list[str] = []
+
+    def lookup(peer: str, _port: int) -> TailnetIdentity:
+        calls.append(peer)
+        time.sleep(0.3)
+        raise WhoisError("tailscaled is not answering (TimeoutError)")
+
+    cache = WhoisCache(lookup)
+    out = _burst(cache, 32)
+    assert out == ["error:tailscaled is not answering (TimeoutError)"] * 32
+    assert calls == ["p"]
+    assert cache._inflight == {}  # pyright: ignore[reportPrivateUsage]
+
+
+def test_burst_after_success_all_get_the_identity() -> None:
+    calls: list[str] = []
+
+    def lookup(peer: str, _port: int) -> TailnetIdentity:
+        calls.append(peer)
+        time.sleep(0.2)
+        return _ident()
+
+    out = _burst(WhoisCache(lookup), 32)
+    assert out == ["a@b"] * 32
+    assert calls == ["p"]
+
+
+def test_unexpected_lookup_crash_does_not_strand_waiters() -> None:
+    """Bug di lookup (bukan WhoisError) tidak meninggalkan entri in-flight: tiap penunggu menjadi
+    leader sendiri dan melihat crash itu; tidak ada yang tertahan atau mendapat identitas."""
+
+    def lookup(_peer: str, _port: int) -> TailnetIdentity:
+        time.sleep(0.05)
+        raise RuntimeError("bug")
+
+    cache = WhoisCache(lookup)
+    out = _burst(cache, 8)
+    assert out == ["crash:bug"] * 8
+    assert cache._inflight == {}  # pyright: ignore[reportPrivateUsage]
