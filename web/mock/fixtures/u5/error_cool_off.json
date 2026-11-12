@@ -1,0 +1,9 @@
+{
+  "ok": false,
+  "error": {
+    "code": "refused",
+    "message": "the cool-off is still running: commit possible in 840s",
+    "action_id": "a-7a8b9c0d1e2f3a4b",
+    "result_code": "cool_off"
+  }
+}

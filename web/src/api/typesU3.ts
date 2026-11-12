@@ -33,7 +33,24 @@ export type ActionName =
   | "memory-accept"
   | "memory-reject"
   | "chat"
-  | "chat-new";
+  | "chat-new"
+  // U4a settings + keys
+  | "settings-apply"
+  | "settings-cancel"
+  | "secret-set"
+  | "secret-unset"
+  | "daemon-restart"
+  // U4b strategy editor
+  | "strategy-save"
+  | "strategy-create"
+  | "strategy-activate"
+  | "strategy-archive"
+  | "strategy-restore"
+  // U5 promotion
+  | "promote"
+  | "promote-commit"
+  | "promote-cancel"
+  | "demote";
 
 export interface ActionMeta {
   name: string;

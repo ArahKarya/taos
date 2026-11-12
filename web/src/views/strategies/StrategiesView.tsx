@@ -1,3 +1,4 @@
+import { lazy } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { useStrategies } from "../../api/queries";
 import { useStrategyErrors } from "../../api/queriesU2";
@@ -11,10 +12,20 @@ import { Empty, QueryView } from "../../ui/States";
 import { Table, type Column } from "../../ui/Table";
 import { Tag } from "../../ui/Tag";
 import { ViewTitle } from "../../ui/ViewTitle";
-import { StatusTag, strategyHref } from "./bits";
+import { NEW_STRATEGY, StatusTag, strategyHref } from "./bits";
 import { StrategyDetailView } from "./StrategyDetail";
 
 const t = u2.strategies;
+
+const EditorPage = lazy(() => import("./editor/EditorPage"));
+const NewStrategy = lazy(() => import("./editor/NewStrategy"));
+
+function Body({ profile, name, tab }: { profile: string; name: string | undefined; tab: string | undefined }) {
+  if (!name) return <List profile={profile} />;
+  if (name === NEW_STRATEGY) return <NewStrategy profile={profile} />;
+  if (tab === "edit" || tab === "versi") return <EditorPage key={`${profile}/${name}/${tab}`} profile={profile} name={name} tab={tab} />;
+  return <StrategyDetailView key={`${profile}/${name}`} profile={profile} name={name} />;
+}
 
 function columns(profile: string): Column<Strategy>[] {
   return [
@@ -91,7 +102,7 @@ function List({ profile }: { profile: string }) {
 
 export default function StrategiesView() {
   const { current } = useCurrentProfile();
-  const { name } = useParams();
+  const { name, tab } = useParams();
   return (
     <div className="flex flex-col gap-[0.25lh]">
       <ViewTitle
@@ -99,7 +110,7 @@ export default function StrategiesView() {
         crumbs={[...(current ? [current] : []), ...(name ? [name] : [])]}
         aside={name && current ? <Link to={`/strategi/${encodeURIComponent(current)}`} className="text-pri">{t.back}</Link> : null}
       />
-      {!current ? <Empty>{s.overview.noProfiles}</Empty> : name ? <StrategyDetailView key={`${current}/${name}`} profile={current} name={name} /> : <List profile={current} />}
+      {!current ? <Empty>{s.overview.noProfiles}</Empty> : <Body profile={current} name={name} tab={tab} />}
     </div>
   );
 }

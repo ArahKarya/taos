@@ -3,7 +3,7 @@ import { Link } from "react-router";
 import type { ApiError } from "../api/client";
 import { fmt } from "../i18n";
 import { cannotActText, errorText, outcomeText, u3 } from "../i18n/u3";
-import { confirmFields, confirmMatches, policyFor, REASON_MAX, submitBlock } from "../lib/confirm";
+import { confirmFields, confirmMatches, modeMatches, policyFor, REASON_MAX, submitBlock } from "../lib/confirm";
 import { Identity } from "./Identity";
 import { useActor } from "./actor";
 import { auditIdOf, type ActionSpec, type Outcome } from "./spec";
@@ -21,7 +21,7 @@ export function failText(error: ApiError): string {
   return errorText(error.code, rc);
 }
 
-function LiveBand({ mode }: { mode: ActionSpec["mode"] }) {
+function LiveBand({ mode }: { mode: ActionSpec["mode"] | undefined }) {
   if (mode !== "live" && mode !== "live_micro") return null;
   return (
     <p className={`m-0 mb-[0.5lh] px-1 font-bold ${mode === "live" ? "tag-danger" : "tag-warn"}`} role="note" data-testid="live-band">
@@ -113,11 +113,15 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
   const ref = useRef<HTMLDialogElement>(null);
   const closeBtn = useRef<HTMLButtonElement>(null);
   const actor = useActor(spec.profile);
-  const policy = policyFor(spec.kind, actor.meta);
+  const policy = policyFor(spec.kind, actor.meta, spec.risk);
   const [typed, setTyped] = useState("");
+  const [typedMode, setTypedMode] = useState("");
   const [reason, setReason] = useState("");
+  // Write-only secret: component state of this one dialog, cleared as soon as it is sent; the
+  // dialog unmounts on close, so nothing of it outlives the dialog.
+  const [secret, setSecret] = useState("");
   const runner = useActionRunner(spec.run, spec.invalidate);
-  const ids = { title: useId(), typed: useId(), reason: useId(), block: useId() };
+  const ids = { title: useId(), typed: useId(), mode: useId(), secret: useId(), reason: useId(), block: useId() };
 
   useEffect(() => {
     const dialog = ref.current;
@@ -133,17 +137,34 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
       spec.onDone?.(phase.result);
       closeBtn.current?.focus();
     }
+    if (phase.s === "fail") spec.onFail?.(phase.error);
     // Report each settled phase once; spec/onOutcome identity changes must not re-report.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase]);
 
-  const block = submitBlock({ policy, profile: spec.profile, typed, reason, pending: phase.s === "pending", canAct: actor.canAct, done: phase.s === "ok" });
+  const block = submitBlock({
+    policy,
+    profile: spec.profile,
+    typed,
+    reason,
+    pending: phase.s === "pending",
+    canAct: actor.canAct,
+    done: phase.s === "ok",
+    mode: spec.confirmMode,
+    typedMode,
+    secret,
+    held: spec.held ?? null,
+  });
   const send = () => {
-    if (!block) void runner.send(confirmFields(policy, spec.profile, reason));
+    if (block) return;
+    const value = policy.secret ? secret : undefined;
+    setSecret("");
+    void runner.send({ ...confirmFields(policy, spec.profile, reason, spec.confirmMode), ...(value !== undefined ? { secretValue: value } : {}) });
   };
   const btnClass = policy.risk === "reduce" ? "btn-danger" : policy.risk === "increase" ? "btn-warn" : "btn-pri";
-  const blockText = block === "cannot_act" ? cannotActText(actor.reasonCode) : block ? (d.block[block] ?? "") : "";
+  const blockText = block === "cannot_act" ? cannotActText(actor.reasonCode) : block === "held" ? (spec.held ?? "") : block ? (d.block[block] ?? "") : "";
   const typedOk = confirmMatches(typed, spec.profile);
+  const modeOk = modeMatches(typedMode, spec.confirmMode ?? "");
   const done = phase.s === "ok";
 
   return (
@@ -176,7 +197,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
             <span className="max-md:hidden">{d.esc} </span>[×]
           </button>
         </div>
-        <LiveBand mode={spec.mode} />
+        <LiveBand mode={spec.bandMode ?? spec.mode} />
         <dl className="kv m-0 mb-[0.5lh] [&_dd]:text-left">
           {spec.facts.map((f) => (
             <div key={f.label} className="contents">
@@ -187,6 +208,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
         </dl>
         <h3 className="m-0 text-[1em] font-normal text-muted">── {d.what}</h3>
         <p className="m-0 mb-[0.5lh] text-bright">{spec.effect}</p>
+        {spec.detail ? <div className="mb-[0.5lh] min-w-0">{spec.detail}</div> : null}
         {spec.rules ? (
           <>
             <h3 className="m-0 text-[1em] font-normal text-muted">── {d.rules}</h3>
@@ -194,6 +216,38 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
           </>
         ) : null}
         <Identity actor={actor} className="mb-[0.5lh]" />
+        {policy.secret && spec.secret && !done ? (
+          <div className="mb-[0.5lh]">
+            <label htmlFor={ids.secret} className="block text-muted">
+              {d.secretPrompt}: <span className="font-bold text-bright">{spec.secret.name}</span>
+            </label>
+            <div className="prompt-field">
+              <span className="text-pri font-bold" aria-hidden="true">
+                &gt;
+              </span>
+              <input
+                id={ids.secret}
+                data-autofocus=""
+                type="password"
+                className="prompt-input"
+                value={secret}
+                maxLength={512}
+                onChange={(e) => setSecret(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                readOnly={phase.s === "pending"}
+                aria-describedby={`${ids.secret}-hint`}
+                data-testid="secret-input"
+              />
+            </div>
+            <p id={`${ids.secret}-hint`} className="m-0 text-muted">
+              {spec.secret.hint} · {d.secretNote}
+              {phase.s === "fail" && phase.unknown ? <span className="block text-warn">{d.secretRetype}</span> : null}
+            </p>
+          </div>
+        ) : null}
         {policy.typed && !done ? (
           <div className="mb-[0.5lh]">
             <label htmlFor={ids.typed} className="block text-muted">
@@ -205,7 +259,7 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
               </span>
               <input
                 id={ids.typed}
-                data-autofocus=""
+                data-autofocus={policy.secret ? undefined : ""}
                 className="prompt-input"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
@@ -223,6 +277,37 @@ export function ActionDialog({ spec, onClose, onOutcome }: Props) {
             </div>
             <p id={`${ids.typed}-hint`} className="m-0 text-warn">
               {typed.length > 0 && !typedOk ? d.typeMismatch : ""}
+            </p>
+          </div>
+        ) : null}
+        {policy.typedMode && spec.confirmMode && !done ? (
+          <div className="mb-[0.5lh]">
+            <label htmlFor={ids.mode} className="block text-muted">
+              {d.typeModePrompt}: <span className="font-bold whitespace-nowrap text-bright">{spec.confirmMode}</span>
+            </label>
+            <div className="prompt-field" data-ok={modeOk ? "true" : undefined}>
+              <span className="text-pri font-bold" aria-hidden="true">
+                &gt;
+              </span>
+              <input
+                id={ids.mode}
+                className="prompt-input"
+                value={typedMode}
+                onChange={(e) => setTypedMode(e.target.value)}
+                autoComplete="off"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                readOnly={phase.s === "pending"}
+                aria-invalid={typedMode.length > 0 && !modeOk}
+                aria-describedby={`${ids.mode}-hint`}
+              />
+              <span aria-hidden="true" className={modeOk ? "text-profit" : "text-muted"}>
+                {modeOk ? "✓" : " "}
+              </span>
+            </div>
+            <p id={`${ids.mode}-hint`} className="m-0 text-warn">
+              {typedMode.length > 0 && !modeOk ? d.typeModeMismatch : ""}
             </p>
           </div>
         ) : null}

@@ -23,7 +23,7 @@ export const VIEWS: readonly ViewDef[] = [
   { id: "strategies", label: s.nav.strategies, key: "5", letter: "g", path: "/strategi", perProfile: true, soon: false },
   { id: "agents", label: s.nav.agents, key: "6", letter: "a", path: "/agent", perProfile: true, soon: false },
   { id: "research", label: s.nav.research, key: "7", letter: "p", path: "/riset", perProfile: true, soon: false },
-  { id: "settings", label: s.nav.settings, key: "8", letter: "e", path: "/pengaturan", perProfile: false, soon: true },
+  { id: "settings", label: s.nav.settings, key: "8", letter: "e", path: "/pengaturan", perProfile: true, soon: false },
   { id: "audit", label: s.nav.audit, key: "9", letter: "u", path: "/audit", perProfile: true, soon: false },
   { id: "logs", label: s.nav.logs, key: "0", letter: "l", path: "/log", perProfile: true, soon: false },
 ];

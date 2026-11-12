@@ -13,6 +13,8 @@ import type { ActionResult, ActionsInfo, BacktestDetail, ChatTurn, Identity, Mem
 import type { KillEvent, KillSwitch, PipelineRun } from "../src/api/types";
 import { PROFILES, type ProfileDef } from "./profiles";
 import { iso } from "./rand";
+import { mockSha } from "./respond";
+import { LIMITS_U45, runU45, SPECS_U45 } from "./u45";
 
 export const MOCK_IDENTITY: Identity = { login: "operator@example.com", display_name: "Operator", node: "mock-laptop", node_id: "nMOCK1CNTRL", tags: [], source: "tailscale_whois" };
 
@@ -58,21 +60,22 @@ const faulted = new Set<string>();
 let seq = 0;
 
 /** The server schema (taos.webactions.schema.SPECS): body keys, confirm, reason, rate class. */
-const SPECS: Record<string, { keys: string[]; confirm?: boolean; reason?: boolean; klass: string }> = {
+const SPECS: Record<string, { keys: string[]; confirm?: boolean; reason?: boolean; confirmMode?: boolean; klass: string }> = {
   kill: { keys: ["venue"], confirm: true, klass: "emergency" },
   panic: { keys: ["venue"], confirm: true, klass: "emergency" },
   resume: { keys: ["venue"], confirm: true, reason: true, klass: "emergency" },
   "strategy-pause": { keys: ["strategy"], klass: "control" },
   "strategy-unpause": { keys: ["strategy"], confirm: true, klass: "control" },
   "pipeline-run": { keys: ["pipeline"], klass: "control" },
-  backtest: { keys: ["strategy", "mode", "from", "to", "fee_bps", "slippage_bps", "train", "test", "step", "holdout", "grid"], klass: "backtest" },
+  backtest: { keys: ["strategy", "mode", "from", "to", "fee_bps", "slippage_bps", "train", "test", "step", "holdout", "grid", "version_id"], klass: "backtest" },
   "backtest-cancel": { keys: ["job_id"], klass: "control" },
   "memory-accept": { keys: ["proposal_id", "check"], klass: "control" },
   "memory-reject": { keys: ["proposal_id"], klass: "control" },
   chat: { keys: ["text"], klass: "chat" },
   "chat-new": { keys: [], klass: "control" },
+  ...SPECS_U45,
 };
-const LIMITS: Record<string, [number, number]> = { emergency: [6, 60], control: [20, 60], chat: [10, 60], backtest: [6, 3600] };
+const LIMITS: Record<string, [number, number]> = { emergency: [6, 60], control: [20, 60], chat: [10, 60], backtest: [6, 3600], ...LIMITS_U45 };
 
 function initial(def: ProfileDef, now: number): ProfileState {
   const s0 = def.strategies[0] ?? "momentum";
@@ -204,7 +207,7 @@ function replyFor(profile: string, prompt: string, st: ProfileState): string {
 
 // ---------- actions ----------
 
-const err = (status: number, code: string, extra: Record<string, unknown> = {}): ActionOut => ({ status, error: { code, message: code, ...extra } });
+export const err = (status: number, code: string, extra: Record<string, unknown> = {}): ActionOut => ({ status, error: { code, message: code, ...extra } });
 
 function audit(st: ProfileState, req: ActionReq, actionId: string, summary: string, resultCode: string | null, venue: string | null = null): void {
   st.audit = [
@@ -242,11 +245,12 @@ function checks(req: ActionReq, auth: "tailnet" | "token"): ActionOut | null {
   if (!spec) return err(404, "not_found");
   const s = sessionU3(req.cookies, auth);
   if (!s.can_act) return err(403, s.act_reason ?? "not_operator");
-  const allowed = new Set(["idempotency_key", ...spec.keys, ...(spec.confirm ? ["confirm"] : []), ...(spec.reason ? ["reason"] : [])]);
+  const allowed = new Set(["idempotency_key", ...spec.keys, ...(spec.confirm ? ["confirm"] : []), ...(spec.reason ? ["reason"] : []), ...(spec.confirmMode ? ["confirm_mode"] : [])]);
   if (Object.keys(req.body).some((k) => !allowed.has(k))) return err(400, "bad_request");
   const key = req.body.idempotency_key;
   if (typeof key !== "string" || !/^[A-Za-z0-9_-]{16,64}$/.test(key)) return err(400, "bad_request");
   if (spec.confirm && req.body.confirm !== req.profile) return err(400, "confirm_mismatch");
+  if (spec.confirmMode && (typeof req.body.confirm_mode !== "string" || (req.name === "promote" && req.body.confirm_mode !== req.body.target))) return err(400, "confirm_mismatch");
   if (spec.reason) {
     const r = req.body.reason;
     if (typeof r !== "string" || !r.trim() || r.length > 500) return err(400, "reason_required");
@@ -266,7 +270,8 @@ export function handleAction(req: ActionReq, auth: "tailnet" | "token"): ActionO
   if (!def?.daemonRunning) return err(503, "daemon_unavailable");
   if (req.cookies.taos_daemon_ui === "off") return err(503, "daemon_no_ui_socket");
   const key = `${req.profile}:${String(req.body.idempotency_key)}`;
-  const params = Object.fromEntries(Object.entries(req.body).filter(([k]) => k !== "idempotency_key"));
+  // Like the server's HMAC: a secret value never sits in the idempotency store as text.
+  const params = Object.fromEntries(Object.entries(req.body).filter(([k]) => k !== "idempotency_key").map(([k, v]) => [k, k === "value" && typeof v === "string" ? mockSha(v) : v]));
   const bodyText = JSON.stringify({ name: req.name, params });
   const seen = idem.get(key);
   if (seen) {
@@ -292,8 +297,8 @@ function act(req: ActionReq, def: ProfileDef): ActionOut {
   return out;
 }
 
-const done = (actionId: string, resultCode: string, result: Record<string, unknown>, status: "done" | "accepted" = "done"): ActionOut => ({ status: 200, data: { action_id: actionId, status, result_code: resultCode, replayed: false, result } });
-const refused = (actionId: string, resultCode: string): ActionOut => err(409, "refused", { action_id: actionId, result_code: resultCode });
+export const done = (actionId: string, resultCode: string, result: Record<string, unknown>, status: "done" | "accepted" = "done"): ActionOut => ({ status: 200, data: { action_id: actionId, status, result_code: resultCode, replayed: false, result } });
+export const refused = (actionId: string, resultCode: string): ActionOut => err(409, "refused", { action_id: actionId, result_code: resultCode });
 
 function run(st: ProfileState, req: ActionReq, def: ProfileDef, id: string): ActionOut {
   const b = req.body;
@@ -343,7 +348,7 @@ function run(st: ProfileState, req: ActionReq, def: ProfileDef, id: string): Act
     case "chat-new":
       return done(id, "reset", {});
     default:
-      return err(404, "not_found");
+      return runU45(req, def, id) ?? err(404, "not_found");
   }
 }
 

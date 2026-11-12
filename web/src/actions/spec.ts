@@ -1,10 +1,10 @@
 import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import type { Result } from "../api/client";
+import type { ApiError, Result } from "../api/client";
 import type { ActionArgs } from "../api/endpointsU3";
 import type { Mode } from "../api/types";
 import type { ActionResult } from "../api/typesU3";
-import type { ActionKind } from "../lib/confirm";
+import type { ActionKind, RiskDirection } from "../lib/confirm";
 
 export interface Fact {
   label: string;
@@ -29,6 +29,20 @@ export interface ActionSpec {
   /** Extra outcome lines from `result` (e.g. positions panic could not close). */
   describe?: (result: ActionResult) => ReactNode;
   onDone?: (result: ActionResult) => void;
+  /** Called after a failed send (refusal, error): e.g. `stale_base` prompts a reload. */
+  onFail?: (error: ApiError) => void;
+  /** Overrides the policy's risk direction (settings-apply that loosens = "increase"). */
+  risk?: RiskDirection;
+  /** Mode the live band warns about when it differs from `mode` (promotion target). */
+  bandMode?: Mode | null;
+  /** U5: the target mode the operator must type (policy `typedMode`). */
+  confirmMode?: string;
+  /** U4a: a write-only value field (policy `secret`); `hint` names the accepted shape. */
+  secret?: { name: string; hint: string };
+  /** Rich content after the effect line: diffs, exact text with its sha256, checklists. */
+  detail?: ReactNode;
+  /** A reason the screen holds the confirm button (shown as the block text), or null. */
+  held?: string | null;
 }
 
 export interface Outcome {

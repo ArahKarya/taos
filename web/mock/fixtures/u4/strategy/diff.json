@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "data": {
+    "from": {
+      "ref": "live",
+      "sha256": "9f2caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bytes": 412
+    },
+    "to": {
+      "ref": "7",
+      "sha256": "4b1ebbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "bytes": 430
+    },
+    "identical": false,
+    "added": 1,
+    "removed": 1,
+    "diff": "--- live\n+++ 7\n@@ -8 +8 @@\n-  - { type: ema_cross, fast: 20, slow: 50 }\n+  - { type: ema_cross, fast: 10, slow: 50 }\n",
+    "truncated": false
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

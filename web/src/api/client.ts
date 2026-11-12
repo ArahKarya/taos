@@ -119,7 +119,8 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
       ...init,
       headers: { Accept: "application/json", ...(init.headers ?? {}) },
     });
-  } catch {
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw new ApiError(0, "aborted", "aborted");
     throw new ApiError(0, "network", "network");
   }
   const body = await readJson(res);
@@ -132,7 +133,8 @@ async function requestOnce<T>(path: string, init: RequestInit): Promise<Result<T
   const error = new ApiError(res.status, code, message, retryAfter(res), details);
   if (error.isUnauthorized) emitUnauthorized();
   // A refused action (403 from the action rules) is an outcome to show, not "device not allowed".
-  const isAction = path.includes("/actions/");
+  // `strategies/validate` follows the action rules too (token mode answers 403 token_mode).
+  const isAction = path.includes("/actions/") || path.endsWith("/strategies/validate");
   if (error.status === 403 && !AUTH_ROUTES.includes(path) && !isAction) for (const l of forbiddenListeners) l(error);
   throw error;
 }

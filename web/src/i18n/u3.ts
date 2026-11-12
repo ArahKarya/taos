@@ -3,6 +3,7 @@
  * reasons (`act_reason`, `actions.reason`), HTTP error codes, and per-action `result_code`. An
  * unknown code always gets a generic line that still shows the code (never an empty message).
  */
+import { CANNOT_ACT_U45, ERRORS_U45, OUTCOMES_U45, REFUSED_U45 } from "./codesU45";
 import { fmt } from "./index";
 
 export const u3 = {
@@ -25,6 +26,8 @@ export const u3 = {
     daemon_actions_off: "Aksi dimatikan: config daemon tidak mengizinkan aksi web (butuh dashboard.auth tailnet dan dashboard.operators).",
     chat_unavailable: "Chat tidak tersedia: daemon tidak punya meja operator (tanpa LLM).",
     chat_trade_tools_disabled: "Chat web dimatikan: meja operator punya toolset trade dan dashboard.chat_allow_trade belum diizinkan.",
+    local_peer: "Aksi dimatikan: permintaan datang dari mesin dashboard itu sendiri (loopback), bukan dari perangkat operator di tailnet.",
+    ...CANNOT_ACT_U45,
   } as Record<string, string>,
   cannotActFallback: "Aksi dimatikan oleh server ({code}).",
   dialog: {
@@ -47,6 +50,11 @@ export const u3 = {
     liveMicroWarn: "MODE LIVE_MICRO — UANG SUNGGUHAN (kecil)",
     typePrompt: "ketik nama profil untuk konfirmasi",
     typeMismatch: "belum sama dengan nama profil",
+    typeModePrompt: "ketik juga mode tujuan",
+    typeModeMismatch: "belum sama dengan mode tujuan",
+    secretPrompt: "nilai baru untuk",
+    secretNote: "hanya-tulis: tidak pernah ditampilkan atau disimpan di browser, dikosongkan setelah dikirim",
+    secretRetype: "Hasil belum pasti: ketik nilai yang SAMA lagi untuk kirim ulang dengan kunci yang sama.",
     reason: "alasan",
     reasonHint: "wajib, masuk ke jejak audit (maks 500 karakter)",
     pending: "mengirim",
@@ -61,6 +69,8 @@ export const u3 = {
       pending: "menunggu jawaban server",
       done: "sudah dikirim",
       confirm: "ketik nama profil dulu",
+      mode: "ketik mode tujuan dulu",
+      secret: "isi nilai kunci dulu (tanpa spasi/kutip)",
       reason: "isi alasan dulu",
     } as Record<string, string>,
   },
@@ -221,6 +231,7 @@ export const u3 = {
     "memory-reject:rejected": "Usulan memori ditolak.",
     "chat:queued": "Pesan terkirim ke agent.",
     "chat-new:reset": "Pesan berikutnya memulai percakapan baru.",
+    ...OUTCOMES_U45,
   } as Record<string, string>,
   outcomeFallback: "Server menjawab {code}.",
   /** `result_code` of a `409 refused`: a daemon rule refused, nothing changed. */
@@ -239,6 +250,10 @@ export const u3 = {
     agent_busy: "Agent sibuk dan antreannya penuh; coba lagi sebentar lagi.",
     llm_budget: "Budget LLM hari ini habis; agent tidak menjawab sampai besok (WIB).",
     chat_trade_tools_disabled: "Chat web ditolak: meja operator punya toolset trade dan dashboard.chat_allow_trade belum diizinkan.",
+    file_changed: "Berkas strategi berubah sejak dijeda dari web; lanjutkan hanya lewat aktivasi (tinjau isi barunya dulu).",
+    span_too_large: "Rentang backtest terlalu besar (maks 365 hari dan 60.000 candle per simbol).",
+    refusals_suppressed: "Terlalu banyak penolakan dari perangkat ini; dicatat sebagai satu baris ringkasan.",
+    ...REFUSED_U45,
   } as Record<string, string>,
   errors: {
     missing_action_header: "Ditolak: header aksi tidak ada.",
@@ -262,6 +277,9 @@ export const u3 = {
     bad_request: "Permintaan ditolak server (isi tidak valid).",
     not_found: "Tidak ditemukan.",
     unavailable: "Data pendukung belum tersedia (state.db belum dimigrasi?).",
+    span_too_large: "Rentang backtest terlalu besar (maks 365 hari dan 60.000 candle per simbol).",
+    local_peer: "Ditolak: permintaan dari mesin dashboard sendiri (loopback) tidak boleh bertindak.",
+    ...ERRORS_U45,
     network: "Tidak ada jawaban dari dashboard; hasil belum pasti.",
     internal: "Kesalahan server; hasil belum pasti.",
   } as Record<string, string>,

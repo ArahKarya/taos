@@ -1,0 +1,29 @@
+{
+  "ok": true,
+  "data": {
+    "valid": false,
+    "sha256": "4b1ebbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "bytes": 430,
+    "errors": [
+      {
+        "code": "schema",
+        "message": "signals.0.ema_cross: ema_cross needs fast < slow",
+        "line": 8,
+        "path": "signals.0.ema_cross"
+      },
+      {
+        "code": "risk_overrides",
+        "message": "risk override max_order_pct=5 would loosen the profile limit 2",
+        "line": 14,
+        "path": "risk_overrides.max_order_pct"
+      }
+    ],
+    "notes": [],
+    "parsed": null,
+    "save": null
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

@@ -16,6 +16,13 @@ export interface ActionArgs {
   idempotencyKey: string;
   confirm?: string;
   reason?: string;
+  /** U5: the target mode typed a second time (`confirm_mode`). */
+  confirmMode?: string;
+  /**
+   * U4a `secret-set`: the value from the dialog's password field. It lives only in this one
+   * call's arguments (never in a spec, a query cache or storage).
+   */
+  secretValue?: string;
 }
 
 /** POST one action. Never retried automatically: a resend is the operator's decision (same key). */
@@ -23,6 +30,8 @@ export function postAction(profile: string, name: ActionName, args: ActionArgs, 
   const body: Record<string, unknown> = { ...params, idempotency_key: args.idempotencyKey };
   if (args.confirm !== undefined) body.confirm = args.confirm;
   if (args.reason !== undefined) body.reason = args.reason;
+  if (args.confirmMode !== undefined) body.confirm_mode = args.confirmMode;
+  if (args.secretValue !== undefined) body.value = args.secretValue;
   return request<ActionResult>(
     `${p(profile)}/actions/${name}`,
     { method: "POST", headers: { "Content-Type": "application/json", [ACTION_HEADER]: "1" }, body: JSON.stringify(body) },
@@ -42,6 +51,8 @@ export interface BacktestParams {
   slippage_bps?: string;
   train?: string;
   test?: string;
+  /** U4b: backtest a stored version's exact content. */
+  version_id?: number;
 }
 
 export const apiU3 = {

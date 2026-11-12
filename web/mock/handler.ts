@@ -7,6 +7,8 @@
  * device that is not on the tailnet.
  * Auth mode (cookie `taos_auth`): tailnet (default; no login, every profile visible) | token.
  */
+import { fail, meta, ok, page, type MockResponse } from "./respond";
+import { auditU45, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
 import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
@@ -22,11 +24,7 @@ export interface MockRequest {
   headers?: Record<string, string>;
 }
 
-export interface MockResponse {
-  status: number;
-  headers: Record<string, string>;
-  body: unknown;
-}
+export type { MockResponse } from "./respond";
 
 export type Scenario = "normal" | "empty" | "error" | "busy" | "forbidden";
 export type AuthMode = "tailnet" | "token";
@@ -44,6 +42,7 @@ export function resetMock(): void {
   sessions.clear();
   failures = 0;
   resetU3();
+  resetU45();
 }
 
 /** Overview with the U3 kill state laid over the static profile definition. */
@@ -59,39 +58,6 @@ function cookies(raw: string | null | undefined): Record<string, string> {
     if (k) out[k] = decodeURIComponent(v.join("="));
   }
   return out;
-}
-
-const meta = (extra: Record<string, unknown> = {}) => ({ api_version: "1", server_time: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"), ...extra });
-const ok = (data: unknown, extra: Record<string, unknown> = {}, headers: Record<string, string> = {}): MockResponse => ({
-  status: 200,
-  headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
-  body: { ok: true, data, meta: meta(extra) },
-});
-const fail = (status: number, code: string, message: string, headers: Record<string, string> = {}): MockResponse => ({
-  status,
-  headers: { "Content-Type": "application/json; charset=utf-8", ...headers },
-  body: { ok: false, error: { code, message } },
-});
-
-function decodeCursor(cursor: string | null): number {
-  if (!cursor) return 0;
-  try {
-    return Number.parseInt(atob(cursor), 10);
-  } catch {
-    return Number.NaN;
-  }
-}
-
-/** Keyset-like pagination over an in-memory list; the cursor is an opaque offset. */
-function page<T>(items: readonly T[], q: URLSearchParams, extra: Record<string, unknown> = {}): MockResponse {
-  const limit = q.has("limit") ? Number(q.get("limit")) : 50;
-  if (!Number.isInteger(limit) || limit < 1 || limit > 200) return fail(400, "bad_request", "limit must be an integer 1..200");
-  const cursor = q.get("cursor");
-  const offset = decodeCursor(cursor);
-  if (cursor && (!Number.isFinite(offset) || offset > items.length)) return fail(400, "bad_cursor", "cursor does not match this list");
-  const slice = items.slice(offset, offset + limit);
-  const next = offset + limit < items.length ? btoa(String(offset + limit)) : null;
-  return ok(slice, { limit, next_cursor: next, ...extra });
 }
 
 export function scenarioOf(req: MockRequest): Scenario {
@@ -172,7 +138,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       return page(empty ? [] : data.decisions.filter((d) => (outcome === "all" || d.outcome === outcome) && (!strat || d.strategy === strat)), q);
     }
     case "strategies": {
-      const list = data.strategies.map((x) => ({ ...x, status: statusOverlay(name, x.name) ?? x.status }));
+      const list = strategiesOverlay(name, data.strategies.map((x) => ({ ...x, status: strategyStatusU45(name, x.name) ?? statusOverlay(name, x.name) ?? x.status })));
       return page(empty ? [] : list, q, { load_errors: empty ? 0 : strategyErrors(data.def).length });
     }
     case "signals": {
@@ -203,9 +169,10 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
       return logsRoute(data, q, empty, now);
     case "audit": {
       const kind = q.get("kind");
-      if (kind && !AUDIT_KINDS.includes(kind)) return fail(400, "bad_request", "unknown kind");
-      const rows = [...auditOverlay(name), ...audit(data.def, startedAt)];
-      return page(empty ? [] : rows.filter((e) => !kind || e.kind === kind), q, { kinds: AUDIT_KINDS, state_available: !empty });
+      const kinds = [...AUDIT_KINDS, ...U45_AUDIT_KINDS].sort();
+      if (kind && !kinds.includes(kind)) return fail(400, "bad_request", "unknown kind");
+      const rows = [...auditOverlay(name), ...auditU45(name)].sort((a, b) => b.at.localeCompare(a.at)).concat(audit(data.def, startedAt));
+      return page(empty ? [] : rows.filter((e) => !kind || e.kind === kind), q, { kinds, state_available: !empty });
     }
     case "strategy-errors": {
       const errs = empty ? [] : strategyErrors(data.def);
@@ -220,7 +187,7 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     case "research":
       return ok(empty ? { channels: [], budget: { max_calls: 20, window_minutes: 15, web_search: false }, state_available: false, event_feeds: [] } : research(data.def, startedAt));
     default:
-      return u3Read(name, rest, q, empty);
+      return readU45(data.def, rest, q) ?? u3Read(name, rest, q, empty);
   }
 }
 
@@ -252,7 +219,7 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
     const detail = strategyDetail(data.def, sname, startedAt);
     if (!detail) return fail(404, "not_found", "not found");
     const recent = backtestsOf(name).filter((j) => j.strategy === sname).slice(0, 5).map(jobItem);
-    return ok({ ...detail, status: statusOverlay(name, sname) ?? detail.status, backtests: { persisted: true, note_code: null, recent } });
+    return ok({ ...detail, status: strategyStatusU45(name, sname) ?? statusOverlay(name, sname) ?? detail.status, backtests: { persisted: true, note_code: null, recent } });
   }
   const run = /^pipeline\/runs\/([^/]+)$/.exec(rest);
   if (run?.[1]) {
@@ -270,7 +237,7 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
     const mem = agentMemory(startedAt);
     return ok({ ...mem, proposals: { pending: u3State(name)?.proposals.length ?? 0 } });
   }
-  return u3Read(name, rest, q, empty);
+  return readU45(data.def, rest, q) ?? u3Read(name, rest, q, empty);
 }
 
 /** U3 reads that support the actions. */
@@ -353,6 +320,12 @@ export function handleMock(req: MockRequest): MockResponse {
     if (!visible.has(name)) return fail(404, "not_found", "not found");
     return actionRoute(req, name, act[2]);
   }
+  const val = /^\/profiles\/([^/]+)\/strategies\/validate$/.exec(path);
+  if (val?.[1] && req.method === "POST") {
+    const name = decodeURIComponent(val[1]);
+    if (!visible.has(name)) return fail(404, "not_found", "not found");
+    return validateRoute(req, name);
+  }
   const nm = /^\/profiles\/([^/]+)\/([a-z-]+\/.+)$/.exec(path);
   if (nm?.[1] && nm[2]) {
     const name = decodeURIComponent(nm[1]);
@@ -387,6 +360,25 @@ function actionRoute(req: MockRequest, profile: string, name: string): MockRespo
   const out = handleAction({ profile, name, body, headers, cookies: cookies(req.cookie) }, auth);
   if (out.status === 200 && out.data) return ok(out.data);
   return json(out.status, { ok: false, error: out.error ?? { code: "internal", message: "internal" } });
+}
+
+/** POST strategies/validate: action rules for CSRF (no can_act needed), then the U4b mock. */
+function validateRoute(req: MockRequest, profile: string): MockResponse {
+  const json = (status: number, body: unknown): MockResponse => ({ status, headers: { "Content-Type": "application/json; charset=utf-8" }, body });
+  if (authModeOf(req) === "token") return json(403, { ok: false, error: { code: "token_mode", message: "validation is disabled in token mode" } });
+  const pre = preChecks(req.headers ?? {});
+  if (pre) return json(pre.status, { ok: false, error: pre.error });
+  if (!(req.contentType ?? "").includes("application/json")) return fail(415, "unsupported_media_type", "expected application/json");
+  let body: unknown;
+  try {
+    body = JSON.parse(req.body ?? "");
+  } catch {
+    return fail(400, "bad_request", "body is not JSON");
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return fail(400, "bad_request", "body must be a JSON object");
+  const def = PROFILES.find((p) => p.name === profile);
+  if (!def) return fail(404, "not_found", "not found");
+  return validateStrategy(def, body as Record<string, unknown>) ?? fail(404, "not_found", "not found");
 }
 
 /** Overview events for the SSE stream of one session. */

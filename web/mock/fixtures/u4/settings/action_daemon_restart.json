@@ -1,0 +1,19 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-3f9c2b1d4e5f6a7b",
+    "status": "done",
+    "result_code": "restarting",
+    "replayed": false,
+    "result": {
+      "exit_code": 75,
+      "restart_in_s": 1,
+      "config_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "supervised": true
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

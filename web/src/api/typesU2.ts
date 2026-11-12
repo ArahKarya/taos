@@ -42,7 +42,8 @@ export interface LogEvent {
   rotated: boolean;
 }
 
-export type AuditValue = string | number | boolean | null;
+/** U4/U5 rows carry lists too (`paths`, `failed`). */
+export type AuditValue = string | number | boolean | null | string[];
 
 export interface AuditRef {
   type: string;
