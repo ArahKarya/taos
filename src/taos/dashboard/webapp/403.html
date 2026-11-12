@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>TAOS · akses ditolak</title>
+    <style>
+      :root{--bg:#0c0b09;--fg:#c9b994;--muted:#968669;--bright:#fff3d6;--pri:#ffb000;--loss:#ff6b5e;--line:#3f3628;--danger:#b3201a}
+      @media (prefers-color-scheme: light){:root{--bg:#f3efe4;--fg:#2b2a26;--muted:#5d584b;--bright:#0e0d0b;--pri:#8a5800;--loss:#b3261e;--line:#c9bfa5}}
+      html{font-size:14px}
+      body{margin:0;background:var(--bg);color:var(--fg);font-family:ui-monospace,"SF Mono",Menlo,Consolas,"DejaVu Sans Mono",monospace;line-height:1.5}
+      main{display:flex;justify-content:center;padding:10vh 1ch 2em}
+      section{position:relative;width:100%;max-width:72ch;border:1px solid var(--loss);padding:1.1em 2ch .8em}
+      h1{position:absolute;top:0;left:1ch;transform:translateY(-50%);margin:0;padding:0 1ch;font-size:1em;line-height:1;background:var(--bg);color:var(--loss)}
+      p,ol{margin:.5em 0 0}
+      ol{padding:0;list-style:none}
+      li{display:grid;grid-template-columns:3ch 1fr}
+      .tag{background:var(--danger);color:#fff;font-weight:700;white-space:pre}
+      .lead{color:var(--bright);margin:0}
+      .n{color:var(--pri)}
+      .muted{color:var(--muted)}
+      a{display:inline-block;margin-top:1em;padding:.4em 1ch;background:var(--pri);color:var(--bg);font-weight:700;text-decoration:none}
+      a:focus-visible{outline:2px solid var(--bright);outline-offset:2px}
+    </style>
+  </head>
+  <body>
+    <main>
+      <section role="alert" aria-labelledby="t">
+        <h1 id="t">TAOS · AKSES DITOLAK</h1>
+        <p class="lead"><span class="tag">[DENY]</span> Perangkat ini tidak diizinkan membuka dashboard TAOS.</p>
+        <p>Dashboard hanya menjawab perangkat yang terhubung ke jaringan Tailscale operator. Tidak ada login: terhubung ke tailnet adalah autentikasinya.</p>
+        <ol>
+          <li><span class="n">1.</span><span>Nyalakan Tailscale di perangkat ini dan pastikan statusnya terhubung.</span></li>
+          <li><span class="n">2.</span><span>Buka dashboard lewat alamat tailnet (nama mesin atau IP 100.x.y.z), bukan alamat LAN atau publik.</span></li>
+          <li><span class="n">3.</span><span>Kalau perangkat ini baru, pastikan sudah disetujui di tailnet operator.</span></li>
+        </ol>
+        <a href="/app/">[r] Coba lagi</a>
+        <p class="muted">HTTP 403</p>
+      </section>
+    </main>
+  </body>
+</html>
