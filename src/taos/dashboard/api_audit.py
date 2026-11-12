@@ -183,6 +183,24 @@ def _settings_change(row: Row) -> Json:
     return _item("settings_change", str(kind), actor, ("settings_change", sid), fields=fields)
 
 
+_VERSION_CODES = {"created": "strategy_created", "saved": "strategy_saved",
+                  "staged": "strategy_staged", "activated": "strategy_version_activated",
+                  "archived": "strategy_archived", "restored": "strategy_restored"}  # fmt: skip
+
+
+def _strategy_version(row: Row) -> Json:
+    """U4b (B62): perubahan isi/status SKILL.md dari editor web (`strategy_versions`)."""
+    _at, vid, name, kind, status, sha, base, login, action = row
+    fields = {
+        "strategy": name, "version_id": int(str(vid)), "kind": kind, "status": text(status),
+        "sha256_prefix": str(sha)[:12], "base_sha256_prefix": text(base) and str(base)[:12],
+        "action_id": text(action),
+    }  # fmt: skip
+    code = _VERSION_CODES.get(str(kind), "strategy_saved")
+    return _item("strategy_version", code, f"web:{login or '-'}", ("strategy_version", vid),
+                 fields=fields)  # fmt: skip
+
+
 # --- SQL per sumber ------------------------------------------------------------------------
 
 SOURCES: tuple[Source, ...] = (
@@ -240,6 +258,11 @@ SOURCES: tuple[Source, ...] = (
            " c.detail FROM settings_changes c WHERE 1 = 1 {bound}"
            " ORDER BY c.created_at DESC, c.rowid DESC LIMIT ?", "c.created_at", "c.rowid",
            _settings_change),
+    Source("strategy_version", "state",
+           "SELECT s.created_at, s.id, s.name, s.kind, s.status, s.sha256, s.base_sha256,"
+           " s.login, s.action_id FROM strategy_versions s WHERE s.kind != 'baseline' {bound}"
+           " ORDER BY s.created_at DESC, s.id DESC LIMIT ?", "s.created_at", "s.id",
+           _strategy_version),
 )  # fmt: skip
 CONFIG_CACHE = audit_scan.CONFIG_CACHE
 KINDS = tuple(sorted({s.kind for s in SOURCES} | {"risk_config", "reconciliation"}))

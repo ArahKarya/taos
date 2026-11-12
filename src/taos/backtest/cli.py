@@ -69,6 +69,10 @@ MinTrades = Annotated[
     ),
 ]
 Jobs = Annotated[int, typer.Option("--jobs", help="Proses paralel (hasil tetap sama).")]
+# U4b (B62): hanya untuk job web "backtest versi ini" (folder skills sementara milik daemon).
+SkillsDir = Annotated[
+    Path | None, typer.Option("--skills-dir", hidden=True, help="Muat strategi dari folder ini.")
+]
 
 
 def non_negative(value: str, option: str) -> Decimal:
@@ -82,7 +86,13 @@ def non_negative(value: str, option: str) -> Decimal:
 
 
 def _request(  # noqa: PLR0913, PLR0917 - opsi bersama semua subcommand
-    strategy: str, profile: str, start: str, end: str, timeframe: str | None, fees: tuple[str, str]
+    strategy: str,
+    profile: str,
+    start: str,
+    end: str,
+    timeframe: str | None,
+    fees: tuple[str, str],
+    skills_dir: Path | None = None,
 ) -> BacktestRequest:
     return BacktestRequest(
         profile=profile,
@@ -92,6 +102,7 @@ def _request(  # noqa: PLR0913, PLR0917 - opsi bersama semua subcommand
         timeframe=timeframe,
         fee_bps=non_negative(fees[0], "--fee-bps"),
         slippage_bps=non_negative(fees[1], "--slippage-bps"),
+        skills_dir=skills_dir,
     )
 
 
@@ -110,10 +121,12 @@ def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     fee_bps: FeeBps = "10",
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
+    skills_dir: SkillsDir = None,
 ) -> None:
     """Satu backtest atas satu periode (bawaan: `taos backtest <skill>`)."""
     try:
-        request = _request(strategy, profile, start, end, timeframe, (fee_bps, slippage_bps))
+        request = _request(strategy, profile, start, end, timeframe, (fee_bps, slippage_bps),
+                           skills_dir)  # fmt: skip
     except ValueError as exc:
         raise _fail(exc) from None
     raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
@@ -189,10 +202,12 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     fee_bps: VenueFeeBps = None,
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
+    skills_dir: SkillsDir = None,
 ) -> None:
     """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
     try:
-        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps))
+        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps),
+                        skills_dir)  # fmt: skip
         request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
         plan = WalkForwardPlan(
             train=parse_span(train),

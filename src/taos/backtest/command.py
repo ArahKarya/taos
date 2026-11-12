@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Protocol, cast
 
 import duckdb
@@ -51,6 +52,8 @@ class BacktestRequest:
     timeframe: str | None = None
     fee_bps: Decimal = Decimal(10)
     slippage_bps: Decimal = Decimal(5)
+    # U4b (B62): job web "backtest versi ini" memuat strategi dari folder skills sementara.
+    skills_dir: Path | None = None
 
 
 def _utcnow() -> datetime:
@@ -101,21 +104,21 @@ def prepare(request: BacktestRequest) -> tuple[ProfilePaths, TaosConfig, Strateg
         config = load_config(paths.config)
     except ConfigError as exc:
         raise BacktestError(str(exc)) from None
-    strategy = _find_strategy(paths, request.strategy)
+    strategy = _find_strategy(request.skills_dir or paths.skills, request.strategy)
     if request.timeframe is not None:
         strategy = _with_timeframe(strategy, request.timeframe)
     return paths, config, strategy
 
 
-def _find_strategy(paths: ProfilePaths, name: str) -> Strategy:
-    report = load_strategies(paths.skills)
+def _find_strategy(skills: Path, name: str) -> Strategy:
+    report = load_strategies(skills)
     for strategy in report.strategies:
         if strategy.spec.name == name:
             return strategy
     for path, error in report.errors:
         if path.parent.name == name:
             raise BacktestError(f"strategy '{name}' is invalid: {error}")
-    raise BacktestError(f"strategy '{name}' not found in {paths.skills}")
+    raise BacktestError(f"strategy '{name}' not found in {skills}")
 
 
 def _with_timeframe(strategy: Strategy, timeframe: str) -> Strategy:

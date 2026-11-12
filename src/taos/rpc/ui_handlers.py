@@ -5,7 +5,8 @@ bacaan U1 (`market`, `candles`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`
 `ui.refusal` yang hanya mencatat penolakan), plus `ui.config` (U4a: hash config berjalan +
 boolean rahasia, tanpa nilai). Tidak ada `kill`/`panic`/`resume`/`reconcile` mentah. Perubahan
 config/kunci (U4a, B61) hanya lewat aksi operator `ui.action` yang divalidasi ulang daemon
-(identitas dari config-nya sendiri, konfirmasi, idempotensi, delay pelonggaran).
+(identitas dari config-nya sendiri, konfirmasi, idempotensi, delay pelonggaran). Edit dan
+aktivasi strategi (U4b, B62) juga hanyalah nama aksi di `ui.action` (dry-run aktivasi).
 """
 
 from collections.abc import Callable, Mapping

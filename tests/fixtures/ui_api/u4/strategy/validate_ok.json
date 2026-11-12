@@ -1,0 +1,26 @@
+{
+  "ok": true,
+  "data": {
+    "valid": true,
+    "sha256": "9f2caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 412,
+    "errors": [],
+    "notes": [
+      "regime: deterministic filter on closed candles"
+    ],
+    "parsed": {
+      "name": "ema-trend",
+      "status": "draft",
+      "created_by": "operator",
+      "version": "1.0.0"
+    },
+    "save": {
+      "mode": "file",
+      "reason": null
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

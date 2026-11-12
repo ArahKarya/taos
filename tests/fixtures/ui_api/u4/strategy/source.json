@@ -1,0 +1,33 @@
+{
+  "ok": true,
+  "data": {
+    "name": "ema-trend",
+    "status": "draft",
+    "created_by": "operator",
+    "version": "1.0.0",
+    "sha256": "9f2caaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "bytes": 412,
+    "content": "---\nname: ema-trend\ndescription: test strategy\nversion: 1.0.0\nstatus: draft\ncreated_by: operator\n...\n---\n# Playbook\n",
+    "too_large": false,
+    "redacted": false,
+    "parse_error": null,
+    "edit_mode": "file",
+    "edit_reason": null,
+    "review": {
+      "reviewed_at": "2026-11-12T04:00:00Z",
+      "sha256_prefix": "9f2caaaaaaaa",
+      "matches_file": true
+    },
+    "review_required": false,
+    "staged": {
+      "version_id": 7,
+      "sha256": "4b1ebbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "created_at": "2026-11-12T04:30:00Z",
+      "login": "alice@example.com"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-12T05:00:00Z"
+  }
+}

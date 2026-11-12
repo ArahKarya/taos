@@ -21,7 +21,9 @@ from taos.webactions.service import ActionService, Handler
 from taos.webactions.settings import SettingsActions
 from taos.webactions.settings_ops import SettingsOps
 from taos.webactions.store import ActionStore
+from taos.webactions.strategy_edit import StrategyEdits
 from taos.webactions.strategy_status import StatusHook, StrategyStatusActions
+from taos.webactions.strategy_versions import VersionStore
 
 _log = logging.getLogger("taos.webactions")
 
@@ -62,6 +64,20 @@ class WebParts:
     environ: Mapping[str, str] = field(default_factory=lambda: dict(os.environ))
 
 
+def _settings(
+    paths: ProfilePaths, config: TaosConfig, stack: ExitStack, parts: WebParts
+) -> tuple[SettingsActions, SettingsOps]:
+    """U4a (B61): penulis setelan/kunci + pekerja penerap pelonggaran tertunda."""
+    settings_store = SettingsStore(paths.state_db)
+    settings = SettingsActions(paths, settings_store)
+    ops = SettingsOps(paths, config, settings_store, lock=settings.lock,
+                      request_restart=parts.request_restart, environ=parts.environ)  # fmt: skip
+    stop = threading.Event()
+    stack.callback(stop.set)
+    settings.serve(stop)
+    return settings, ops
+
+
 def build_web_actions(
     paths: ProfilePaths,
     config: TaosConfig,
@@ -76,24 +92,23 @@ def build_web_actions(
     interrupted = store.recover()
     if interrupted:
         _log.warning("%s web action(s) were interrupted by the last shutdown", interrupted)
-    jobs = BacktestJobs(paths, spawn=parts.spawn)
+    jobs = BacktestJobs(paths, spawn=parts.spawn, versions=VersionStore(paths.state_db))
     jobs.recover()
     stack.callback(jobs.close)
     channel = parts.channel or WebChannel(paths.state_db)
     chat = ChatActions(channel, parts.desk, toolsets=web_toolsets(config),
                        allow_trade=config.dashboard.chat_allow_trade)  # fmt: skip
-    settings_store = SettingsStore(paths.state_db)
-    settings = SettingsActions(paths, settings_store)
-    ops = SettingsOps(paths, config, settings_store, lock=settings.lock,
-                      request_restart=parts.request_restart, environ=parts.environ)  # fmt: skip
-    stop = threading.Event()
-    stack.callback(stop.set)
-    settings.serve(stop)
+    settings, ops = _settings(paths, config, stack, parts)
+    versions = VersionStore(paths.state_db)
+    status = StrategyStatusActions(paths, store, on_change=parts.on_status_change,
+                                   edited_since=versions.written_since)  # fmt: skip
+    edits = StrategyEdits(paths, config, versions, on_change=parts.on_status_change)
     executors = {
         **settings.executors(),
         **ops.executors(),
         **EmergencyActions(runtime, config, interrupt=parts.interrupt).executors(),
-        **StrategyStatusActions(paths, store, on_change=parts.on_status_change).executors(),
+        **status.executors(),
+        **edits.executors(),
         **BoardMemoryActions(paths, config).executors(),
         **jobs.executors(),
         **chat.executors(),

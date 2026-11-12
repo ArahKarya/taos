@@ -35,6 +35,8 @@ def test_every_dangerous_action_needs_typed_confirmation() -> None:
         "kill", "panic", "resume", "strategy-unpause",
         # U4a (B61): operator mengubah setelan/kunci dan me-restart daemon.
         "settings-apply", "secret-set", "secret-unset", "daemon-restart",
+        # U4b (B62): aktivasi/arsip/pulihkan strategi.
+        "strategy-activate", "strategy-archive", "strategy-restore",
     }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
@@ -47,6 +49,9 @@ def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
         "kill", "panic", "resume", "strategy-pause", "strategy-unpause", "pipeline-run",
         "backtest", "backtest-cancel", "memory-accept", "memory-reject", "chat", "chat-new",
         "settings-apply", "settings-cancel", "secret-set", "secret-unset", "daemon-restart",
+        # U4b (B62): hanya SKILL.md lewat daemon; tidak ada config/batas/kunci.
+        "strategy-save", "strategy-create", "strategy-activate", "strategy-archive",
+        "strategy-restore",
     }  # fmt: skip
 
 
@@ -160,3 +165,24 @@ def test_digit_patterns_are_ascii_only() -> None:
     assert _code("backtest", {**base, "mode": "run", "fee_bps": "\u0661\u0660"}) == "bad_request"
     wf = {**base, "mode": "walkforward", "train": "\u0663\u0660d", "test": "7d"}
     assert _code("backtest", wf) == "bad_request"
+
+
+def test_u4_strategy_bodies() -> None:
+    sha = "a" * 64
+    base = {"idempotency_key": KEY, "strategy": "ema-trend"}
+
+    assert _code("strategy-save", {**base, "content": "x" * 20_001,
+                                   "base_sha256": sha}) == "too_large"  # fmt: skip
+    assert _code("strategy-save", {**base, "content": "---\x00", "base_sha256": sha}) == (
+        "bad_request"
+    )
+    assert _code("strategy-save", {**base, "content": "---", "base_sha256": "short"}) == (
+        "bad_request"
+    )
+    assert _code("strategy-restore", {**base, "to": "active", "confirm": "demo"}) == "bad_request"
+    assert _code("strategy-activate", {**base, "sha256": sha, "confirm": "x"}) == (
+        "confirm_mismatch"
+    )
+    ok = validate("strategy-activate", {**base, "sha256": sha, "version_id": 3,
+                                        "confirm": "demo"}, "demo")  # fmt: skip
+    assert ok.params == {"strategy": "ema-trend", "sha256": sha, "version_id": 3}

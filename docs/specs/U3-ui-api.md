@@ -79,8 +79,8 @@ as `rpc.sock`. The handler registry is exactly:
 | `ui.refusal` | audit only | appends one refused-action audit row (rate limited) |
 
 Anything else (`kill`, `panic`, `resume`, `reconcile`, `status`, ...) answers
-`unknown method`. There is no method that changes config, limits, the allowlist, keys, or
-activates/edits strategies. The daemon additionally re-checks the identity against
+`unknown method`. There is no method that changes config, limits, the allowlist or keys
+(strategy edits/activation arrived in U4b as `ui.action` names, see `U4-strategy-api.md`). The daemon additionally re-checks the identity against
 **its own** config (`dashboard.auth == tailnet`, login in `dashboard.operators`, node in
 `dashboard.operator_nodes` when set), the typed confirmation, the reason, and the idempotency
 key: a compromised dashboard can at most trigger the U3 actions below, never more.
@@ -282,7 +282,9 @@ the status the web pause replaced.
   (`file_changed` otherwise: the web never activates content edited since). `result_code`:
   `unpaused`.
 
-Activation of drafts, editing and archiving stay CLI-only (U4).
+Activation of drafts, editing and archiving: U4b (`docs/specs/U4-strategy-api.md`). Since U4b
+`strategy-unpause` is also refused (`not_paused`) when a U4 write of that strategy happened after
+the web pause.
 
 ### 4.5 Pipeline run — `POST actions/pipeline-run`
 
@@ -427,3 +429,6 @@ unaffected), or empty `dashboard.operators` and restart the dashboard (reads sta
   classes `settings`, `secrets`, `restart`), the UI socket allowlist gains the read method
   `ui.config` (running config hash + secret booleans), and config/key changes in §4.9 are no
   longer CLI-only for the operator (agents/tools/chat still cannot).
+- U4b (B62): `actions` lists `strategy-save`, `strategy-create`, `strategy-activate`,
+  `strategy-archive`, `strategy-restore`; `strategy-save` accepts bodies up to 64 KiB; `backtest`
+  accepts optional `version_id`; new error code `400 too_large`.

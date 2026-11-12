@@ -15,13 +15,16 @@
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 from taos.backtest.data import MAX_PAGES_ENV, PACE_ENV
@@ -35,6 +38,7 @@ from taos.skills.loader import Strategy, load_strategies
 from taos.webactions.child_proc import JOIN_S, Child, Limits, supervise
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome, new_id
+from taos.webactions.strategy_versions import VersionStore
 
 _log = logging.getLogger("taos.webactions")
 CPU_LIMIT_S = 900
@@ -65,6 +69,8 @@ def build_argv(profile: str, params: dict[str, object]) -> list[str]:
                 argv += [f"--{key}", str(params[key])]
         for entry in cast("list[str]", params.get("grid") or []):
             argv += ["--grid", entry]
+    if params.get("skills_dir") is not None:
+        argv += ["--skills-dir", str(params["skills_dir"])]
     return argv
 
 
@@ -125,8 +131,10 @@ class BacktestJobs:
         spawn: Spawn = spawn_child,
         wall_s: float = WALL_LIMIT_S,
         clock: Callable[[], datetime] = _utcnow,
+        versions: VersionStore | None = None,
     ) -> None:
         self._paths = paths
+        self._versions = versions
         self._spawn = spawn
         self._wall_s = wall_s
         self._clock = clock
@@ -147,22 +155,52 @@ class BacktestJobs:
 
     def start(self, params: dict[str, object], ctx: Context) -> Outcome:
         name = str(params["strategy"])
-        found = [s for s in load_strategies(self._paths.skills).strategies if s.spec.name == name]
-        if not found:
-            raise Refused("unknown_strategy", f"strategy {name} does not load")
-        if candle_count(found[0], params) > MAX_CANDLES:
-            raise Refused("span_too_large", f"more than {MAX_CANDLES} candles; shorten the period")
+        version = self._version(name, params.get("version_id"))
+        # U4b: versi tersimpan dijalankan dari folder sementara; batas candle (review M4)
+        # dihitung dari spesifikasi versi itu sendiri, bukan berkas profil saat ini.
+        staging = _stage(name, version[0]) if version is not None else None
+        try:
+            skills = Path(staging) if staging is not None else self._paths.skills
+            found = [s for s in load_strategies(skills).strategies if s.spec.name == name]
+            if not found:
+                raise Refused("unknown_strategy", f"strategy {name} does not load")
+            if candle_count(found[0], params) > MAX_CANDLES:
+                raise Refused("span_too_large",
+                              f"more than {MAX_CANDLES} candles; shorten the period")  # fmt: skip
+            return self._launch(params, ctx, version, staging)
+        except BaseException:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            raise
+
+    def _launch(
+        self,
+        params: dict[str, object],
+        ctx: Context,
+        version: tuple[str, str] | None,
+        staging: str | None,
+    ) -> Outcome:
         with self._lock:
             if self._running is not None:
                 raise Refused("job_running", "a backtest job is already running")
             job_id = new_id("bt")
-            self._insert(job_id, params, ctx)
+            stored = params if version is None else {**params, "sha256": version[1]}
+            self._insert(job_id, stored, ctx)
             self._running = _Running(job_id)
-            argv = build_argv(ctx.profile, params)
-            self._thread = threading.Thread(target=self._run, args=(job_id, argv),
+            argv = build_argv(ctx.profile, {**params, "skills_dir": staging})
+            self._thread = threading.Thread(target=self._run, args=(job_id, argv, staging),
                                             name="taos-backtest-job", daemon=True)  # fmt: skip
             self._thread.start()
         return Outcome("accepted", "queued", {"job_id": job_id})
+
+    def _version(self, name: str, version_id: object) -> tuple[str, str] | None:
+        """U4b: (isi, sha256) versi tersimpan yang diminta; None = berkas strategi saat ini."""
+        if version_id is None:
+            return None
+        found = None if self._versions is None else self._versions.get(name, int(str(version_id)))
+        if found is None:
+            raise Refused("unknown_version", f"version {version_id} of {name} does not exist")
+        return found.content, found.sha256
 
     def cancel(self, params: dict[str, object], _ctx: Context) -> Outcome:
         """Hanya menandai: sinyal dikirim pengawas (di bawah lock, anak belum di-reap)."""
@@ -183,7 +221,7 @@ class BacktestJobs:
 
     # --- jalannya job ----------------------------------------------------------------------
 
-    def _run(self, job_id: str, argv: list[str]) -> None:
+    def _run(self, job_id: str, argv: list[str], staging: str | None = None) -> None:
         try:
             self._update(job_id, status="running", started_at=self._clock().isoformat())
             status, fields = self._execute(job_id, argv)
@@ -191,6 +229,8 @@ class BacktestJobs:
             _log.exception("backtest job %s failed", job_id)
             status, fields = "failed", {"error": type(exc).__name__}
         finally:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
             with self._lock:
                 running, self._running = self._running, None
         if running is not None and running.cancelled and status not in {"done"}:
@@ -225,6 +265,18 @@ class BacktestJobs:
         with closing(db.open_database(self._paths.state_db, "state")) as conn, transaction(conn):
             conn.execute(f"UPDATE backtest_jobs SET {columns} WHERE id = ?",  # noqa: S608
                          (*fields.values(), job_id))  # fmt: skip
+
+
+def _stage(name: str, content: str) -> str:
+    """Folder skills sementara privat (0700) berisi satu versi; dihapus setelah job selesai.
+    Berkas strategi profil tidak disentuh."""
+    root = tempfile.mkdtemp(prefix="taos-bt-")
+    folder = os.path.join(root, name)
+    os.mkdir(folder, 0o700)
+    fd = os.open(os.path.join(folder, "SKILL.md"), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    return root
 
 
 def _stored(params: dict[str, object]) -> dict[str, object]:
