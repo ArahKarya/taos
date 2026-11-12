@@ -60,6 +60,39 @@ def test_backups_are_private_and_bounded(tmp_path: Path) -> None:
         restore(target, "../../etc/passwd")
 
 
+def _env_backups(tmp_path: Path) -> list[Path]:
+    return sorted((tmp_path / BACKUP_DIR).glob(".env.*"))
+
+
+def test_env_backups_keep_at_most_two_versions(tmp_path: Path) -> None:
+    """Review L4: kunci lama (yang dirotasi) tidak menumpuk di backup."""
+    env = tmp_path / ".env"
+    env.write_text(f"BINANCE_API_KEY={'C' * 64}\n")
+    env.chmod(0o600)
+    for n in range(5):
+        envfile.edit(env, "BINANCE_API_KEY", str(n) * 64)
+
+    assert len(_env_backups(tmp_path)) == 2
+
+
+def test_unset_scrubs_the_secret_from_every_env_backup(tmp_path: Path) -> None:
+    """Review L4: tidak ada backup yang masih memuat rahasia yang sudah di-unset."""
+    env = tmp_path / ".env"
+    env.write_text(f"# kunci\nBINANCE_API_KEY={PLANT}\nGITHUB_TOKEN=ghp_{'a' * 36}\n")
+    env.chmod(0o600)
+    envfile.edit(env, "GITHUB_TOKEN", "ghp_" + "b" * 36)  # backup memuat PLANT
+    envfile.edit(env, "BINANCE_API_KEY", None)
+
+    backups = _env_backups(tmp_path)
+    assert backups
+    for path in backups:
+        text = path.read_text()
+        assert PLANT not in text
+        assert "BINANCE_API_KEY" not in text
+        assert "GITHUB_TOKEN" in text  # baris lain tetap
+        assert _mode(path) == 0o600
+
+
 def test_env_edit_keeps_other_lines_and_mode(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text("# kunci\nANTHROPIC_API_KEY=old\nBINANCE_API_KEY=\n")

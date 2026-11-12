@@ -229,7 +229,9 @@ change is not written; it is stored as a **staged** row (`settings_staged`, stat
   `os.replace`, `fsync` of the directory. Never follows a symlinked `config.yaml` (refused).
 - Backup before every write: `<profile>/.settings-backup/config.yaml.<UTC stamp>` (directory
   0700, files 0600; hidden so the dashboard share step skips it), **last 20 kept**. Same for `.env`
-  (`.env.<stamp>`, 0600, last 10).
+  (`.env.<stamp>`, 0600, **last 2**; review L4). `secret-unset` also **scrubs** that name's line
+  from every `.env` backup, so no backup keeps a secret that was removed. The brick guard never
+  restores `.env` (§5); these backups are only for manual recovery by the operator.
 
 ### 3.4 `secret-set` / `secret-unset` (fixtures `action_secret_set.json`, `action_secret_unset.json`, `error_bad_secret.json`)
 
