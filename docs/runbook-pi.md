@@ -1579,6 +1579,42 @@ riwayat menjawab `503 unavailable`. Kembali ke config sebelumnya secara manual:
 `sudo -u taos cp <profil>/.settings-backup/config.yaml.<waktu> <profil>/config.yaml` lalu
 restart (lihat bagian setelan U4a).
 
+### Autopilot strategi (A1, B66) — BERBAHAYA
+
+LLM memilih aksi strategi (`activate`, `pause`, `tune`, `backtest`, `hold`) tiap
+`autopilot.interval_minutes`; validator kode menolak apa pun di luar pagar (lihat
+`docs/specs/A1-autopilot.md` §3). Mati secara default.
+
+**Menyalakan.** Layar Pengaturan → bagian *Autopilot* → `Autopilot on (DANGEROUS)` = `true`
+(ketik nama profil). Di profil live/live_micro ini pelonggaran: ditunda 1800 s, lalu ditulis ke
+`config.yaml`. Restart daemon (aksi `daemon-restart` atau `sudo systemctl restart taos-run@<p>`).
+Log start menampilkan `Autopilot ON (DANGEROUS): every N min ...`. Syarat: kunci LLM profil ada
+(tanpa kunci → `halted: no LLM provider key`), `stop_on_daily_loss_pct` < `risk.daily_loss_pct`
+dan `stop_on_drawdown_pct` < `risk.max_drawdown_pct` (config ditolak bila tidak).
+
+**Berhenti sendiri (`halted`).** Kill switch aktif, rekonsiliasi venue live tidak `ok`/`dust_only`
+(atau > 180 s / belum pernah), rugi hari ini ≥ `stop_on_daily_loss_pct`, drawdown ≥
+`stop_on_drawdown_pct`. Telegram `⛔ Autopilot halted ...`, baris `halt` di keputusan, audit
+`autopilot-halt`. Siklus hanya **dilewati** (tetap `on`) bila ada fee transaksi tertunda, ekuitas
+belum bisa diukur (belum ada snapshot PnL), atau budget LLM hari ini habis.
+
+**Mematikan seketika.**
+- Web: panel Autopilot → *Matikan* (ketik nama profil; aksi `autopilot-off`).
+- Shell: `sudo -u taos taos autopilot off --profile <p>` (bekerja juga saat dashboard mati).
+Siklus yang sedang berjalan membaca state ulang sebelum setiap aksi; sisa aksinya batal.
+Untuk mematikan permanen: setel `autopilot.enabled: false` (langsung, bukan pelonggaran).
+
+**Menyalakan lagi setelah `halted`/`off`.** Hanya operator: tulis `autopilot.enabled` dari web
+(`false` lalu `true`; `true` ditunda 1800 s di live) lalu restart, atau dari shell setel
+`enabled: false` → restart → `enabled: true` → restart. Restart saja TIDAK menyalakan lagi.
+
+**Memeriksa.** `sudo -u taos taos autopilot status --profile <p>` (atau `--json`) = `GET
+/api/v1/profiles/<p>/autopilot`: state, alasan, siklus berikutnya, kuota hari ini (WIB), 50
+keputusan terakhir (`applied`/`rejected`/`skipped`/`failed`). Aksi yang dijalankan tercatat di
+Audit dengan login `autopilot` (`ui_actions.source = autopilot`); biaya LLM di `llm_costs` task
+`autopilot`. Aktivasi dan tune strategi aktif (versi staged → `strategy-activate`) berlaku setelah
+restart daemon, sama seperti editor web U4b. Migrasi state `0020_autopilot` dijalankan saat start.
+
 ### Papan pipeline multi-agent (F8, B49)
 
 Papan tugas di `state.db` (migrasi `0010_pipeline`) menjalankan DAG kecil: pindaian pasar

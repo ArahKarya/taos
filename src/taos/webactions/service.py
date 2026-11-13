@@ -11,7 +11,7 @@ import json
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from taos.config.schema import TaosConfig
 from taos.tailnet.policy import operator_refusal
@@ -39,10 +39,15 @@ class Context:
     who: Who
     identity: TailnetIdentity
     reason: str | None
+    # A1 (B66): aksi autopilot memakai eksekutor yang sama, tetapi BUKAN operator.
+    source: Literal["web", "autopilot"] = "web"
 
     @property
     def actor(self) -> str:
-        """Actor journal: awalan `operator` wajib agar kill switch boleh dimatikan (killswitch)."""
+        """Actor journal: awalan `operator` wajib agar kill switch boleh dimatikan (killswitch).
+        Autopilot tidak pernah mendapat awalan itu."""
+        if self.source == "autopilot":
+            return "autopilot"
         return f"operator:web:{self.identity.login}"
 
 

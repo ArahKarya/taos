@@ -15,6 +15,7 @@ import { Tag } from "../../ui/Tag";
 import { ViewTitle } from "../../ui/ViewTitle";
 import { NEW_STRATEGY, StatusTag, strategyHref } from "./bits";
 import { StrategyDetailView } from "./StrategyDetail";
+import { AutopilotPane } from "./AutopilotPane";
 
 const t = u2.strategies;
 
@@ -108,6 +109,7 @@ function List({ profile }: { profile: string }) {
         </QueryView>
       </Pane>
       {loadErrors > 0 || q.data ? <LoadErrors profile={profile} /> : null}
+      <AutopilotPane profile={profile} />
     </>
   );
 }

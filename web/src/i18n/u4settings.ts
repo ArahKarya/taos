@@ -2,6 +2,7 @@
  * UI text of Pengaturan (U4a): settings, API keys, daemon restart. Field labels are translated
  * by `path`; an unknown path falls back to the server's English label.
  */
+import { a1 } from "./a1";
 import { fmt } from "./index";
 
 export const u4 = {
@@ -56,6 +57,7 @@ export const u4 = {
     loosensUp: "naik = melonggarkan",
     loosensDown: "turun = melonggarkan",
     loosensFalse: "mati = melonggarkan",
+    loosensTrue: "nyala = melonggarkan, mati = langsung",
     loosensAdd: "tambah = melonggarkan, hapus = mengetatkan",
     loosensOrder: "pilihan lebih ke kanan = melonggarkan (lebih sedikit notifikasi)",
     neutral: "netral",
@@ -250,15 +252,15 @@ export const u4 = {
 };
 
 export function fieldLabel(path: string, fallback: string): string {
-  return u4.labels[path] ?? fallback;
+  return u4.labels[path] ?? a1.labels[path] ?? fallback;
 }
 
 export function sectionTitle(key: string, fallback: string): string {
-  return u4.sections[key] ?? fallback;
+  return u4.sections[key] ?? (key === "autopilot" ? a1.settings.section : fallback);
 }
 
 export function unitText(unit: string | null): string {
-  return unit ? (u4.units[unit] ?? unit) : "";
+  return unit ? (u4.units[unit] ?? a1.units[unit] ?? unit) : "";
 }
 
 export function featureText(code: string): string {

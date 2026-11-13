@@ -10,6 +10,7 @@ from collections.abc import Callable
 from contextlib import closing
 from datetime import date, datetime, timedelta
 
+from taos.autopilot.view import daily_line
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.gateway.digest import build_digest, wib_day
@@ -58,11 +59,21 @@ def daily_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:
         day: date = wib_day(slot) - timedelta(days=1)
         with closing(db.connect(paths.trades_db)) as trades:
             text = build_digest(trades, day, currency=config.base_currency)
-        _queue(paths, recipients, text)
+        _queue(paths, recipients, _with_autopilot(paths, text, slot))
         return f"summary for {day.isoformat()} queued"
 
     # Ringkasan tetap dikirim bila daemon baru hidup siang hari (review #84, H2).
     return Job(DAILY_REPORT, schedule, run, catch_up=DAILY_CATCH_UP)
+
+
+def _with_autopilot(paths: ProfilePaths, text: str, slot: datetime) -> str:
+    """A1: baris autopilot (state + aksi 24 jam); gagal baca tidak menahan laporan harian."""
+    try:
+        with closing(db.open_database(paths.state_db, "state")) as conn:
+            line = daily_line(conn, paths.name, slot)
+    except sqlite3.Error:
+        return text + "\nAutopilot: state unreadable"
+    return text if line is None else f"{text}\n{line}"
 
 
 def weekly_report_job(paths: ProfilePaths, config: TaosConfig) -> Job | None:

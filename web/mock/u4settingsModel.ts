@@ -5,6 +5,7 @@
 import Big from "big.js";
 import type { FieldValue, SettingsField } from "../src/api/typesU4";
 import type { ProfileDef } from "./profiles";
+import { autopilotSection } from "./a1";
 
 type F = Omit<SettingsField, "value" | "in_file" | "apply" | "choices" | "min" | "max" | "unit"> & {
   unit?: string | null;
@@ -68,6 +69,7 @@ export function sectionsFor(def: ProfileDef): { key: string; title: string; fiel
       title: "Shutdown",
       fields: [f({ path: "shutdown.cancel_open_entries", label: "Cancel open entries", kind: "bool", description: "batalkan order pembuka saat daemon berhenti", direction: "false_loosens", limit_kind: "risk", value: true, default: true, in_file: false })],
     },
+    autopilotSection(def),
   ];
 }
 
@@ -117,7 +119,7 @@ const num = (v: FieldValue): Big | null => (typeof v === "number" ? new Big(v) :
 export function directionOf(field: SettingsField, value: FieldValue): Direction {
   const a = num(field.value);
   const b = num(value);
-  if (field.kind === "bool") return field.value === value ? "unchanged" : field.direction === "false_loosens" ? (value === false ? "loosens" : "tightens") : "neutral";
+  if (field.kind === "bool") return field.value === value ? "unchanged" : field.direction === "false_loosens" ? (value === false ? "loosens" : "tightens") : field.direction === "true_loosens" ? (value === true ? "loosens" : "tightens") : "neutral";
   if (a && b ? a.eq(b) : field.value === value) return "unchanged";
   if (field.direction === "order_loosens") {
     const order = field.choices ?? [];

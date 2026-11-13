@@ -95,6 +95,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         *check_hyperliquid_offline(paths, config),
         *check_public_offline(config),
         *dashboard_checks(config, paths),
+        *_check_autopilot(config),
     )
     if live and config is not None:
         checks = (*checks, *_check_venues_live(paths, config, client_factory))
@@ -321,6 +322,17 @@ def _check_logs(paths: ProfilePaths) -> CheckResult:
             "logs", "fail", f"not writable ({exc.strerror})", f"chmod u+w {paths.logs}"
         )
     return CheckResult("logs", "ok", f"{paths.logs} is writable")
+
+
+def _check_autopilot(config: TaosConfig | None) -> tuple[CheckResult, ...]:
+    """A1: autopilot menyala tanpa Telegram = halt/aksi hanya terlihat di log (peringatan)."""
+    if config is None or not config.autopilot.enabled:
+        return ()
+    if config.gateway.telegram.allowed_user_ids:
+        return (CheckResult("autopilot", "ok", "on; notices go to Telegram"),)
+    return (CheckResult("autopilot", "warn", "on, but Telegram is not configured: halts and"
+                        " actions are only in the daemon log",
+                        "set gateway.telegram.allowed_user_ids"),)  # fmt: skip
 
 
 def _check_research(paths: ProfilePaths, config: TaosConfig | None) -> CheckResult:

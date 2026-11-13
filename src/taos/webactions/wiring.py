@@ -15,12 +15,13 @@ from taos.promotion.journal import PromotionJournal
 from taos.runtime import TradingRuntime
 from taos.settings.fields import DELAY_MODES
 from taos.settings.store import SettingsStore
+from taos.webactions.autopilot_off import AutopilotOffActions
 from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
 from taos.webactions.board_memory import BoardMemoryActions
 from taos.webactions.chat import ChatActions, Desk, WebChannel, web_toolsets
 from taos.webactions.emergency import EmergencyActions
 from taos.webactions.retention import prune
-from taos.webactions.service import ActionService, Handler
+from taos.webactions.service import ActionService, Executor, Handler
 from taos.webactions.settings import SettingsActions
 from taos.webactions.settings_ops import SettingsOps
 from taos.webactions.store import ActionStore
@@ -48,6 +49,9 @@ class WebActions:
     settings: SettingsActions | None = None
     ops: SettingsOps | None = None
     promotion: PromotionActions | None = None
+    # A1 (B66): autopilot memakai eksekutor yang SAMA (strategi, backtest) dan ActionStore audit.
+    executors: Mapping[str, Executor] = field(default_factory=dict[str, Executor])
+    store: ActionStore | None = None
 
     def handlers(self) -> dict[str, Handler]:
         found = self.service.handlers()
@@ -136,6 +140,7 @@ def build_web_actions(
         **jobs.executors(),
         **chat.executors(),
         **promotion.executors(),
+        **AutopilotOffActions(paths).executors(),
     }
     service = ActionService(paths.name, config, store, executors)
-    return WebActions(service, jobs, chat, settings, ops, promotion)
+    return WebActions(service, jobs, chat, settings, ops, promotion, executors, store)

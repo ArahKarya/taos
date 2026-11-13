@@ -18,8 +18,9 @@ from taos.config.schema import TaosConfig
 
 Kind = Literal["decimal", "int", "bool", "enum", "time", "symbols"]
 # `order_loosens`: pilihan `choices` yang lebih belakang = lebih longgar (review L1: notify_level).
-Direction = Literal["higher_loosens", "lower_loosens", "false_loosens", "add_loosens",
-                    "order_loosens", "neutral"]  # fmt: skip
+# `true_loosens`: menyalakan = melonggarkan (A1/B66: `autopilot.enabled`).
+Direction = Literal["higher_loosens", "lower_loosens", "false_loosens", "true_loosens",
+                    "add_loosens", "order_loosens", "neutral"]  # fmt: skip
 LimitKind = Literal["risk", "budget", "monitoring", "none"]
 ALLOWLIST_PREFIX = "risk.allowlist."
 VENUE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
@@ -54,7 +55,7 @@ class FieldSpec:
 SECTIONS = (
     ("capital", "Capital"), ("risk", "Risk limits"), ("allowlist", "Allowlist"),
     ("budget", "LLM budget"), ("agent", "Agent"), ("notifications", "Notifications"),
-    ("pipeline", "Pipeline board"), ("shutdown", "Shutdown"),
+    ("pipeline", "Pipeline board"), ("shutdown", "Shutdown"), ("autopilot", "Autopilot"),
 )  # fmt: skip
 _PCT = (Decimal(0), Decimal(100))
 
@@ -68,6 +69,7 @@ def _f(  # noqa: PLR0913, PLR0917 - tabel deklaratif di bawah
 
 
 _R = "risk"
+_AP = "autopilot"
 _HL: Direction = "higher_loosens"
 FIELDS: tuple[FieldSpec, ...] = (
     _f("equity_allocation", "capital", "Equity allocation", "decimal", "quote", _HL),
@@ -119,6 +121,19 @@ FIELDS: tuple[FieldSpec, ...] = (
     _f("pipeline.workers", "pipeline", "Board workers", "int", "count", "neutral", "none"),
     _f("shutdown.cancel_open_entries", "shutdown", "Cancel entries at shutdown", "bool", None,
        "false_loosens"),
+    # A1 (B66): BERBAHAYA. Menyalakan, lebih sering, lebih banyak = melonggarkan (ditunda di live).
+    _f("autopilot.enabled", _AP, "Autopilot on (DANGEROUS)", "bool", None, "true_loosens"),
+    _f("autopilot.interval_minutes", _AP, "Autopilot cycle every", "int", "min", "lower_loosens"),
+    _f("autopilot.max_active", _AP, "Autopilot max active strategies", "int", "count", _HL),
+    _f("autopilot.max_actions_per_day", _AP, "Autopilot actions per day", "int", "per_day", _HL),
+    _f("autopilot.max_backtests_per_day", _AP, "Autopilot backtests per day", "int", "per_day",
+       _HL),
+    _f("autopilot.cooldown_hours", _AP, "Autopilot cooldown per strategy", "int", "h",
+       "lower_loosens"),
+    _f("autopilot.stop_on_daily_loss_pct", _AP, "Autopilot stops at daily loss", "decimal", "pct",
+       _HL, bounds=_PCT),
+    _f("autopilot.stop_on_drawdown_pct", _AP, "Autopilot stops at drawdown", "decimal", "pct", _HL,
+       bounds=_PCT),
 )  # fmt: skip
 BY_PATH: dict[str, FieldSpec] = {f.path: f for f in FIELDS}
 

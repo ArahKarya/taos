@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 
+from taos.config.autopilot_schema import check_autopilot
 from taos.config.issues import ConfigIssue, plain
 from taos.config.schema import MICRO_NOTIONAL_FLOOR, USD_BASES, TaosConfig
 from taos.config.validate_cex import check_public_cex
@@ -40,6 +41,7 @@ def validate_combinations(config: TaosConfig) -> list[ConfigIssue]:
         *check_dex(config),
         *check_public_cex(config),
         *_check_stream(config),
+        *check_autopilot(config),
     ]
 
 

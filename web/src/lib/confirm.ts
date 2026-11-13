@@ -55,6 +55,9 @@ export const ACTION_POLICY: Readonly<Record<ActionKind, ActionPolicy>> = {
   "promote-commit": { risk: "increase", typed: true, reason: false, typedMode: true },
   "promote-cancel": { risk: "reduce", typed: false, reason: false },
   demote: { risk: "reduce", typed: true, reason: false },
+  // A1: switching the autopilot off only takes power away from the LLM, but it acts on every
+  // strategy the autopilot manages, so the profile name is typed (like kill).
+  "autopilot-off": { risk: "reduce", typed: true, reason: false },
 };
 
 /** Same comparison as the profile name: exact, surrounding spaces forgiven. */

@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from taos.config.automation_schema import SchedulerConfig, WebhookConfig
+from taos.config.autopilot_schema import AutopilotConfig
 from taos.config.browser_schema import BrowserChannelConfig
 from taos.config.marketdata_schema import MarketDataConfig
 from taos.config.net import TAILSCALE_RANGE, TAILSCALE_V6, HostName, trusted_plain_host
@@ -838,6 +839,9 @@ class TaosConfig(BaseModel):
     webhook: WebhookConfig = Field(
         default_factory=WebhookConfig,
         description="webhook masuk (B54): hanya membangunkan agent/monitor; mati secara default",
+    )
+    autopilot: AutopilotConfig = Field(
+        default_factory=AutopilotConfig, description="A1 (B66): autopilot strategi; mati default"
     )
 
     @model_validator(mode="after")

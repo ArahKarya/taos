@@ -6,6 +6,7 @@ Sesi LLM hanya dibuat jika ada strategi `llm_filter` / `llm_full`.
 """
 
 import logging
+import os
 import signal
 import threading
 from collections.abc import Callable, Generator, Mapping
@@ -17,6 +18,7 @@ from types import FrameType
 
 import httpx
 
+from taos.autopilot_wiring import AutopilotParts, serve_autopilot
 from taos.board_scope import live_board_build
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
@@ -57,6 +59,7 @@ from taos.runtime import RuntimeConfigError, TradingRuntime, build_paper_runtime
 from taos.scheduler.daemon import serve_scheduler
 from taos.scheduler.ledger import RunLedger
 from taos.settings import guard
+from taos.settings.store import SettingsStore
 from taos.shutdown import ShutdownWarning, cancel_entries, open_positions
 from taos.skills.activation import reviewed
 from taos.skills.loader import LoadReport, Strategy, load_strategies, prompt_index
@@ -64,8 +67,9 @@ from taos.skills.runner import StepResult, StrategyRunner
 from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
 from taos.webactions.chat import WebChannel, web_factory_for
-from taos.webactions.settings_ops import RESTART_EXIT_CODE
-from taos.webactions.wiring import WebParts, build_web_actions, web_enabled
+from taos.webactions.service import Executor
+from taos.webactions.settings_ops import RESTART_EXIT_CODE, SettingsOps
+from taos.webactions.wiring import WebActions, WebParts, build_web_actions, web_enabled
 from taos.webhook.wiring import serve_webhook
 
 _log = logging.getLogger("taos.run")
@@ -126,7 +130,7 @@ def run_profile(  # noqa: PLR0913 - injeksi untuk test, semua keyword-only
         for line in warning.lines:  # FR-CLI-04: stop guardian mati bersama proses ini
             write(line)
         if restart.is_set():
-            write(f"Restart requested from the web: exiting with code {RESTART_EXIT_CODE}.")
+            write(f"Restart requested (web or autopilot): exiting with code {RESTART_EXIT_CODE}.")
             return RESTART_EXIT_CODE
         return 0
     except RunError as exc:
@@ -228,9 +232,15 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
                                                                   model=model)  # fmt: skip
     serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
-    _serve_web(paths, config, runtime, stack, write, parts=WebParts(
+    web = _serve_web(paths, config, runtime, stack, write, parts=WebParts(
         desk=desk, channel=channel, interrupt=desk.interrupt if desk is not None else None,
         on_status_change=runner.update_status, request_restart=clients.request_restart,
+    ))  # fmt: skip
+    # A1 (B66): autopilot memakai eksekutor web yang sama (atau kelas yang sama tanpa aksi web).
+    serve_autopilot(paths, config, runtime, stack, write=write, parts=AutopilotParts(
+        executors=web.executors if web else None, audit=web.store if web else None, model=model,
+        on_status_change=runner.update_status,
+        restart=None if web else _restart_executor(paths, config, clients.request_restart),
     ))  # fmt: skip
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
@@ -241,6 +251,15 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
     return runner, warning
 
 
+def _restart_executor(
+    paths: ProfilePaths, config: TaosConfig, request_restart: Callable[[], None] | None
+) -> Executor:
+    """A1: `daemon-restart` U4a untuk autopilot di daemon tanpa aksi web (exit 75 yang sama)."""
+    ops = SettingsOps(paths, config, SettingsStore(paths.state_db), lock=threading.Lock(),
+                      request_restart=request_restart, environ=dict(os.environ))  # fmt: skip
+    return ops.executors()["daemon-restart"]
+
+
 def _serve_web(  # noqa: PLR0913 - titik perakitan proses
     paths: ProfilePaths,
     config: TaosConfig,
@@ -249,21 +268,22 @@ def _serve_web(  # noqa: PLR0913 - titik perakitan proses
     write: Callable[[str], None],
     *,
     parts: WebParts,
-) -> None:
+) -> WebActions | None:
     """Socket UI; aksi web hanya bila config daemon sendiri mengizinkan (tailnet + operators)."""
     if not web_enabled(config):
         serve_ui_rpc(paths, runtime, stack, write)
-        return
+        return None
     try:
         web = build_web_actions(paths, config, runtime, stack, parts)
     except Exception as exc:  # aksi web tidak boleh menghentikan trading
         _log.exception("web actions could not start")
         write(f"Web actions off: {type(exc).__name__} (see logs); the dashboard stays read-only")
         serve_ui_rpc(paths, runtime, stack, write)
-        return
+        return None
     if serve_ui_rpc(paths, runtime, stack, write, web.handlers(), web.info) is not None:
         write(f"Web actions on for {len(config.dashboard.operators)} Tailscale operator(s)"
               " (through rpc-ui.sock; taos kill from the CLI always works)")  # fmt: skip
+    return web
 
 
 @dataclass(frozen=True)

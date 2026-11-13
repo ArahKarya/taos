@@ -22,6 +22,7 @@ from taos.journal import db
 from taos.skills.activation import record_review, with_status
 from taos.skills.drafts import DraftError
 from taos.skills.loader import Strategy, load_strategies
+from taos.skills.strategy_file import strategy_lock
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import ActionStore, Outcome
 
@@ -45,7 +46,18 @@ class StrategyStatusActions:
         self._edited_since = edited_since
 
     def executors(self) -> dict[str, Executor]:
-        return {"strategy-pause": self.pause, "strategy-unpause": self.unpause}
+        return {"strategy-pause": self._locked(self.pause),
+                "strategy-unpause": self._locked(self.unpause)}  # fmt: skip
+
+    def _locked(self, run: Executor) -> Executor:
+        """Kunci yang SAMA dengan editor strategi (review A1 M4): jeda operator vs aktivasi
+        autopilot tidak bisa saling menimpa baca-ubah-tulis berkas."""
+
+        def locked(params: dict[str, object], ctx: Context) -> Outcome:
+            with strategy_lock(self._paths.skills):
+                return run(params, ctx)
+
+        return locked
 
     def pause(self, params: dict[str, object], _ctx: Context) -> Outcome:
         strategy = self._find(str(params["strategy"]))
