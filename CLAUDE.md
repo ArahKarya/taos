@@ -5,6 +5,9 @@ kode deterministik memutuskan.**
 
 ## Cara kerja (hemat token)
 
+- **Mulai dari `docs/HANDOFF.md`**: keadaan deploy Pi, perubahan tangan di profil, aturan operator,
+  dan masalah yang diketahui (konteks lintas sesi/agent).
+
 - Satu sesi = satu GitHub Issue. Baca issue, lalu `docs/specs/<fase>.md` untuk fase tersebut.
   **Jangan membaca `docs/PRD-TAOS.md` utuh**; buka hanya bagian yang dirujuk spesifikasi.
 - Urutan: tulis test dulu (harus gagal) → implementasi minimal → refactor → commit yang menyebut
