@@ -80,28 +80,57 @@ def may(path: Path, who: Principal, want: int, *, stat_fn: StatFn = os.stat) -> 
 
 
 SHARED_TREES = ("skills", "logs", "pipelines")
-MAX_TREE_ENTRIES = 5000
-type WalkFn = Callable[[Path], list[Path]]
+TREE_CAP = 2000  # per pohon: satu folder log besar tidak menahan start daemon (ExecStartPre)
+type WalkFn = Callable[[Path], list[Path] | tuple[list[Path], bool]]
 
 
-def walk_shared(root: Path) -> list[Path]:
-    """Folder dan berkas tidak tersembunyi di pohon yang dibaca dashboard (dibatasi)."""
+def walk_shared_capped(root: Path, cap: int = TREE_CAP) -> tuple[list[Path], bool]:
+    """Folder dan berkas tidak tersembunyi di pohon yang dibaca dashboard, maksimum `cap` per
+    pohon (dihitung per entri). Symlink tidak diikuti maupun dilaporkan. (entri, terpotong)."""
     found: list[Path] = []
+    truncated = False
     for tree in SHARED_TREES:
         top = root / tree
-        if not top.is_dir() or top.is_symlink():
+        if top.is_symlink() or not top.is_dir():
             continue
         found.append(top)
-        for current, dirs, files in os.walk(top):
-            dirs[:] = [d for d in dirs if not d.startswith(".")]
-            base = Path(current)
-            found.extend(base / n for n in (*dirs, *files) if not n.startswith("."))
-            if len(found) >= MAX_TREE_ENTRIES:
-                return found[:MAX_TREE_ENTRIES]
-    return found
+        entries, cut = _walk_tree(top, cap)
+        found.extend(entries)
+        truncated = truncated or cut
+    return found, truncated
 
 
-def _tree_finding(root: Path, who: Principal, entries: list[Path], stat_fn: StatFn) -> Finding:
+def _walk_tree(top: Path, cap: int) -> tuple[list[Path], bool]:
+    found: list[Path] = []
+    stack = [top]
+    while stack:
+        folder = stack.pop()
+        try:
+            with os.scandir(folder) as listing:
+                for entry in listing:
+                    if entry.name.startswith(".") or entry.is_symlink():
+                        continue
+                    if len(found) >= cap:
+                        return found, True
+                    found.append(Path(entry.path))
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+        except OSError:
+            continue
+    return found, False
+
+
+def walk_shared(root: Path) -> tuple[list[Path], bool]:
+    return walk_shared_capped(root)
+
+
+def _printable(text: str) -> str:
+    return "".join(c if c.isprintable() else "?" for c in text)
+
+
+def _tree_finding(
+    root: Path, who: Principal, entries: list[Path], stat_fn: StatFn, *, truncated: bool
+) -> Finding:
     """Pi 14 Nov: berkas yang ditulis ulang di folder tanpa setgid jadi bergrup user daemon dan
     dashboard gagal membacanya. Folder harus bisa dimasuki, berkas harus terbaca."""
     blocked: list[str] = []
@@ -112,13 +141,27 @@ def _tree_finding(root: Path, who: Principal, entries: list[Path], stat_fn: Stat
             continue
         need = READ | EXEC if is_dir else READ
         if not may(path, who, need, stat_fn=stat_fn):
-            blocked.append(str(path.relative_to(root)))
-    shown = ", ".join(blocked[:3]) + (f" (+{len(blocked) - 3} more)" if len(blocked) > 3 else "")
+            blocked.append(_printable(str(path.relative_to(root))))
+    note = f" (checked the first {TREE_CAP} entries per folder)" if truncated else ""
     if not blocked:
-        return Finding("shared_trees_readable", True, "skills/logs/pipelines readable")
+        return Finding("shared_trees_readable", True, f"skills/logs/pipelines readable{note}")
+    shown = ", ".join(blocked[:3]) + (f" (+{len(blocked) - 3} more)" if len(blocked) > 3 else "")
     detail = (f"not readable by the dashboard user: {shown}; shared folders need setgid 2750"
-              " group taos-ui (files 0640)")  # fmt: skip
+              f" group taos-ui (files 0640){note}")  # fmt: skip
     return Finding("shared_trees_readable", False, detail)
+
+
+def _trees(root: Path, who: Principal, stat_fn: StatFn, walk_fn: WalkFn) -> Finding | None:
+    """Tidak pernah melempar: doctor berjalan di ExecStartPre daemon."""
+    try:
+        walked = walk_fn(root)
+        entries, truncated = walked if isinstance(walked, tuple) else (walked, False)
+        if not entries:
+            return None
+        return _tree_finding(root, who, entries, stat_fn, truncated=truncated)
+    except Exception as exc:  # pemeriksaan izin tidak boleh menghentikan start daemon
+        return Finding("shared_trees_readable", False,
+                       f"shared folders could not be checked ({type(exc).__name__})")  # fmt: skip
 
 
 def static_findings(
@@ -157,9 +200,9 @@ def static_findings(
         reachable = may(ui, who, WRITE, stat_fn=stat_fn)
         message = "rpc-ui.sock must be connectable by the dashboard user"
         findings.append(Finding("ui_sock_reachable", reachable, message))
-    entries = walk_fn(root)
-    if entries:
-        findings.append(_tree_finding(root, who, entries, stat_fn))
+    tree = _trees(root, who, stat_fn, walk_fn)
+    if tree is not None:
+        findings.append(tree)
     return tuple(findings)
 
 

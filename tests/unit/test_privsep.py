@@ -211,3 +211,44 @@ def test_without_shared_trees_there_is_no_tree_finding() -> None:
     found = static_findings(paths, DASH_USER, stat_fn=_stat_fn(_table()), walk_fn=lambda _r: [])
 
     assert "shared_trees_readable" not in {f.name for f in found}
+
+
+def test_walk_is_capped_per_tree_skips_symlinks_and_never_raises(tmp_path: Path) -> None:
+    """Review M/L: satu folder besar tidak menahan start daemon, pohon lain tetap diperiksa,
+    symlink tidak diikuti, dan error saat menelusuri tidak pernah menggagalkan doctor."""
+    from taos import privsep  # noqa: PLC0415
+
+    logs, skills = tmp_path / "logs", tmp_path / "skills"
+    logs.mkdir()
+    skills.mkdir()
+    for i in range(30):
+        (logs / f"f{i}.log").write_text("x")
+    (skills / "SKILL.md").write_text("x")
+    (skills / "link.md").symlink_to(tmp_path / "outside")
+
+    found, truncated = privsep.walk_shared_capped(tmp_path, cap=10)
+
+    assert truncated is True
+    assert skills / "SKILL.md" in found
+    assert skills / "link.md" not in found
+    assert sum(1 for p in found if p.parent == logs) <= 10
+
+    def boom(_root: Path) -> list[Path]:
+        raise ValueError("odd name")
+
+    paths = ProfilePaths(name="p", root=ROOT)
+    names = {f.name: f for f in static_findings(paths, DASH_USER, stat_fn=_stat_fn(_table()),
+                                                walk_fn=boom)}  # fmt: skip
+    assert names["shared_trees_readable"].ok is False
+    assert "could not be checked" in names["shared_trees_readable"].detail
+
+
+def test_reported_names_are_escaped() -> None:
+    table = _with_skill(_st(0o640, gid=DAEMON))
+    bad = SKILL_DIR / "evil\nline.md"
+    table[bad] = _st(0o640, gid=DAEMON)
+    paths = ProfilePaths(name="p", root=ROOT)
+    found = static_findings(paths, DASH_USER, stat_fn=_stat_fn(table), walk_fn=lambda _r: [bad])
+
+    detail = {f.name: f for f in found}["shared_trees_readable"].detail
+    assert "\n" not in detail
