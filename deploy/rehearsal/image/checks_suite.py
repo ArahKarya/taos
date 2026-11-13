@@ -8,6 +8,11 @@ from pathlib import Path
 from rh_common import RESULTS, guarded, sh
 
 WORK = Path("/home/admin/taos-test")
+# Folder sementara pytest di DISK, bukan /tmp: /tmp container adalah tmpfs 2 GB (= RAM). Suite
+# penuh menulis ±1,8 GB TAOS_HOME per test di sana; bersama Chromium (test kanal browser, B65)
+# di VM 4 GB itu memicu ENOSPC (INTERNALERROR pytest) dan OOM. Path pendek untuk socket Unix.
+BASETEMP = Path("/home/admin/pt")
+PYTEST = f"uv run --frozen pytest -p no:cacheprovider --basetemp={BASETEMP}"
 LOG = RESULTS.parent / "pytest.log"
 UV_ENV = {
     "UV_OFFLINE": "1",
@@ -22,7 +27,9 @@ LINUX_ONLY = re.compile(r"hanya Linux|hanya di Linux|perilaku Linux")
 
 def _prepare(archive: Path) -> None:
     shutil.rmtree(WORK, ignore_errors=True)
+    shutil.rmtree(BASETEMP, ignore_errors=True)
     sh(["install", "-d", "-o", "admin", "-g", "admin", str(WORK)])
+    sh(["install", "-d", "-o", "admin", "-g", "admin", str(BASETEMP)])
     sh(["tar", "-xf", str(archive), "-C", str(WORK)])  # arsip di /root: dibaca root
     sh(["chown", "-R", "admin:admin", str(WORK)])
     done = sh(
@@ -37,7 +44,7 @@ def _prepare(archive: Path) -> None:
 
 def _suite(archive: Path) -> tuple[bool, str]:
     _prepare(archive)
-    cmd = f"cd {WORK} && uv run --frozen pytest -q -n auto -p no:cacheprovider"
+    cmd = f"cd {WORK} && {PYTEST} -q -n auto"
     done = sh(["bash", "-c", cmd], user="admin", env=UV_ENV, timeout=3600)
     output = done.stdout + done.stderr
     LOG.write_text(output)
@@ -56,7 +63,7 @@ def _suite(archive: Path) -> tuple[bool, str]:
         # terus terang. Kegagalan yang berulang tetap FAIL.
         nodes = " ".join(shlex.quote(ln.split()[1]) for ln in failed)
         again = sh(
-            ["bash", "-c", f"cd {WORK} && uv run --frozen pytest -q -p no:cacheprovider {nodes}"],
+            ["bash", "-c", f"cd {WORK} && {PYTEST} -q {nodes}"],
             user="admin",
             env=UV_ENV,
             timeout=600,
@@ -75,7 +82,7 @@ def _linux_only_ran() -> tuple[bool, str]:
         "tests/integration/signer/test_process_hardening.py",
         "tests/integration/dashboard/test_privsep_sqlite.py",
     )
-    cmd = f"cd {WORK} && uv run --frozen pytest -q -p no:cacheprovider -rA " + " ".join(names)
+    cmd = f"cd {WORK} && {PYTEST} -q -rA " + " ".join(names)
     done = sh(["bash", "-c", cmd], user="admin", env=UV_ENV, timeout=600)
     lines = done.stdout.splitlines()
     skipped = [ln for ln in lines if ln.startswith("SKIPPED") and LINUX_ONLY.search(ln)]

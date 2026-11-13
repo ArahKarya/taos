@@ -24,6 +24,7 @@ from taos.config.secrets import (
     load_secrets,
     required_secrets,
 )
+from taos.doctor_browser import check_browser
 from taos.doctor_dashboard import dashboard_checks
 from taos.doctor_hyperliquid import (
     InfoFactory,
@@ -90,6 +91,7 @@ def run_doctor(  # noqa: PLR0913 - keyword-only, injeksi test
         _check_databases(paths),
         _check_logs(paths),
         _check_research(paths, config),
+        check_browser(config),
         *check_hyperliquid_offline(paths, config),
         *check_public_offline(config),
         *dashboard_checks(config, paths),

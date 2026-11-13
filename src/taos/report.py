@@ -30,7 +30,12 @@ from taos.eval.significance import Significance
 from taos.live_runtime import live_venue_name
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataError
-from taos.runtime import PAPER_FEE_BPS, RuntimeConfigError, paper_venue_name, spot_public_source
+from taos.runtime import (
+    PAPER_FEE_BPS,
+    RuntimeConfigError,
+    paper_venue_name,
+    venue_public_source,
+)
 from taos.skills.loader import Strategy, load_strategies
 
 _BPS = Decimal(10_000)
@@ -254,15 +259,16 @@ def _with_baselines(
 
 
 def _baseline_source(config: TaosConfig) -> BacktestSource:
-    """Pasar yang sama dengan venue profil (B50): BTC/IDR atau simbol Bybit/OKX tidak ada di
-    Binance. Venue perps/DEX tetap memakai acuan Binance seperti sebelumnya."""
+    """Pasar yang sama dengan venue profil (B50), lewat sumber publik yang sama dengan runtime:
+    perps → Hyperliquid (simbol `BTC/USDC:USDC` ditolak Binance), spot → bursanya. DEX tetap
+    memakai candle acuan Binance (quote DEX tidak punya riwayat candle)."""
     name = paper_venue_name(config) if config.mode == "paper" else live_venue_name(config)
     venue = config.venues[name]
-    if venue.market != "spot" or venue.chain is not None:
+    if venue.chain is not None:
         return BinancePublicSource(
             base_url=config.marketdata.base_url or "https://data-api.binance.vision"
         )
-    return spot_public_source(venue, config.marketdata.base_url, clock=_utcnow)
+    return venue_public_source(config, venue, clock=_utcnow)
 
 
 def _strategy(paths: ProfilePaths, name: str) -> Strategy | None:

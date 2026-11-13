@@ -79,6 +79,15 @@ satu `taos-dashboard@binance-testnet` yang melayani kedua profil (drop-in, lihat
   0640 `taos-ui` dan terbaca `taos-dash`; mode berkas profil setelah restart daemon.
 - WAL: dashboard membaca saat daemon menulis; daemon dihentikan → tanpa `-wal`, overview dan audit
   tetap terbaca (fallback `immutable`), `actions.reason = daemon_down`.
+- **Kanal browser (B65)**: satu sesi Chromium (`apt install chromium`, dipasang saat build image)
+  lewat `systemd-run --wait --pipe` dengan properti sandbox yang DISALIN dari
+  `taos-run@.service` (User=taos, NoNewPrivileges, ProtectSystem=strict, PrivateTmp,
+  RestrictAddressFamilies, ...). Halaman palsu ber-JavaScript disajikan dari netns
+  `tailnet-client` di 192.168.77.2 (non-loopback, bukan publik); izin test hanya untuk titik akhir
+  itu (`browser_session.py`, tidak bisa lewat config). Dibuktikan: teks hasil JS terbaca, grup proses
+  Chromium hilang dan profil sementara terhapus sesudahnya, tidak ada socket TCP LISTEN milik
+  Chromium (CDP lewat pipe), gambar/WebSocket ke port lain alamat yang sama tidak pernah sampai,
+  tidak ada proses chromium tersisa; memori puncak dicatat (informasi).
 - Semua layanan hidup 120 s tanpa traceback, tiap layanan di-restart sekali dan kembali, nol
   traceback di journal semua unit TAOS sejak boot dan di `logs/*.log`.
 

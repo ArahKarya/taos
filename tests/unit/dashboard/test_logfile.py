@@ -119,7 +119,9 @@ def test_cursor_survives_rotation(tmp_path: Path) -> None:
 def test_cursor_into_a_vanished_file_is_expired(tmp_path: Path) -> None:
     logs = _logs(tmp_path, [_line(i, f"m{i}") for i in range(4)])
     first = read_page(logs, LogFilter(), cursor=None, limit=2)
-    (logs / "taos.log").unlink()
+    # Pindahkan keluar folder log (bukan unlink): di ext4/overlayfs inode yang di-unlink langsung
+    # dipakai ulang oleh berkas baru, sehingga test bergantung pada sifat tmpfs.
+    (logs / "taos.log").rename(tmp_path / "vanished.log")
     _write(logs / "taos.log", [_line(30, "fresh")])
     page = read_page(logs, LogFilter(), cursor=first.next_cursor, limit=10)
 

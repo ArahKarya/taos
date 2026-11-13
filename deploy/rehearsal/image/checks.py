@@ -15,6 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import checks_browser
 import checks_http
 import checks_privsep
 import checks_services
@@ -46,6 +47,7 @@ def main() -> int:
         ("http", checks_http.run),
         ("u4-u5", checks_u45.run),
         ("files", checks_services.files),
+        ("browser", checks_browser.run),
         ("suite", lambda: None if args.skip_suite else checks_suite.run(args.archive)),
         ("stability", lambda: checks_services.stability(args.stable_seconds)),
         ("restart", checks_services.restarts),
