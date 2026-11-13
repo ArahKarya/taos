@@ -82,10 +82,12 @@ export function noteText(note: string): string {
   return note;
 }
 
-const RANDOM_WARNING = /^results so far are indistinguishable from random entries \(p_adj=([^)]*)\); consider more paper time before promoting\.?$/;
+const RANDOM_WARNING = /^(?:([\w.-]+): )?results so far are indistinguishable from random entries \(p_adj=([^)]*)\); consider more paper time before promoting\.?$/;
 
 /** §3.2 warning of the promotion evaluation; other warnings pass through unchanged. */
 export function promotionWarningText(w: string): string {
   const m = RANDOM_WARNING.exec(w.trim());
-  return m ? `Hasil sejauh ini tidak bisa dibedakan dari entry acak (p disesuaikan ${m[1]}); pertimbangkan waktu paper lebih lama sebelum promosi.` : w;
+  if (!m) return w;
+  const prefix = m[1] ? `${m[1]}: ` : "";
+  return `${prefix}Hasil sejauh ini tidak bisa dibedakan dari entry acak (p disesuaikan ${m[2]}); pertimbangkan waktu paper lebih lama sebelum promosi.`;
 }

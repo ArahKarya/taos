@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import type { StrategyEval } from "../../src/api/typesU5";
+import { evalSignificance, strategyWarnings } from "../../src/views/promotion/EvalPanes";
 import { noteText, promotionWarningText, sigExplain, sigLabel } from "../../src/i18n/q1";
 import { compareObserved, fmtProb, MIN_EPISODES, parseSignificance, parseTrial, pauseAdvised, sigKind, showsP } from "../../src/lib/significance";
 
@@ -112,5 +114,25 @@ describe("server notes and warning in Indonesian", () => {
       "Hasil sejauh ini tidak bisa dibedakan dari entry acak (p disesuaikan 0.4210); pertimbangkan waktu paper lebih lama sebelum promosi.",
     );
     expect(promotionWarningText("x does not beat its script version")).toBe("x does not beat its script version");
+    // Bentuk daemon: diawali nama strategi, diakhiri titik.
+    expect(promotionWarningText("ema-trend: results so far are indistinguishable from random entries (p_adj=0.9277); consider more paper time before promoting.")).toBe(
+      "ema-trend: Hasil sejauh ini tidak bisa dibedakan dari entry acak (p disesuaikan 0.9277); pertimbangkan waktu paper lebih lama sebelum promosi.",
+    );
+  });
+});
+
+describe("promotion evaluation (payload as the daemon sends it)", () => {
+  const row = {
+    name: "ema-trend", decision_mode: "script", buy_and_hold_pct: null, script: null, script_note: null,
+    warning: "baseline note", significance_warning: "ema-trend: results so far are indistinguishable from random entries (p_adj=0.9277); consider more paper time before promoting.",
+    significance: { all: base, recent: null, trials: 7, computed_at: "2026-11-13T00:00:00Z" },
+    net_return_pct: null, max_drawdown_pct: null, sharpe: null, trades: 3, win_rate_pct: null, llm_cost: null,
+  } as unknown as StrategyEval;
+
+  it("reads the `all` window of the journal significance", () => {
+    expect(evalSignificance(row)?.status).toBe("random_like");
+  });
+  it("lists significance_warning with the other warnings", () => {
+    expect(strategyWarnings(row)).toEqual(["baseline note", row.significance_warning]);
   });
 });

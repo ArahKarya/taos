@@ -15,7 +15,7 @@ import { iso } from "./rand";
 import { fail, ok, page, type MockResponse } from "./respond";
 import { done, err, killOverlay, MOCK_IDENTITY, type ActionOut, type ActionReq } from "./u3";
 import { stagedIds as settingsPending } from "./u4settings";
-import { randomWarning } from "./q1";
+import { liveSignificance, randomWarning } from "./q1";
 
 const DELAY_S = 900;
 const WINDOW_S = 3600;
@@ -133,7 +133,10 @@ function evaluation(def: ProfileDef, q: Query, now: number): Promotion["evaluati
       buy_and_hold_pct: q.baselines ? "0.84" : null,
       script,
       script_note: script ? `recorded side-by-side run in profile ${q.script}` : null,
-      warning: behind ? `${name} (llm_filter) does not beat its script version after fees and LLM cost (${m.net_return_pct}% vs ${script.net_return_pct}%).` : i === 0 ? randomWarning("0.9653") : null,
+      warning: behind ? `${name} (llm_filter) does not beat its script version after fees and LLM cost (${m.net_return_pct}% vs ${script.net_return_pct}%).` : null,
+      // Bentuk daemon (promote_eval): jendela journal + peringatan edge terpisah dari `warning`.
+      significance: liveSignificance(name, i !== 0, now),
+      significance_warning: i === 0 ? `${name}: ${randomWarning("0.9653")}.` : null,
     };
   });
   return { since: iso(now - 7 * 86_400_000), until: iso(now), baselines: q.baselines, notes: q.baselines ? ["buy & hold from closed candles"] : [], strategies };
@@ -167,7 +170,7 @@ function evaluate(def: ProfileDef, st: State, q: Query, now: number): Promotion 
     const next = { mode: "live_micro", applies_here: true, ready: blocked.length === 0, delayed: true, delay_s: DELAY_S, commit_window_s: WINDOW_S, confirm: ["profile", "mode"], blocked_by: blocked };
     const comparison = q.paper ? { paper_profile: q.paper, matched: 6, agree: 5, agreement_pct: "83.33", disagreements: 1, only_profile: 0, only_paper: 2 } : null;
     const ev = evaluation(def, q, now);
-    const warnings = [...(ev?.strategies.flatMap((x) => (x.warning ? [x.warning] : [])) ?? []), "live checks (taos doctor --live) are not run from the web"];
+    const warnings = [...(ev?.strategies.flatMap((x) => [x.warning, x.significance_warning].filter((w): w is string => !!w)) ?? []), "live checks (taos doctor --live) are not run from the web"];
     const guidance = "Promotion switches THIS profile to live_micro: real orders, equity_allocation as capital and the micro caps.";
     return { ...common, next, checklist, comparison, evaluation: ev, warnings, guidance };
   }
