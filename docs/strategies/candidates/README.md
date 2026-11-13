@@ -18,6 +18,20 @@ Return kecil karena ukuran posisi dibatasi risiko 0,5% per trade dan `max_order_
 | `ema-trend-filtered-1h` | sama | −0,06% | 0,12% | 8 (7) | 38% | −29,91% | data kurang (p 0,46) |
 | `breakout-48-1h-perps` | BTC perps Hyperliquid · 25 Apr → 13 Nov 2026 | −0,12% | 0,58% | 59 (52) | 17% | −7,97% | **mirip acak** (p 0,31) |
 
+### Tambahan: `rsi-reversion-1m-conservative` (dinilai tiap menit)
+
+Permintaan operator: analisis sesering mungkin (keputusan dari candle 1 menit tertutup; cron
+TAOS bersatuan menit, jadi 1 menit adalah batas yang bermakna). Risiko 0,25% per trade.
+
+| Biaya | Periode | Return | Max DD | Trade (episode) | Win | Buy & hold | Edge vs acak |
+|---|---|---|---|---|---|---|---|
+| 10 + 5 bps | 14 Okt → 13 Nov 2026 | −0,06% | 0,07% | 15 (10) | 33% | −14,34% | data kurang (p 0,013) |
+| 0 (seperti testnet) | sama | +0,03% | 0,01% | 12 (9) | 58% | −14,08% | data kurang (p 0,011) |
+
+Diaktifkan di profil `binance-testnet` (live_micro, Binance Spot Testnet, uang mainan) untuk
+mengumpulkan trade nyata yang bisa dinilai Q1. Di uang sungguhan, fee timeframe 1 menit memakan
+hampir semua hasil.
+
 ## Kesimpulan
 
 - **Belum ada kandidat yang punya edge.** Tiga strategi dengan data cukup (≥ 20 episode)
