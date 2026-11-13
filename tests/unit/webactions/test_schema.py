@@ -41,6 +41,8 @@ def test_every_dangerous_action_needs_typed_confirmation() -> None:
         "strategy-activate", "strategy-archive", "strategy-restore",
         # U5 (B63): promosi/demosi mode.
         "promote", "promote-commit", "demote",
+        # A1 (B66): mematikan autopilot (hanya state.db; config tidak disentuh).
+        "autopilot-off",
     }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
@@ -59,6 +61,8 @@ def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
         "strategy-save", "strategy-create", "strategy-activate", "strategy-archive",
         "strategy-restore",
         "promote", "promote-commit", "promote-cancel", "demote",
+        # A1 (B66): hanya `autopilot_state` di state.db; menyalakan = settings-apply (U4a).
+        "autopilot-off",
     }  # fmt: skip
 
 

@@ -14,6 +14,7 @@ import typer
 
 import taos
 from taos import operator
+from taos.autopilot.cli import autopilot_app
 from taos.backtest.cli import backtest_app
 from taos.backtest.command import parse_day
 from taos.browse.command import journal_app
@@ -122,6 +123,7 @@ def run_command(
 
 app.add_typer(backtest_app, name="backtest")
 app.add_typer(journal_app, name="journal")
+app.add_typer(autopilot_app, name="autopilot")  # A1 (B66)
 
 
 @app.command("report")

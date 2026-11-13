@@ -61,8 +61,17 @@ class ActionStore:
     def _connect(self) -> sqlite3.Connection:
         return db.open_database(self._path, "state")
 
-    def begin(self, action: str, who: Who, key: str, fingerprint: str) -> Begun:
-        """Satu kunci idempotensi per login: baru, ulangan (hasil lama), bentrok, atau berjalan."""
+    def begin(
+        self,
+        action: str,
+        who: Who,
+        key: str,
+        fingerprint: str,
+        *,
+        source: Literal["web", "autopilot"] = "web",
+    ) -> Begun:
+        """Satu kunci idempotensi per login: baru, ulangan (hasil lama), bentrok, atau berjalan.
+        `source` (A1/B66): `autopilot` untuk aksi yang dijalankan autopilot lewat eksekutor web."""
         with self._lock, closing(self._connect()) as conn, transaction(conn):
             row = conn.execute(
                 "SELECT id, action, fingerprint, status, result_code, result, detail"
@@ -74,9 +83,10 @@ class ActionStore:
             action_id = new_id("a")
             conn.execute(
                 "INSERT INTO ui_actions (id, action, login, node, node_id, peer, idem_key,"
-                " fingerprint, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)",
+                " fingerprint, status, created_at, source)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)",
                 (action_id, action, who.login, who.node, who.node_id, who.peer, key, fingerprint,
-                 self._clock().isoformat()),
+                 self._clock().isoformat(), source),
             )  # fmt: skip
         return Begun("new", action_id)
 

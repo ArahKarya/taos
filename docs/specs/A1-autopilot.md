@@ -87,6 +87,31 @@ Append-only; dashboard membaca `mode=ro`.
   quota: {actions_used, actions_max, backtests_used, backtests_max}, decisions: [...≤50]}`;
   aksi `autopilot-off` lewat `ui.action` (U3).
 
+### 5.1 Bentuk (implementasi backend, fixture `tests/fixtures/ui_api/a1/`)
+
+`GET /api/v1/profiles/{p}/autopilot` (envelope U1, hanya baca, state.db `mode=ro`):
+
+- `state`: `off` | `on` | `halted`; belum pernah jalan = `off` dengan `since: null`.
+- `reason`: teks (disensor), mis. `enabled in config.yaml`, `kill_switch: kill switch active: ...`,
+  `turned off from the web by <login>`, `disabled in config.yaml (autopilot.enabled: false)`.
+- `since`: ISO UTC `Z` atau `null`. `next_cycle_at`: ISO UTC dari `scheduler_jobs` job
+  `autopilot`, hanya bila `state = on`, selain itu `null`.
+- `quota`: bilangan bulat; hari = hari WIB; `actions_used` = `activate`/`pause`/`tune` yang
+  `applied` atau `failed`; `backtests_used` = `backtest` yang `applied` atau `failed`.
+- `decisions` (≤ 50, terbaru dulu): `{id: int, cycle_id, at, action, strategy|null,
+  params|null, reason|null, verdict, detail|null}`. `action` = aksi katalog, atau baris sistem
+  `skip` (siklus dilewati), `halt`, `off`, `invalid_output` (JSON model ditolak). `params`:
+  tune = `{"<jalur>": angka}` (desimal sebagai teks, int sebagai angka), backtest =
+  `{mode, days, grid?}`, lainnya `{}`/`null`. `verdict`: `applied` | `rejected` | `skipped` |
+  `failed`. `reason` = alasan dari model (disensor); `detail` = `kode: penjelasan` dari validator
+  atau eksekutor (mis. `no_evidence: ...`, `strategy-activate: activated`).
+
+Aksi `POST .../actions/autopilot-off` (`ui.action`, kelas `control`, body
+`{idempotency_key, confirm: <profil>}`): hasil `result_code` `turned_off` | `already_off`,
+`result: {state: "off", previous, since, reason}`. Tanpa `confirm` yang cocok = 400
+`confirm_mismatch`. Menyalakan TIDAK ada sebagai aksi: lewat setelan U4a (`autopilot.enabled`,
+field baru bagian `autopilot`, arah `true_loosens` = `true` melonggarkan).
+
 ## 6. Test wajib
 
 - Validator: setiap aksi terlarang (nama tak dikenal, tune sizing naik, tune leverage/sides/

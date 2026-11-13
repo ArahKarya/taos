@@ -18,6 +18,7 @@ from taos.config.profile import ProfileError, profile_paths
 from taos.dashboard import (
     api_agent,
     api_audit,
+    api_autopilot,
     api_candles,
     api_journal,
     api_logs,
@@ -81,6 +82,8 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "backtests": lambda ctx, _app: api_u3.backtests(ctx),
     # U5 (B63)
     "promotion": api_u5.promotion,
+    # A1 (B66)
+    "autopilot": lambda ctx, _app: api_autopilot.autopilot(ctx),
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.

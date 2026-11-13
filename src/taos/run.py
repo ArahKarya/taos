@@ -17,6 +17,7 @@ from types import FrameType
 
 import httpx
 
+from taos.autopilot_wiring import AutopilotParts, serve_autopilot
 from taos.board_scope import live_board_build
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
@@ -65,7 +66,7 @@ from taos.strategy_agent import StrategyAgents
 from taos.tools.builtin.trading_context import TradingContext
 from taos.webactions.chat import WebChannel, web_factory_for
 from taos.webactions.settings_ops import RESTART_EXIT_CODE
-from taos.webactions.wiring import WebParts, build_web_actions, web_enabled
+from taos.webactions.wiring import WebActions, WebParts, build_web_actions, web_enabled
 from taos.webhook.wiring import serve_webhook
 
 _log = logging.getLogger("taos.run")
@@ -228,9 +229,14 @@ def _assemble(  # noqa: PLR0913 - titik perakitan proses
                                                                   model=model)  # fmt: skip
     serve_board(paths, config, runtime, stack, write=write, model=model, build=board)
     serve_heartbeat(paths, config, runtime, stack, write=write, client=clients.heartbeat)
-    _serve_web(paths, config, runtime, stack, write, parts=WebParts(
+    web = _serve_web(paths, config, runtime, stack, write, parts=WebParts(
         desk=desk, channel=channel, interrupt=desk.interrupt if desk is not None else None,
         on_status_change=runner.update_status, request_restart=clients.request_restart,
+    ))  # fmt: skip
+    # A1 (B66): autopilot memakai eksekutor web yang sama (atau kelas yang sama tanpa aksi web).
+    serve_autopilot(paths, config, runtime, stack, write=write, parts=AutopilotParts(
+        executors=web.executors if web else None, audit=web.store if web else None, model=model,
+        on_status_change=runner.update_status,
     ))  # fmt: skip
     write(_summary(report, active))
     # Terakhir didaftarkan = pertama dijalankan saat shutdown: posisi dibaca dan peringatan
@@ -249,21 +255,22 @@ def _serve_web(  # noqa: PLR0913 - titik perakitan proses
     write: Callable[[str], None],
     *,
     parts: WebParts,
-) -> None:
+) -> WebActions | None:
     """Socket UI; aksi web hanya bila config daemon sendiri mengizinkan (tailnet + operators)."""
     if not web_enabled(config):
         serve_ui_rpc(paths, runtime, stack, write)
-        return
+        return None
     try:
         web = build_web_actions(paths, config, runtime, stack, parts)
     except Exception as exc:  # aksi web tidak boleh menghentikan trading
         _log.exception("web actions could not start")
         write(f"Web actions off: {type(exc).__name__} (see logs); the dashboard stays read-only")
         serve_ui_rpc(paths, runtime, stack, write)
-        return
+        return None
     if serve_ui_rpc(paths, runtime, stack, write, web.handlers(), web.info) is not None:
         write(f"Web actions on for {len(config.dashboard.operators)} Tailscale operator(s)"
               " (through rpc-ui.sock; taos kill from the CLI always works)")  # fmt: skip
+    return web
 
 
 @dataclass(frozen=True)

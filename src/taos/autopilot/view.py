@@ -1,0 +1,143 @@
+"""Bacaan autopilot (A1 §4-5) dari satu koneksi state.db: dipakai daemon, CLI, dan dashboard.
+
+Modul murni-SQL tanpa penulis dan tanpa impor berat: dashboard memanggilnya dengan koneksi
+`mode=ro`. Kuota dihitung per hari WIB (sama dengan budget LLM): aksi pengubah (`activate`,
+`pause`, `tune`) dan backtest yang diterapkan ATAU gagal di eksekutor (sudah dicoba = terpakai).
+"""
+
+import json
+import sqlite3
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Literal, cast
+
+from taos.config.autopilot_schema import AutopilotConfig
+
+State = Literal["off", "on", "halted"]
+CHANGING = ("activate", "pause", "tune")
+COUNTED = ("applied", "failed")
+WIB = timedelta(hours=7)
+JOB_NAME = "autopilot"
+MAX_DECISIONS = 50
+DISABLED = "disabled in config.yaml (autopilot.enabled: false)"
+NEVER = "autopilot has not run on this profile yet"
+
+
+@dataclass(frozen=True)
+class StateRow:
+    state: State
+    reason: str | None
+    since: str | None
+
+
+@dataclass(frozen=True)
+class Usage:
+    actions: int
+    backtests: int
+
+
+def day_start(now: datetime) -> datetime:
+    """Awal hari WIB (UTC) yang memuat `now`."""
+    local = now.astimezone(UTC) + WIB
+    return local.replace(hour=0, minute=0, second=0, microsecond=0) - WIB
+
+
+def zulu(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def read_state(conn: sqlite3.Connection, profile: str) -> StateRow | None:
+    row = conn.execute(
+        "SELECT state, reason, since FROM autopilot_state WHERE profile = ?", (profile,)
+    ).fetchone()
+    if row is None:
+        return None
+    return StateRow(cast("State", row[0]), row[1], row[2])
+
+
+def usage(conn: sqlite3.Connection, now: datetime) -> Usage:
+    start = day_start(now).isoformat()
+    marks = ", ".join("?" * len(CHANGING))
+    verdicts = ", ".join("?" * len(COUNTED))
+    actions = conn.execute(
+        f"SELECT COUNT(*) FROM autopilot_decisions WHERE at >= ? AND action IN ({marks})"  # noqa: S608
+        f" AND verdict IN ({verdicts})",
+        (start, *CHANGING, *COUNTED),
+    ).fetchone()[0]
+    backtests = conn.execute(
+        "SELECT COUNT(*) FROM autopilot_decisions WHERE at >= ?"  # noqa: S608 - penanda tetap
+        f" AND action = 'backtest' AND verdict IN ({verdicts})",
+        (start, *COUNTED),
+    ).fetchone()[0]
+    return Usage(int(actions), int(backtests))
+
+
+def last_changes(conn: sqlite3.Connection) -> dict[str, datetime]:
+    """Aksi pengubah terakhir (diterapkan/gagal) per strategi: dasar cooldown."""
+    marks = ", ".join("?" * len(CHANGING))
+    rows = conn.execute(
+        f"SELECT strategy, MAX(at) FROM autopilot_decisions WHERE strategy IS NOT NULL"  # noqa: S608
+        f" AND action IN ({marks}) AND verdict IN ('applied', 'failed') GROUP BY strategy",
+        CHANGING,
+    ).fetchall()
+    return {str(r[0]): datetime.fromisoformat(str(r[1])) for r in rows}
+
+
+def decisions(conn: sqlite3.Connection, limit: int = MAX_DECISIONS) -> list[dict[str, object]]:
+    rows = conn.execute(
+        "SELECT id, cycle_id, at, action, strategy, params_json, reason, verdict, detail"
+        " FROM autopilot_decisions ORDER BY at DESC, id DESC LIMIT ?",
+        (min(limit, MAX_DECISIONS),),
+    ).fetchall()
+    return [_decision(r) for r in rows]
+
+
+def _decision(row: tuple[object, ...]) -> dict[str, object]:
+    did, cycle, at, action, strategy, params, reason, verdict, detail = row
+    loaded: object = json.loads(str(params)) if params else None
+    return {
+        "id": int(cast("int", did)), "cycle_id": str(cycle), "at": _iso(str(at)),
+        "action": str(action), "strategy": None if strategy is None else str(strategy),
+        "params": cast("dict[str, object]", loaded) if isinstance(loaded, dict) else None,
+        "reason": None if reason is None else str(reason), "verdict": str(verdict),
+        "detail": None if detail is None else str(detail),
+    }  # fmt: skip
+
+
+def _iso(text: str) -> str:
+    try:
+        return zulu(datetime.fromisoformat(text))
+    except ValueError:
+        return text
+
+
+def next_cycle(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute(
+        "SELECT next_run_at FROM scheduler_jobs WHERE name = ?", (JOB_NAME,)
+    ).fetchone()
+    return None if row is None or row[0] is None else _iso(str(row[0]))
+
+
+def autopilot_view(
+    conn: sqlite3.Connection, profile: str, config: AutopilotConfig, now: datetime
+) -> dict[str, object]:
+    """Bentuk `GET /api/v1/profiles/{p}/autopilot` dan `taos autopilot status --json`."""
+    found = read_state(conn, profile)
+    if found is None:
+        found = StateRow("off", NEVER if config.enabled else DISABLED, None)
+    used = usage(conn, now)
+    return {
+        "state": found.state,
+        "reason": found.reason,
+        "since": None if found.since is None else _iso(found.since),
+        "next_cycle_at": next_cycle(conn) if found.state == "on" else None,
+        "quota": _quota(used, config),
+        "decisions": decisions(conn),
+    }
+
+
+def _quota(used: Usage, config: AutopilotConfig) -> dict[str, int]:
+    return {
+        "actions_used": used.actions, "actions_max": config.max_actions_per_day,
+        "backtests_used": used.backtests, "backtests_max": config.max_backtests_per_day,
+    }  # fmt: skip

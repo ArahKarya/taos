@@ -280,6 +280,8 @@ SPECS: Mapping[str, ActionSpec] = {
         _spec("promote-commit", "promotion", "stage_id confirm_mode", _commit, confirm=True),
         _spec("promote-cancel", "control", "stage_id", _stage),
         _spec("demote", "emergency", "target", _demote, confirm=True),
+        # A1 (B66): mematikan autopilot seketika (menyalakan = setelan U4a, bukan aksi ini).
+        _spec("autopilot-off", "control", "", _nothing, confirm=True),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {

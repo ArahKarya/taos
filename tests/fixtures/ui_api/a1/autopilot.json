@@ -1,0 +1,74 @@
+{
+  "ok": true,
+  "data": {
+    "state": "on",
+    "reason": "enabled in config.yaml",
+    "since": "2026-11-13T00:10:04.218311Z",
+    "next_cycle_at": "2026-11-13T12:00:00Z",
+    "quota": {
+      "actions_used": 2,
+      "actions_max": 5,
+      "backtests_used": 1,
+      "backtests_max": 6
+    },
+    "decisions": [
+      {
+        "id": 14,
+        "cycle_id": "ap-20261113T0600-3fa9c1",
+        "at": "2026-11-13T06:00:41.906122Z",
+        "action": "tune",
+        "strategy": "ema-trend-4h",
+        "params": {
+          "signals.0.fast": 15,
+          "stop.mult": "1.5"
+        },
+        "reason": "Recent 30 trades lag the trend; faster entry and a tighter stop.",
+        "verdict": "applied",
+        "detail": "strategy-activate: activated"
+      },
+      {
+        "id": 13,
+        "cycle_id": "ap-20261113T0600-3fa9c1",
+        "at": "2026-11-13T06:00:41.512870Z",
+        "action": "activate",
+        "strategy": "rsi-reversion-1h",
+        "params": {},
+        "reason": "Walk-forward edge is suggestive with 24 episodes.",
+        "verdict": "rejected",
+        "detail": "no_evidence: real money needs Q1 live or walk-forward evidence (strong/suggestive, >= 20 episodes)"
+      },
+      {
+        "id": 12,
+        "cycle_id": "ap-20261113T0600-3fa9c1",
+        "at": "2026-11-13T06:00:40.884051Z",
+        "action": "backtest",
+        "strategy": "rsi-reversion-1h",
+        "params": {
+          "mode": "walkforward",
+          "days": 180,
+          "grid": [
+            "signals.0.period=10,14"
+          ]
+        },
+        "reason": "Check the edge out of sample before activating.",
+        "verdict": "applied",
+        "detail": "backtest: queued"
+      },
+      {
+        "id": 11,
+        "cycle_id": "ap-20261113T0000-77b20e",
+        "at": "2026-11-13T00:00:12.004417Z",
+        "action": "skip",
+        "strategy": null,
+        "params": null,
+        "reason": null,
+        "verdict": "skipped",
+        "detail": "pending_fees: 1 transaction fee(s) unbooked"
+      }
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-13T07:00:00Z"
+  }
+}
