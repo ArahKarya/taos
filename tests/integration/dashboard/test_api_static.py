@@ -16,6 +16,16 @@ INDEX = b"<!doctype html><script type=module src=/app/assets/index-abc123.js></s
 JS = b"console.log('ui')"
 
 
+STABLE = (
+    "favicon.svg",
+    "favicon.ico",
+    "apple-touch-icon.png",
+    "icon-192.png",
+    "icon-512.png",
+    "manifest.json",
+)
+
+
 @pytest.fixture
 def build(tmp_path: Path) -> Path:
     root = tmp_path / "webapp"
@@ -25,6 +35,8 @@ def build(tmp_path: Path) -> Path:
     (root / "assets" / "app-1f2e.css").write_bytes(b"body{}")
     (root / "assets" / "font-9a.woff2").write_bytes(b"wOF2")
     (root / "assets" / "evil.exe").write_bytes(b"MZ")
+    for name in STABLE:
+        (root / "assets" / name).write_bytes(b"icon")
     (tmp_path / "secret.txt").write_text("outside the build", encoding="utf-8")
     return root
 
@@ -70,6 +82,21 @@ def test_assets_are_immutable_with_correct_mime(url: str, name: str, mime: str) 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith(mime)
     assert response.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+
+@pytest.mark.parametrize(
+    ("name", "mime"),
+    [("favicon.svg", "image/svg+xml"), ("favicon.ico", "image/x-icon"),
+     ("apple-touch-icon.png", "image/png"), ("icon-192.png", "image/png"),
+     ("icon-512.png", "image/png"), ("manifest.json", "application/json")],
+)  # fmt: skip
+def test_icons_and_manifest_are_revalidated_not_immutable(url: str, name: str, mime: str) -> None:
+    """Nama tanpa hash (dari web/public): ikon baru harus terlihat tanpa menunggu cache 1 tahun."""
+    response = httpx.get(f"{url}/app/assets/{name}")
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith(mime)
+    assert response.headers["cache-control"] == "no-cache"
 
 
 @pytest.mark.parametrize(
