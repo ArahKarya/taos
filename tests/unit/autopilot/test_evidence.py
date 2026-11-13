@@ -5,6 +5,7 @@ import json
 from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
+from typing import cast
 
 from taos.autopilot.evidence import build_evidence, iso, strong
 from taos.autopilot.gather import gather, is_real_money
@@ -145,6 +146,17 @@ def test_walkforward_of_another_version_is_no_evidence() -> None:
 
     assert found.facts.evidence_ok["ema-trend"] is False
     assert found.data["ema-trend"].proofs[0].spec_sha == "f" * 64
+
+
+def test_dev_mode_evidence_says_there_is_no_daily_limit() -> None:
+    paths = _profile()
+    paths.config.write_text(CONFIG + "  dev_mode: true\n", encoding="utf-8")
+    _, evidence = _prompt(paths)
+    block = cast("dict[str, object]", evidence["autopilot"])
+
+    found = (block["dev_mode"], block["actions_left_today"], block["backtests_left_today"])
+    assert found == (True, None, None)
+    assert "dev_mode" in SYSTEM
 
 
 def test_strong_needs_twenty_episodes() -> None:

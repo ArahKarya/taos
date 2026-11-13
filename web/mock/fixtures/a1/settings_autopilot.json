@@ -23,10 +23,10 @@
       "label": "Autopilot cycle every",
       "kind": "int",
       "unit": "min",
-      "min": "60",
+      "min": "5",
       "max": "1440",
       "choices": null,
-      "description": "jarak antar siklus keputusan",
+      "description": "jarak antar siklus keputusan (di bawah 60 hanya dengan dev_mode)",
       "direction": "lower_loosens",
       "limit_kind": "risk",
       "apply": "restart",
@@ -128,6 +128,22 @@
       "apply": "restart",
       "value": "6",
       "default": "6",
+      "in_file": false
+    },
+    {
+      "path": "autopilot.dev_mode",
+      "label": "Autopilot dev mode (no quotas)",
+      "kind": "bool",
+      "unit": null,
+      "min": null,
+      "max": null,
+      "choices": null,
+      "description": "pengembangan: tanpa kuota harian, cooldown, dan jeda run-now; ditolak di profil uang sungguhan",
+      "direction": "true_loosens",
+      "limit_kind": "risk",
+      "apply": "restart",
+      "value": false,
+      "default": false,
       "in_file": false
     }
   ]

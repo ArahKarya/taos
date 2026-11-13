@@ -192,6 +192,18 @@ lalu). Hasil: `result_code` `requested`, `result: {next_cycle_at}`. `GET autopil
 `run_now: {allowed, code|null, available_at|null}` dari pagar yang sama (dashboard menonaktifkan
 tombol dengan alasan itu).
 
+### 5.4 Mode pengembangan (`autopilot.dev_mode`)
+
+Permintaan operator (13 Nov 2026): kuota dan jam menghambat pengembangan di testnet. Dengan
+`dev_mode: true`, kuota aksi/backtest harian, cooldown per strategi, blok ulang backtest gagal,
+dan jeda run-now 10 menit tidak berlaku, dan `interval_minutes` boleh 5..59. Yang TETAP berlaku:
+Risk Engine, kill switch, halt rugi harian/drawdown, satu slot backtest, siklus yang sedang
+berjalan tidak ditumpuk, gerbang bukti uang sungguhan, dan pagar restart. Loader menolak
+`dev_mode` di profil uang sungguhan (live/live_micro bukan testnet) dan `interval_minutes` < 60
+tanpa `dev_mode`; validator juga mengabaikan `dev_mode` bila `real_money` (berlapis). Menyalakan
+= pelonggaran (restart; ditunda lewat web), mematikan berlaku tanpa restart. Bukti:
+`autopilot.dev_mode` dan `*_left_today: null`; `GET autopilot` memuat `dev_mode`.
+
 ## 6. Test wajib
 
 - Validator: setiap aksi terlarang (nama tak dikenal, tune sizing naik, tune leverage/sides/

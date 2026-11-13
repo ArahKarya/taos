@@ -102,6 +102,14 @@ function Status({ ap }: { ap: Autopilot }) {
 
 function Quota({ ap }: { ap: Autopilot }) {
   const q = ap.quota;
+  if (ap.dev_mode) {
+    return (
+      <div data-testid="autopilot-quota">
+        <div className="text-muted">── {a1.quota}</div>
+        <p className="m-0" data-testid="autopilot-dev-mode">{a1.devMode}</p>
+      </div>
+    );
+  }
   return (
     <div data-testid="autopilot-quota">
       <div className="text-muted">── {a1.quota}</div>

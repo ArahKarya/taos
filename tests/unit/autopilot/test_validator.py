@@ -257,3 +257,37 @@ def test_a_backtest_that_just_failed_is_not_retried() -> None:
 
     assert _code(run, backtest_failed=failed) == "backtest_failed_recently"
     assert _code(walk, backtest_failed=failed) == "ok"
+
+
+# --- mode pengembangan --------------------------------------------------------------------
+
+DEV = AutopilotConfig(enabled=True, dev_mode=True)
+
+
+def test_dev_mode_drops_quotas_and_cooldowns_off_real_money() -> None:
+    """Operator 13 Nov: kuota/jam menghambat pengembangan di testnet."""
+    tune = _p("tune", strategy="ema-trend", params={"signals.0.fast": 12})
+    backtest = _p("backtest", strategy="ema-trend", mode="run", days=90)
+    recent = {"ema-trend": NOW - timedelta(minutes=5)}
+    failed = frozenset({("ema-trend", "run")})
+
+    assert _code(tune, config=DEV, actions_used=99, last_change=recent) == "ok"
+    assert _code(backtest, config=DEV, backtests_used=99, backtest_failed=failed) == "ok"
+
+
+def test_dev_mode_never_applies_to_real_money() -> None:
+    """Pertahanan berlapis: config uang sungguhan dengan dev_mode sudah ditolak loader."""
+    tune = _p("tune", strategy="ema-trend", params={"signals.0.fast": 12})
+    backtest = _p("backtest", strategy="ema-trend", mode="run", days=90)
+
+    assert _code(tune, config=DEV, real_money=True, actions_used=99) == "quota"
+    assert _code(tune, config=DEV, real_money=True,
+                 last_change={"ema-trend": NOW}) == "cooldown"  # fmt: skip
+    assert _code(backtest, config=DEV, real_money=True, backtests_used=99) == "backtest_quota"
+
+
+def test_dev_mode_keeps_the_single_backtest_slot() -> None:
+    backtest = _p("backtest", strategy="ema-trend", mode="run", days=90)
+
+    assert _code(backtest, config=DEV, backtest_busy=True) == "backtest_slot_busy"
+    assert _code(backtest, config=DEV, backtest_available=False) == "backtest_unavailable"

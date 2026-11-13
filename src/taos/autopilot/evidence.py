@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
-from taos.autopilot.validator import Facts, StrategyView
+from taos.autopilot.validator import Facts, StrategyView, dev_unlimited
 from taos.config.schema import RiskConfig
 
 MIN_EPISODES = 20
@@ -170,14 +170,21 @@ def build_evidence(
         "risk_limits_read_only": risk_block(risk),
         "autopilot": {
             "max_active": config.max_active, "cooldown_hours": config.cooldown_hours,
-            "actions_left_today": max(config.max_actions_per_day - facts.actions_used, 0),
-            "backtests_left_today": max(config.max_backtests_per_day - facts.backtests_used, 0),
+            "actions_left_today": _left(facts, config.max_actions_per_day, facts.actions_used),
+            "backtests_left_today": _left(facts, config.max_backtests_per_day,
+                                          facts.backtests_used),
+            "dev_mode": dev_unlimited(facts),
             "backtest_slot_free": not facts.backtest_busy,
             "backtest_available": facts.backtest_available,
         },
         "strategies": strategies,
         "previous_decisions": [previous_row(d, frozenset(facts.strategies)) for d in previous],
     }  # fmt: skip
+
+
+def _left(facts: Facts, limit: int, used: int) -> int | None:
+    """None = tanpa batas harian (dev_mode)."""
+    return None if dev_unlimited(facts) else max(limit - used, 0)
 
 
 ACTIONS = frozenset({"activate", "pause", "tune", "backtest", "hold", "skip", "halt", "off",

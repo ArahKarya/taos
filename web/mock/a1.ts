@@ -128,6 +128,7 @@ function view(st: State, now: number): Autopilot {
       backtests_max: 6,
     },
     run_now: runNowOf(st, now),
+    dev_mode: false,
     decisions: st.decisions.slice(0, 50),
   };
 }
@@ -197,13 +198,14 @@ const field = (m: Meta, value: FieldValue, inFile: boolean): SettingsField => ({
  */
 const AUTOPILOT_FIELDS: readonly Meta[] = [
   { path: "autopilot.enabled", label: "Autopilot on (DANGEROUS)", kind: "bool", unit: null, min: null, max: null, description: "BERBAHAYA: LLM boleh mengaktifkan/menjeda/menyetel strategi", direction: "true_loosens", default: false },
-  { path: "autopilot.interval_minutes", label: "Autopilot cycle every", kind: "int", unit: "min", min: "60", max: "1440", description: "jarak antar siklus keputusan", direction: "lower_loosens", default: 360 },
+  { path: "autopilot.interval_minutes", label: "Autopilot cycle every", kind: "int", unit: "min", min: "5", max: "1440", description: "jarak antar siklus keputusan (di bawah 60 hanya dengan dev_mode)", direction: "lower_loosens", default: 360 },
   { path: "autopilot.max_active", label: "Autopilot max active strategies", kind: "int", unit: "count", min: "1", max: "5", description: "strategi aktif maks yang dikelola", direction: "higher_loosens", default: 3 },
   { path: "autopilot.max_actions_per_day", label: "Autopilot actions per day", kind: "int", unit: "per_day", min: "1", max: "20", description: "aksi pengubah maks per hari (WIB)", direction: "higher_loosens", default: 5 },
   { path: "autopilot.max_backtests_per_day", label: "Autopilot backtests per day", kind: "int", unit: "per_day", min: "0", max: "20", description: "backtest maks per hari (WIB)", direction: "higher_loosens", default: 6 },
   { path: "autopilot.cooldown_hours", label: "Autopilot cooldown per strategy", kind: "int", unit: "h", min: "1", max: "168", description: "jeda per strategi antar aksi pengubah", direction: "lower_loosens", default: 24 },
   { path: "autopilot.stop_on_daily_loss_pct", label: "Autopilot stops at daily loss", kind: "decimal", unit: "pct", min: "0", max: "100", description: "autopilot mati bila rugi hari ini >= ini (% ekuitas)", direction: "higher_loosens", default: "2" },
   { path: "autopilot.stop_on_drawdown_pct", label: "Autopilot stops at drawdown", kind: "decimal", unit: "pct", min: "0", max: "100", description: "autopilot mati bila drawdown >= ini (% ekuitas puncak)", direction: "higher_loosens", default: "6" },
+  { path: "autopilot.dev_mode", label: "Autopilot dev mode (no quotas)", kind: "bool", unit: null, min: null, max: null, description: "pengembangan: tanpa kuota harian, cooldown, dan jeda run-now; ditolak di profil uang sungguhan", direction: "true_loosens", default: false },
 ];
 
 /** The `autopilot` group of the U4a settings model: defaults, `enabled` and `in_file` per profile. */
