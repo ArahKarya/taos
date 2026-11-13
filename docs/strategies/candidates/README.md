@@ -32,6 +32,18 @@ Diaktifkan di profil `binance-testnet` (live_micro, Binance Spot Testnet, uang m
 mengumpulkan trade nyata yang bisa dinilai Q1. Di uang sungguhan, fee timeframe 1 menit memakan
 hampir semua hasil.
 
+### Tambahan: `rsi-reversion-1m-aggressive` (dinilai tiap menit, khusus testnet)
+
+Permintaan operator (14 Nov): trade sesering mungkin di testnet untuk melihat alur penuh. RSI(7)
+< 30 masuk, RSI > 50 keluar, stop 2% (pct), risiko 0,5%. Backtest 7 hari (6 → 13 Nov 2026,
+fee 10 + 5 bps): 257 trade, return −1,32%, max DD 1,32%, win rate 0,8%. Biaya per putaran
+(±0,3%) lebih besar dari pantulan RSI 1 menit; **jangan dipakai di luar testnet**.
+
+Catatan live (Pi, 14 Nov): stop 1% ditolak R18 (jarak minimal 0,5 x ATR **1 jam** ≈ 1%), jadi
+dinaikkan ke 2%. **Bug backtest yang diketahui:** backtest strategi 1 menit hanya memuat candle
+1 menit, sehingga ATR 1 jam untuk R18 tidak ada dan pemeriksaan jarak stop terlewati; hasil
+backtest timeframe kecil bisa lebih optimistis daripada live.
+
 ## Kesimpulan
 
 - **Belum ada kandidat yang punya edge.** Tiga strategi dengan data cukup (≥ 20 episode)
