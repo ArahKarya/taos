@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.research.browser.launch import find_chromium
 from taos.research.channel import Channel
 from taos.research.service import STATE_FILE, build_channels
 from taos.research.state import HealthState, Pause
@@ -38,6 +39,9 @@ def _status(
     if channel.requires_module and importlib.util.find_spec(channel.requires_module) is None:
         missing.append(f"python package {channel.requires_module} (uv sync --extra youtube)")
     missing.extend(sorted(channel.requires_secrets - secrets))
+    chromium = _text(channel.extra.get("chromium_path"))
+    if channel.name == "browser" and find_chromium(chromium) is None:
+        missing.append("chromium (install it or set research.browser.chromium_path)")
     if channel.name == "web" and any(a.name == "search" for a in channel.actions):
         missing.extend(sorted(channel.optional_secrets - secrets))
     if missing:
@@ -54,3 +58,7 @@ def _status(
     extras = sorted(channel.optional_secrets & secrets)
     note = f" (using {', '.join(extras)})" if extras else ""
     return ChannelStatus(channel.name, "ready", f"configured{note}; not live-checked")
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) else None

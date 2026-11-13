@@ -174,3 +174,18 @@ def with_query(url: str, params: dict[str, str]) -> str:
 
 def looks_secret_param(name: str) -> bool:
     return bool(_SECRET_KEYS.search(name))
+
+
+def literal_address(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Literal IP (termasuk ejaan IPv4 lawas) atau None; ejaan rusak = ResearchError."""
+    return _literal_ip(host)
+
+
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Global dan tidak menyembunyikan IPv4 non-global (dipakai juga oleh kanal browser, B65)."""
+    return _is_public(address)
+
+
+def is_local_name(host: str) -> bool:
+    """Nama host lokal/internal/metadata yang dikenal; tidak perlu di-resolve untuk ditolak."""
+    return host in _BLOCKED_HOSTS or host.endswith(_BLOCKED_SUFFIXES) or "." not in host

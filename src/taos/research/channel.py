@@ -6,7 +6,7 @@ katalog dan skema tool tidak pernah menyimpang. Semua aksi hanya-baca (R18).
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from taos.research.errors import ResearchError
 from taos.research.urls import host_matches
@@ -15,7 +15,7 @@ if TYPE_CHECKING:
     from taos.research.dispatch import Call
     from taos.research.envelope import Item
 
-ParamType = Literal["text", "integer"]
+ParamType = Literal["text", "integer", "array"]
 Tier = Literal["builtin", "optional"]
 Backend = Callable[[Mapping[str, object], "Call"], "list[Item]"]
 
@@ -29,6 +29,8 @@ class Param:
     default: object = None
     minimum: int | None = None
     maximum: int | None = None
+    # Hanya untuk `array`: JSON Schema lengkap; isinya divalidasi ketat oleh backend (B65 steps).
+    schema: Mapping[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,9 @@ def tool_schema(action: Action) -> dict[str, object]:
     properties: dict[str, object] = {}
     for param in action.params:
         spec: dict[str, object] = {"description": param.help}
-        if param.type == "integer":
+        if param.type == "array":
+            spec.update(param.schema or {"type": "array"})
+        elif param.type == "integer":
             spec["type"] = "integer"
             if param.minimum is not None:
                 spec["minimum"] = param.minimum
@@ -113,6 +117,10 @@ def _coerce(param: Param, value: object) -> object:
         if not isinstance(value, str):
             raise ResearchError("invalid_input", f"{param.name} must be text")
         return value.strip() or None
+    if param.type == "array":
+        if not isinstance(value, (list, tuple)):
+            raise ResearchError("invalid_input", f"{param.name} must be a list")
+        return tuple(cast("list[object] | tuple[object, ...]", value))
     number = _integer(param.name, value)
     low = param.minimum if param.minimum is not None else 1
     if number < low or (param.maximum is not None and number > param.maximum):

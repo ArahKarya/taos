@@ -509,6 +509,45 @@ per alamat).
   meninjau trade yang selesai sejak review terakhir lalu menyimpan pelajaran / draft strategi.
   Tanpa trade baru tidak ada panggilan LLM; budget harian tetap dicek; review tidak bisa trading.
 
+### Kanal riset browser (R2, B65)
+
+Kanal `browser` membaca halaman ber-JavaScript di host yang Anda izinkan, hanya-baca: agent
+melihat teks terlihat + tabel tautan bernomor dan hanya bisa `open`, `scroll`, `follow <nomor>`
+(maks 6 langkah per panggilan). Tidak ada mengetik, form, login, cookie, unggah, atau unduh;
+request selain GET/HEAD dari halaman diblokir. Mati secara default.
+
+```bash
+sudo apt install -y chromium          # Raspberry Pi OS / Debian: biner di /usr/bin/chromium
+```
+
+Di `config.yaml` profil (operator saja; agent tidak bisa mengubahnya):
+
+```yaml
+research:
+  browser:
+    enabled: true
+    hosts: [www.binance.com, "*.tokenunlocks.app"]   # persis, atau *.domain = subdomain saja
+    chromium_path: /usr/bin/chromium   # null = cari chromium / chromium-browser / google-chrome
+    action_timeout_s: 20               # 5..60
+    session_timeout_s: 90              # 10..300
+    max_text_chars: 20000              # 2000..100000, dibagi rata antarlangkah
+```
+
+Lalu `taos doctor --profile <p>`: baris `research_browser` menyebut `disabled`, `enabled but
+chromium not found` (pasang paket atau isi `chromium_path`), `host allowlist is empty`, atau `ok`
+dengan path biner dan jumlah host. Baris `research` menandai kanal `browser` `needs_setup` bila
+biner tidak ada. Doctor tidak menyalakan browser; uji pertama lewat chat dengan toolset
+`research`.
+
+Perilaku di Pi: satu browser per proses `taos` (panggilan kedua yang bersamaan = `busy`), profil
+sementara baru di `/tmp` per sesi lalu dihapus, prioritas `nice 10`, dan seluruh grup proses
+Chromium dibunuh di akhir sesi atau saat tenggat. CDP lewat pipe, tidak ada port debug. Satu sesi
+memakai beberapa ratus MB RAM selama beberapa detik; jangan menyalakannya di Pi 2 GB yang sudah
+sesak. Chromium berjalan di dalam unit `taos-run@` (NoNewPrivileges, ProtectSystem=strict,
+PrivateTmp); sandbox Chromium memakai user namespace, jadi unit tidak boleh diberi
+`RestrictNamespaces=`. Bila `taos` berjalan sebagai root (mis. kontainer), `--no-sandbox`
+dipakai dan dicatat di log.
+
 ### Strategi buatan agent (F5)
 
 Agent bisa membuat draft strategi (`skill_draft`) tetapi tidak pernah mengaktifkannya. Tinjau dan

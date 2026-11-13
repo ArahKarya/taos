@@ -3,7 +3,8 @@ rahasia ke penyedia pihak ketiga.
 """
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import cast
 from urllib.parse import unquote
 
 from taos.research.errors import ResearchError
@@ -19,6 +20,7 @@ MAX_URL_QUERY = 300
 _URL_RUN = re.compile(r"[A-Za-z0-9]{32,}")
 
 SensitiveSource = Callable[[], Iterable[str]]
+_MAX_DEPTH = 4
 
 
 def _nothing() -> Iterable[str]:
@@ -33,7 +35,7 @@ class QueryGuard:
         self._sensitive = sensitive
 
     def check(self, args: Mapping[str, object], *, url_params: frozenset[str]) -> None:
-        texts = [(name, v) for name, v in args.items() if isinstance(v, str)]
+        texts = list(_strings(args))
         if not texts:
             return
         private = tuple(s for s in self._sensitive() if len(s) >= _MIN_SENSITIVE)
@@ -49,6 +51,23 @@ class QueryGuard:
                 raise _leak(name, "an open position or order size")
             if _SENSITIVE_WORDS.search(value):
                 raise _leak(name, "details about our own trading")
+
+
+def _strings(values: Mapping[str, object]) -> Iterator[tuple[str, str]]:
+    """Semua teks, termasuk yang bersarang (langkah browser `steps[].url`, B65)."""
+    for name, value in values.items():
+        yield from _nested(name, value, 0)
+
+
+def _nested(name: str, value: object, depth: int) -> Iterator[tuple[str, str]]:
+    if isinstance(value, str):
+        yield name, value
+    elif depth < _MAX_DEPTH and isinstance(value, Mapping):
+        for key, inner in cast("Mapping[object, object]", value).items():
+            yield from _nested(str(key), inner, depth + 1)
+    elif depth < _MAX_DEPTH and isinstance(value, (list, tuple)):
+        for inner in cast("list[object] | tuple[object, ...]", value):
+            yield from _nested(name, inner, depth + 1)
 
 
 def _check_url(name: str, value: str) -> None:

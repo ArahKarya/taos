@@ -21,6 +21,7 @@ from pydantic import (
 )
 
 from taos.config.automation_schema import SchedulerConfig, WebhookConfig
+from taos.config.browser_schema import BrowserChannelConfig
 from taos.config.marketdata_schema import MarketDataConfig
 from taos.config.net import TAILSCALE_RANGE, TAILSCALE_V6, HostName, trusted_plain_host
 from taos.config.signer_schema import SignerConfig
@@ -753,6 +754,9 @@ class ResearchConfig(BaseModel):
     )
     calendar: FeedChannelConfig = Field(
         default_factory=FeedChannelConfig, description="kanal kalender makro ICS/JSON (B53)"
+    )
+    browser: BrowserChannelConfig = Field(
+        default_factory=BrowserChannelConfig, description="kanal browser hanya-baca (B65)"
     )
 
 

@@ -1,0 +1,193 @@
+"""B65 §5: integrasi dengan Chromium sungguhan; dilewati bila tidak ada browser.
+
+Halaman disajikan server HTTP lokal di 127.0.0.1. Loopback HANYA bisa dipakai lewat izin test
+eksplisit (`AddressGuard(allow_loopback=True)` + allowlist yang dibangun di kode); penjaga alamat
+privat tanpa izin itu diuji di tests/unit/research/browser. Chromium sendiri dicegah keluar mesin
+dengan `--host-resolver-rules` (penjaga jaringan test hanya menjaga proses Python).
+"""
+
+import os
+import subprocess
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from taos.research.browser.hosts import AddressGuard, HostAllowlist, UrlPolicy
+from taos.research.browser.launch import BrowserProcess, find_chromium
+from taos.research.browser.runner import Limits, chromium_factory
+from taos.research.browser.session import run_steps
+from taos.research.browser.steps import parse_steps
+from taos.research.errors import ResearchError
+
+CHROMIUM = find_chromium(os.environ.get("TAOS_TEST_CHROMIUM"))
+pytestmark = pytest.mark.skipif(CHROMIUM is None, reason="no Chromium/Chrome on this machine")
+OFFLINE = ("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",)
+
+INDEX = b"""<!doctype html><html><head><title>Listing board</title></head><body>
+<h1>Static heading</h1>
+<p id="late">waiting</p>
+<a href="/next.html">Next page</a>
+<a href="https://blocked.example/x">Elsewhere</a>
+<div style="display:none">hidden secret text</div>
+<div style="height:4000px"></div>
+<p>Far below the fold</p>
+<script>
+window.addEventListener('load', () => {
+  setTimeout(() => { document.getElementById('late').textContent = 'rendered-by-javascript'; }, 50);
+  fetch('/api', {method: 'POST', body: 'leak'}).catch(() => {});
+  navigator.sendBeacon && navigator.sendBeacon('/beacon', 'leak');
+});
+</script></body></html>"""
+NEXT = b"<!doctype html><title>Second</title><p>second page body</p>"
+FORM = b"""<!doctype html><title>Form</title><form id="f" method="post" action="/submit">
+<input name="a" value="1"></form><p>form page</p>
+<script>window.addEventListener('load', () => document.getElementById('f').submit());</script>"""
+ESCAPE = b"""<!doctype html><title>Escape</title><p>escape page</p>
+<script>window.addEventListener('load', () => { location.href = 'https://blocked.example/'; });
+</script>"""
+PAGES = {"/index.html": INDEX, "/next.html": NEXT, "/form.html": FORM, "/escape.html": ESCAPE}
+
+
+class Site:
+    def __init__(self) -> None:
+        self.requests: list[tuple[str, str]] = []
+        site = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                site.requests.append(("GET", self.path))
+                body = PAGES.get(self.path)
+                self.send_response(200 if body else 404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body or b"not found")
+
+            def do_POST(self) -> None:
+                site.requests.append(("POST", self.path))
+                self.send_response(204)
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:
+                del format, args
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+@pytest.fixture
+def site() -> Iterator[Site]:
+    server = Site()
+    yield server
+    server.close()
+
+
+class Started:
+    def __init__(self) -> None:
+        self.processes: list[BrowserProcess] = []
+
+    def __call__(self, process: BrowserProcess) -> None:
+        self.processes.append(process)
+
+
+def _policy() -> UrlPolicy:
+    # Izin test eksplisit: loopback + allowlist berisi literal IP (config menolak keduanya).
+    return UrlPolicy(HostAllowlist(frozenset({"127.0.0.1"}), frozenset()),
+                     AddressGuard(allow_loopback=True))  # fmt: skip
+
+
+def _run(steps: list[dict[str, object]], started: Started, session_s: float = 45.0):
+    policy = _policy()
+    factory = chromium_factory(CHROMIUM, extra_args=OFFLINE, on_start=started)
+    with factory(policy, Limits(20.0, session_s)) as driver:
+        return run_steps(parse_steps(steps), driver, policy, text_limit=20_000)
+
+
+def _assert_cleaned_up(started: Started) -> None:
+    assert started.processes, "browser never started"
+    for process in started.processes:
+        with pytest.raises(ProcessLookupError):
+            os.killpg(process.pid, 0)
+        assert not process.profile_dir.exists()
+        leftover = subprocess.run(  # noqa: S603
+            ["/usr/bin/pgrep", "-f", str(process.profile_dir)],
+            capture_output=True, text=True, check=False,
+        )  # fmt: skip
+        assert leftover.stdout.strip() == "", f"chromium processes remain: {leftover.stdout}"
+
+
+def test_reads_javascript_text_follows_by_number_and_blocks_writes(site: Site) -> None:
+    started = Started()
+    steps: list[dict[str, object]] = [
+        {"action": "open", "url": f"{site.base}/index.html"},
+        {"action": "scroll", "direction": "down"},
+        {"action": "scroll", "direction": "up"},
+        {"action": "follow", "n": 1},
+    ]
+
+    items = _run(steps, started)
+
+    first = items[0]
+    assert first.title == "Listing board"
+    assert first.text is not None
+    assert "rendered-by-javascript" in first.text
+    assert "hidden secret text" not in first.text
+    assert "Far below the fold" not in first.text  # di luar wilayah terlihat
+    assert "[1] link  Next page" in first.text
+    assert "blocked.example/x (blocked host)" in first.text
+    assert items[3].title == "Second"
+    assert items[3].text is not None
+    assert "second page body" in items[3].text
+    assert not [r for r in site.requests if r[0] != "GET"], site.requests
+    assert ("GET", "/next.html") in site.requests
+    _assert_cleaned_up(started)
+
+
+def test_follow_to_blocked_host_is_refused(site: Site) -> None:
+    started = Started()
+
+    with pytest.raises(ResearchError, match="blocked host"):
+        _run([{"action": "open", "url": f"{site.base}/index.html"},
+              {"action": "follow", "n": 2}], started)  # fmt: skip
+
+    _assert_cleaned_up(started)
+
+
+def test_form_post_on_the_page_never_reaches_the_server(site: Site) -> None:
+    started = Started()
+
+    # Halaman yang mencoba mengirim data gagal (read-only), dan request POST tidak keluar.
+    with pytest.raises(ResearchError, match="method POST"):
+        _run([{"action": "open", "url": f"{site.base}/form.html"}], started)
+
+    assert ("GET", "/form.html") in site.requests
+    assert [r for r in site.requests if r[0] == "POST"] == []
+    _assert_cleaned_up(started)
+
+
+def test_page_cannot_navigate_itself_off_the_allowlist(site: Site) -> None:
+    started = Started()
+
+    with pytest.raises(ResearchError, match="blocked host"):
+        _run([{"action": "open", "url": f"{site.base}/escape.html"}], started)
+
+    _assert_cleaned_up(started)
+
+
+def test_session_timeout_kills_the_browser(site: Site, tmp_path: Path) -> None:
+    del tmp_path
+    started = Started()
+    many: list[dict[str, object]] = [{"action": "open", "url": f"{site.base}/index.html"}] * 6
+
+    with pytest.raises(ResearchError) as caught:
+        _run(many, started, session_s=1.5)
+
+    assert caught.value.code == "timeout"
+    _assert_cleaned_up(started)
