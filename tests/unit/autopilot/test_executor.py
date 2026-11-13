@@ -81,3 +81,18 @@ def test_a_busy_backtest_slot_is_not_a_counted_attempt(tmp_path: Path) -> None:
 
     assert done.verdict == "rejected"
     assert "job_running" in done.detail
+
+
+def test_only_the_backtest_slot_refusal_is_exempt(tmp_path: Path) -> None:
+    """Penolakan lain (atau teks bebas yang memuat 'job_running') tetap percobaan `failed`."""
+
+    def backtest(params: dict[str, object], ctx: Context) -> Outcome:
+        raise Refused("bad_range", "range: job_running: not really")
+
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    executor = AutopilotExecutor("demo", skills, ActionStore(tmp_path / "state.db"),
+                                 {"backtest": backtest})  # fmt: skip
+    verdict = Verdict("backtest", True, "ok", "", "ema", {"mode": "run", "days": 90}, "why")
+
+    assert executor.run(verdict, "ap-c1-1").verdict == "failed"

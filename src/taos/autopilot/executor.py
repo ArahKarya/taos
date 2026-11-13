@@ -92,7 +92,9 @@ class AutopilotExecutor:
         done = self._run(verdict, key)
         if done.verdict != "rejected":
             return done
-        if any(f": {code}:" in done.detail for code in NOT_ATTEMPTS):
+        if verdict.action == "backtest" and any(
+            done.detail.startswith(f"backtest: {code}:") for code in NOT_ATTEMPTS
+        ):
             return done
         if any(f": {code}:" in done.detail for code in CHANGED):
             return Executed("failed", f"changed_since_review: {done.detail}"[:300], done.result)
