@@ -282,6 +282,8 @@ SPECS: Mapping[str, ActionSpec] = {
         _spec("demote", "emergency", "target", _demote, confirm=True),
         # A1 (B66): mematikan autopilot seketika (menyalakan = setelan U4a, bukan aksi ini).
         _spec("autopilot-off", "control", "", _nothing, confirm=True),
+        # A1 §5.3: siklus sekarang (hanya `next_run_at` job autopilot; pagar siklus tetap).
+        _spec("autopilot-run-now", "control", "", _nothing, confirm=True),
     )
 }  # fmt: skip
 RATE_LIMITS: Mapping[str, tuple[int, int]] = {

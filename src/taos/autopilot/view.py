@@ -93,11 +93,15 @@ def last_changes(conn: sqlite3.Connection) -> dict[str, datetime]:
     return {str(r[0]): datetime.fromisoformat(str(r[1])) for r in rows}
 
 
-def decisions(conn: sqlite3.Connection, limit: int = MAX_DECISIONS) -> list[dict[str, object]]:
+def decisions(
+    conn: sqlite3.Connection, limit: int = MAX_DECISIONS, *, cycles_only: bool = False
+) -> list[dict[str, object]]:
+    """`cycles_only`: tanpa permintaan `run_now` operator (bukan keputusan autopilot, review L3)."""
+    skip = RUN_NOW if cycles_only else ""
     rows = conn.execute(
         "SELECT id, cycle_id, at, action, strategy, params_json, reason, verdict, detail"
-        " FROM autopilot_decisions ORDER BY at DESC, id DESC LIMIT ?",
-        (min(limit, MAX_DECISIONS),),
+        " FROM autopilot_decisions WHERE action != ? ORDER BY at DESC, id DESC LIMIT ?",
+        (skip, min(limit, MAX_DECISIONS)),
     ).fetchall()
     return [_decision(r) for r in rows]
 
@@ -151,7 +155,7 @@ def next_cycle(conn: sqlite3.Connection) -> str | None:
     return None if row is None or row[0] is None else _iso(str(row[0]))
 
 
-SYSTEM_ROWS = frozenset({"hold", "skip", "halt", "off", "invalid_output", "restart"})
+SYSTEM_ROWS = frozenset({"hold", "skip", "halt", "off", "invalid_output", "restart", "run_now"})
 DAY = timedelta(hours=24)
 
 
@@ -209,6 +213,7 @@ def autopilot_view(
         "since": None if found.since is None else _iso(found.since),
         "next_cycle_at": next_cycle(conn) if found.state == "on" else None,
         "quota": _quota(used, config),
+        "run_now": run_now_view(conn, profile, now),
         "decisions": decisions(conn),
     }
 
@@ -218,3 +223,84 @@ def _quota(used: Usage, config: AutopilotConfig) -> dict[str, int]:
         "actions_used": used.actions, "actions_max": config.max_actions_per_day,
         "backtests_used": used.backtests, "backtests_max": config.max_backtests_per_day,
     }  # fmt: skip
+
+
+# --- run-now (A1 §5.3): operator meminta siklus sekarang ----------------------------------------
+# Penulisnya `AutopilotStore.run_now`; aturan bacanya di sini agar dashboard (`mode=ro`) dan
+# penulis memakai pagar yang SAMA.
+
+RUN_NOW_GAP = timedelta(minutes=10)
+# = `taos jobs` (scheduler.report): 'running' lebih lama dari ini = proses mati di tengah job.
+RUNNING_MAX = timedelta(hours=1)
+RUN_NOW = "run_now"
+REQUESTED = "requested"
+# Status ledger yang berarti siklus benar-benar dimulai (missed/skipped tidak menjalankan apa pun).
+_STARTED = ("running", "ok", "error")
+
+
+@dataclass(frozen=True)
+class RunNow:
+    """`code` = `requested` (`at` = next_run_at baru) atau kode penolakan (`at` = boleh lagi)."""
+
+    code: str
+    detail: str
+    at: datetime | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.code == REQUESTED
+
+
+def run_now_blocked(conn: sqlite3.Connection, profile: str, now: datetime) -> RunNow | None:
+    """Alasan menolak permintaan siklus sekarang, atau None (boleh)."""
+    found = read_state(conn, profile)
+    if found is None or found.state != "on":
+        state = "off" if found is None else found.state
+        return RunNow("autopilot_not_on", f"autopilot is {state}; run-now never turns it on")
+    if conn.execute("SELECT 1 FROM scheduler_jobs WHERE name = ?", (JOB_NAME,)).fetchone() is None:
+        return RunNow("not_scheduled", "the daemon has not scheduled the autopilot job (taos run)")
+    if _running_since(conn, now - RUNNING_MAX):
+        return RunNow("cycle_running", "an autopilot cycle is running now")
+    last = _last_start(conn)
+    if last is not None and now - last < RUN_NOW_GAP:
+        until = last + RUN_NOW_GAP
+        return RunNow("too_soon", f"a cycle ran or was requested at {zulu(last)}; next request"
+                      f" allowed from {zulu(until)}", until)  # fmt: skip
+    return None
+
+
+def _running_since(conn: sqlite3.Connection, since: datetime) -> bool:
+    rows = conn.execute(
+        "SELECT started_at FROM scheduler_runs WHERE job = ? AND status = 'running'", (JOB_NAME,)
+    ).fetchall()
+    return any(_moment(r[0]) >= since for r in rows)
+
+
+def _last_start(conn: sqlite3.Connection) -> datetime | None:
+    """Siklus terakhir yang dimulai penjadwal, atau permintaan `run_now` terakhir yang diterima."""
+    marks = ", ".join("?" * len(_STARTED))
+    runs = conn.execute(
+        f"SELECT started_at FROM scheduler_runs WHERE job = ? AND status IN ({marks})",  # noqa: S608
+        (JOB_NAME, *_STARTED),
+    ).fetchall()
+    asks = conn.execute(
+        "SELECT at FROM autopilot_decisions WHERE action = ? AND verdict = 'applied'", (RUN_NOW,)
+    ).fetchall()
+    found = [_moment(r[0]) for r in (*runs, *asks)]
+    return max(found) if found else None
+
+
+def _moment(raw: object) -> datetime:
+    # Dibandingkan sebagai datetime (bukan teks): ledger dan keputusan memakai jam berbeda.
+    # Baris lama tanpa zona waktu = UTC (review L4: TypeError di max() mematahkan GET).
+    found = datetime.fromisoformat(str(raw))
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
+
+
+def run_now_view(conn: sqlite3.Connection, profile: str, now: datetime) -> dict[str, object]:
+    """Bagian `run_now` dari `GET autopilot`: tombol dashboard dinonaktifkan dengan kode ini."""
+    found = run_now_blocked(conn, profile, now)
+    if found is None:
+        return {"allowed": True, "code": None, "available_at": None}
+    at = None if found.at is None else zulu(found.at)
+    return {"allowed": False, "code": found.code, "available_at": at}

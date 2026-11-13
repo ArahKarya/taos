@@ -58,6 +58,9 @@ export const ACTION_POLICY: Readonly<Record<ActionKind, ActionPolicy>> = {
   // A1: switching the autopilot off only takes power away from the LLM, but it acts on every
   // strategy the autopilot manages, so the profile name is typed (like kill).
   "autopilot-off": { risk: "reduce", typed: true, reason: false },
+  // A1: a cycle now changes nothing itself, but the LLM may act on real money right after, so
+  // the profile name is typed too.
+  "autopilot-run-now": { risk: "neutral", typed: true, reason: false },
 };
 
 /** Same comparison as the profile name: exact, surrounding spaces forgiven. */

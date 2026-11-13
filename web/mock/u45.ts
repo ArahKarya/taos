@@ -31,6 +31,8 @@ export const SPECS_U45: Record<string, { keys: string[]; confirm?: boolean; conf
   demote: { keys: ["target"], confirm: true, klass: "emergency" },
   // A1: switching the autopilot off is immediate and typed; rate class `control` (server schema).
   "autopilot-off": { keys: [], confirm: true, klass: "control" },
+  // A1: a cycle now (only the scheduler's next run moves); typed, rate class `control`.
+  "autopilot-run-now": { keys: [], confirm: true, klass: "control" },
 };
 
 export const LIMITS_U45: Record<string, [number, number]> = { settings: [10, 600], secrets: [5, 3600], restart: [3, 3600], promotion: [6, 3600] };

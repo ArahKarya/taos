@@ -124,3 +124,91 @@ def test_settings_autopilot_fixture_is_the_real_field_table() -> None:
     if os.environ.get("TAOS_WRITE_FIXTURES") == "1":
         path.write_text(json.dumps(group, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     assert json.loads(path.read_text(encoding="utf-8")) == group
+
+
+def _schedule(r: Rig) -> None:
+    """Job `autopilot` seperti yang ditulis penjadwal daemon (rig tidak menyalakan autopilot)."""
+    with sqlite3.connect(r.paths.state_db) as conn:
+        conn.execute("INSERT INTO scheduler_jobs (name, schedule, next_run_at, updated_at)"
+                     " VALUES ('autopilot', '360m [UTC]', '2099-01-01T00:00:00+00:00',"
+                     " '2026-11-13T00:00:00+00:00')")  # fmt: skip
+
+
+def _jobs(r: Rig) -> list[tuple[object, ...]]:
+    with sqlite3.connect(r.paths.state_db) as conn:
+        return conn.execute("SELECT name, schedule, next_run_at FROM scheduler_jobs").fetchall()
+
+
+def _run_now(r: Rig, n: int, **extra: object) -> httpx.Response:
+    return r.post("autopilot-run-now", {"idempotency_key": key(n), "confirm": PROFILE, **extra})
+
+
+def test_autopilot_run_now_matches_the_fixture_and_only_moves_the_schedule() -> None:
+    with rig() as r:
+        store = _seed(r)
+        _schedule(r)
+        config = r.paths.config.read_bytes()
+        before = store.state()
+        assert r.get("autopilot").json()["data"]["run_now"]["allowed"] is True
+
+        done = _run_now(r, 1)
+
+        _check("autopilot_run_now", done)
+        assert done.json()["data"]["result_code"] == "requested"
+        assert store.state() == before
+        assert r.paths.config.read_bytes() == config
+        [(name, schedule, next_run)] = _jobs(r)
+        assert (name, schedule) == ("autopilot", "360m [UTC]")
+        assert not str(next_run).startswith("2099")
+        after = r.get("autopilot").json()["data"]
+        assert after["decisions"][0]["action"] == "run_now"
+        assert (after["run_now"]["allowed"], after["run_now"]["code"]) == (False, "too_soon")
+        with sqlite3.connect(r.paths.state_db) as conn:
+            row = conn.execute("SELECT login, source, status, result_code FROM ui_actions"
+                               " WHERE action = 'autopilot-run-now'").fetchone()  # fmt: skip
+        assert row == ("alice@example.com", "web", "done", "requested")
+
+
+def test_autopilot_run_now_is_rate_limited_to_one_per_ten_minutes() -> None:
+    with rig() as r:
+        _seed(r)
+        _schedule(r)
+        assert _run_now(r, 1).is_success
+
+        again = _run_now(r, 2)
+
+        assert again.status_code == 409
+        assert again.json()["error"]["result_code"] == "too_soon"
+
+
+def test_autopilot_run_now_never_rearms_an_off_autopilot() -> None:
+    with rig() as r:
+        store = _seed(r)
+        _schedule(r)
+        r.post("autopilot-off", {"idempotency_key": key(1), "confirm": PROFILE})
+
+        refused = _run_now(r, 2)
+
+        assert refused.status_code == 409
+        assert refused.json()["error"]["result_code"] == "autopilot_not_on"
+        state = store.state()
+        assert state is not None
+        assert state.state == "off"
+        assert _jobs(r)[0][2] == "2099-01-01T00:00:00+00:00"
+        with sqlite3.connect(r.paths.state_db) as conn:
+            row = conn.execute("SELECT status, result_code FROM ui_actions"
+                               " WHERE action = 'autopilot-run-now'").fetchone()  # fmt: skip
+        assert row == ("refused", "autopilot_not_on")
+
+
+def test_autopilot_run_now_needs_the_typed_profile_name_and_no_other_keys() -> None:
+    with rig() as r:
+        _seed(r)
+        _schedule(r)
+
+        untyped = r.post("autopilot-run-now", {"idempotency_key": key(1)})
+        extra = _run_now(r, 2, interval_minutes=60)
+
+        assert untyped.json()["error"]["code"] == "confirm_mismatch"
+        assert extra.status_code == 400
+        assert _jobs(r)[0][2] == "2099-01-01T00:00:00+00:00"

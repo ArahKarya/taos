@@ -11,6 +11,11 @@
       "backtests_used": 1,
       "backtests_max": 6
     },
+    "run_now": {
+      "allowed": true,
+      "code": null,
+      "available_at": null
+    },
     "decisions": [
       {
         "id": 15,

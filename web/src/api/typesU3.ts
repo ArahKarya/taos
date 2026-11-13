@@ -52,7 +52,8 @@ export type ActionName =
   | "promote-cancel"
   | "demote"
   // A1 autopilot
-  | "autopilot-off";
+  | "autopilot-off"
+  | "autopilot-run-now";
 
 export interface ActionMeta {
   name: string;

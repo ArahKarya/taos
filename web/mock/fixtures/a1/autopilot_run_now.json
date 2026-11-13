@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "data": {
+    "action_id": "a-4c1e7d02b9a35f61",
+    "status": "done",
+    "result_code": "requested",
+    "replayed": false,
+    "result": {
+      "next_cycle_at": "2026-11-13T07:05:02.481533Z"
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-13T07:05:02Z"
+  }
+}

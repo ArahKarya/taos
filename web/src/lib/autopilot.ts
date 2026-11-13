@@ -34,7 +34,7 @@ export function verdictTag(verdict: string): TagKind {
 }
 
 /** Rows the autopilot writes itself (not proposals of the model): shown muted. */
-export const SYSTEM_ACTIONS: ReadonlySet<string> = new Set(["skip", "halt", "off", "invalid_output", "restart"]);
+export const SYSTEM_ACTIONS: ReadonlySet<string> = new Set(["skip", "halt", "off", "invalid_output", "restart", "run_now"]);
 
 export const isSystemRow = (d: Pick<AutopilotDecision, "action">): boolean => SYSTEM_ACTIONS.has(String(d.action));
 

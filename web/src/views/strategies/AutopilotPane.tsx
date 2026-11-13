@@ -1,8 +1,10 @@
 /**
  * A1 autopilot panel on Strategi: state chip, since / next cycle, today's quota, the decision
- * log (newest first, rows open in place), and one way to act: switch it off (typed). There is
- * deliberately no "run now" and no "turn on" here: turning on is a loosening and goes through
- * Pengaturan (staged 30 minutes on a running profile).
+ * log (newest first, rows open in place), and two actions: switch it off (typed) and run one
+ * cycle now (typed; only moves the scheduler's next cycle, every cycle guard still applies, and it
+ * is disabled with the server's reason unless the autopilot is on and idle). There is deliberately
+ * no "turn on" here: turning on is a loosening and goes through Pengaturan (staged 30 minutes on a
+ * running profile).
  */
 import { Link } from "react-router";
 import { useActions } from "../../actions/ActionsProvider";
@@ -17,7 +19,7 @@ import type { Mode } from "../../api/types";
 import type { Autopilot, AutopilotDecision } from "../../api/typesA1";
 import { useCurrentProfile } from "../../app/profile";
 import { fmt } from "../../i18n";
-import { a1, actionWord, quotaText, stateText, stateWord, verdictWord } from "../../i18n/a1";
+import { a1, actionWord, quotaText, runNowBlock, stateText, stateWord, verdictWord } from "../../i18n/a1";
 import { u3 } from "../../i18n/u3";
 import { canTurnOff, decisionKey, isSystemRow, paramLines, reasonText, stateChip, verdictTag } from "../../lib/autopilot";
 import { fmtDateTime } from "../../lib/time";
@@ -50,6 +52,25 @@ export function offSpec(profile: string, mode: Mode | null, ap: Autopilot | null
     ],
     confirmLabel: a1.off.confirm,
     run: (a) => apiA1.off(profile, a),
+    invalidate: [qkA1.autopilot(profile), ["u2", "audit", profile]],
+  };
+}
+
+/** Only offered from a successful read: the button needs the server's `run_now` verdict. */
+export function runNowSpec(profile: string, mode: Mode | null, ap: Autopilot): ActionSpec {
+  return {
+    kind: "autopilot-run-now",
+    profile,
+    mode,
+    title: a1.runNow.title,
+    effect: a1.runNow.effect,
+    facts: [
+      { label: u3.dialog.profile, value: profile },
+      { label: u3.dialog.mode, value: (mode ?? "?").toUpperCase(), tone: mode === "live" ? "danger" : mode === "live_micro" ? "warn" : undefined },
+      { label: a1.runNow.nextFact, value: ap.next_cycle_at ? `${fmtDateTime(ap.next_cycle_at)} WIB` : a1.nextNone },
+    ],
+    confirmLabel: a1.runNow.confirm,
+    run: (a) => apiA1.runNow(profile, a),
     invalidate: [qkA1.autopilot(profile), ["u2", "audit", profile]],
   };
 }
@@ -187,6 +208,28 @@ function OffButton({ profile, ap }: { profile: string; ap: Autopilot | null }) {
   );
 }
 
+function RunNowButton({ profile, ap }: { profile: string; ap: Autopilot }) {
+  const actions = useActions();
+  const actor = useActor(profile);
+  const { pollS } = useCurrentProfile();
+  const mode = (useOverview(profile, pollS).data?.data.mode ?? null) as Mode | null;
+  const blocked = runNowBlock(ap);
+  return (
+    <div className="flex flex-col gap-[0.25lh]">
+      <div>
+        <button type="button" className="btn" disabled={!actor.canAct || blocked !== null} aria-describedby={blocked ? "run-now-blocked" : undefined} onClick={() => actions.open(runNowSpec(profile, mode, ap))}>
+          {a1.runNow.button}…
+        </button>
+      </div>
+      {blocked ? (
+        <p id="run-now-blocked" className="m-0 text-muted" data-testid="run-now-blocked">
+          {blocked}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 function Body({ profile, ap }: { profile: string; ap: Autopilot }) {
   return (
     <div className="flex flex-col gap-[0.5lh]">
@@ -194,7 +237,10 @@ function Body({ profile, ap }: { profile: string; ap: Autopilot }) {
         <Status ap={ap} />
         <Quota ap={ap} />
       </div>
-      <OffButton profile={profile} ap={ap} />
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-[0.25lh]">
+        <OffButton profile={profile} ap={ap} />
+        <RunNowButton profile={profile} ap={ap} />
+      </div>
       <p className="m-0 text-muted">
         {a1.guardNote}{" "}
         <Link to={`/pengaturan/${encodeURIComponent(profile)}#section-autopilot`} className="text-pri">

@@ -10,9 +10,10 @@ export type AutopilotState = "off" | "on" | "halted";
 export type AutopilotCatalogAction = "activate" | "pause" | "tune" | "backtest" | "hold";
 /**
  * Rows the autopilot writes itself: a skipped cycle, a halt, the operator's off, refused model
- * output, and the controlled daemon restart that makes activations take effect.
+ * output, the controlled daemon restart that makes activations take effect, and the operator's
+ * request for a cycle now (`run_now`).
  */
-export type AutopilotSystemAction = "skip" | "halt" | "off" | "invalid_output" | "restart";
+export type AutopilotSystemAction = "skip" | "halt" | "off" | "invalid_output" | "restart" | "run_now";
 export type AutopilotAction = AutopilotCatalogAction | AutopilotSystemAction;
 export type AutopilotVerdict = "applied" | "rejected" | "skipped" | "failed";
 
@@ -46,6 +47,8 @@ export interface Autopilot {
   since: Iso | null;
   next_cycle_at: Iso | null;
   quota: AutopilotQuota;
+  /** Whether `autopilot-run-now` would be accepted now; absent on an older daemon (= blocked). */
+  run_now?: AutopilotRunNow;
   /** Newest first, at most 50. */
   decisions: AutopilotDecision[];
 }
@@ -56,4 +59,19 @@ export interface AutopilotOffResult {
   previous: AutopilotState | string;
   since: Iso | null;
   reason: string | null;
+}
+
+/**
+ * `run_now` of the read: the same check the daemon makes before moving the cycle. `code`:
+ * `autopilot_not_on` | `not_scheduled` | `cycle_running` | `too_soon` (then `available_at`).
+ */
+export interface AutopilotRunNow {
+  allowed: boolean;
+  code: string | null;
+  available_at: Iso | null;
+}
+
+/** `result` of `autopilot-run-now` (`result_code` `requested`): the slot the scheduler now runs. */
+export interface AutopilotRunNowResult {
+  next_cycle_at: Iso | null;
 }
