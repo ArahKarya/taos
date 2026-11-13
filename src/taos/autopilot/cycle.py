@@ -156,5 +156,9 @@ def _report(deps: CycleDeps, summary: str, verdicts: tuple[Verdict, ...], lines:
     if all(v.ok and v.action == "hold" for v in verdicts):
         return
     text = "\n".join([f"🤖 Autopilot {deps.paths.name}:", *(f"• {line}" for line in lines),
-                      f"Summary: {summary}"[:700]])  # fmt: skip
+                      f"Summary: {_printable(summary)}"[:700]])  # fmt: skip
     deps.notify("trades", text)
+
+
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable())
