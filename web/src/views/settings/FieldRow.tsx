@@ -9,6 +9,7 @@ const DIRECTION_TEXT: Record<string, string> = {
   higher_loosens: `▲ ${f.loosensUp}`,
   lower_loosens: `▼ ${f.loosensDown}`,
   false_loosens: `○ ${f.loosensFalse}`,
+  true_loosens: `● ${f.loosensTrue}`,
   add_loosens: `+ ${f.loosensAdd}`,
   order_loosens: `→ ${f.loosensOrder}`,
   neutral: `· ${f.neutral}`,

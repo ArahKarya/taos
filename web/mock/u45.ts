@@ -8,6 +8,7 @@ import type { Strategy } from "../src/api/types";
 import type { MockResponse } from "./respond";
 import type { ProfileDef } from "./profiles";
 import type { ActionOut, ActionReq } from "./u3";
+import * as autopilot from "./a1";
 import * as settings from "./u4settings";
 import * as strategy from "./u4strategy";
 import * as promotion from "./u5";
@@ -28,6 +29,8 @@ export const SPECS_U45: Record<string, { keys: string[]; confirm?: boolean; conf
   "promote-commit": { keys: ["stage_id"], confirm: true, confirmMode: true, klass: "promotion" },
   "promote-cancel": { keys: ["stage_id"], klass: "control" },
   demote: { keys: ["target"], confirm: true, klass: "emergency" },
+  // A1: switching the autopilot off is immediate, typed like kill.
+  "autopilot-off": { keys: [], confirm: true, klass: "emergency" },
 };
 
 export const LIMITS_U45: Record<string, [number, number]> = { settings: [10, 600], secrets: [5, 3600], restart: [3, 3600], promotion: [6, 3600] };
@@ -45,7 +48,7 @@ export const defWithCreatedU4 = strategy.defWithCreated;
 
 /** Runs a U4/U5 action after the U3 checks passed (identity, body keys, confirm, idempotency). */
 export function runU45(req: ActionReq, def: ProfileDef, actionId: string): ActionOut | null {
-  return settings.run(req, def, actionId) ?? strategy.run(req, def, actionId) ?? promotion.run(req, def, actionId);
+  return settings.run(req, def, actionId) ?? strategy.run(req, def, actionId) ?? promotion.run(req, def, actionId) ?? autopilot.run(req, def, actionId);
 }
 
 export function auditU45(profile: string): AuditEvent[] {
@@ -63,6 +66,10 @@ export function resetU45(): void {
   settings.reset();
   strategy.reset();
   promotion.reset();
+  autopilot.reset();
 }
+
+/** A1 `GET autopilot` (needs the cookies: `taos_mock_autopilot` forces a state). */
+export const readA1 = autopilot.read;
 
 export const U45_AUDIT_KINDS = ["promotion", "settings_change", "strategy_version"];

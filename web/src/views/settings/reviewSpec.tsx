@@ -4,9 +4,12 @@ import { apiU4 } from "../../api/endpointsU4";
 import type { ActionResult } from "../../api/typesU3";
 import type { AppliedChange, Settings } from "../../api/typesU4";
 import { fmt } from "../../i18n";
+import { a1 } from "../../i18n/a1";
 import { fieldLabel, u4 } from "../../i18n/u4settings";
 import { groupDiff, valueText, type DiffRow, type Patch } from "../../lib/settings";
 import { fmtDateTime } from "../../lib/time";
+import { AUTOPILOT_ENABLED, enablesAutopilot } from "../../lib/autopilot";
+import { AutopilotReviewWarning } from "./AutopilotDanger";
 import { asMode, baseFacts, settingsInvalidate, short } from "./common";
 
 const r = u4.review;
@@ -46,8 +49,10 @@ export function ReviewDetail({ settings, patch }: { settings: Settings; patch: P
   const g = groupDiff(patch.rows);
   const delayMin = Math.round(settings.loosen_delay_s / 60);
   const anyStaged = patch.rows.some((x) => x.staged);
+  const enabling = enablesAutopilot(patch.changes, patch.rows.find((x) => x.path === AUTOPILOT_ENABLED)?.old);
   return (
     <div>
+      {enabling ? <AutopilotReviewWarning mode={asMode(settings.mode)} /> : null}
       <Group title={r.tightens} rows={g.tightens} tone="text-profit" delayMin={delayMin} />
       <Group title={r.loosens} rows={g.loosens} tone="text-warn" delayMin={delayMin} />
       <Group title={r.neutral} rows={g.neutral} tone="text-info" delayMin={delayMin} />
@@ -101,6 +106,7 @@ interface Args {
 export function applySpec({ profile, settings, patch, onApplied, onFail }: Args): ActionSpec {
   const mode = asMode(settings.mode);
   const loosens = patch.rows.some((x) => x.direction === "loosens");
+  const enabling = enablesAutopilot(patch.changes, patch.rows.find((x) => x.path === AUTOPILOT_ENABLED)?.old);
   return {
     kind: "settings-apply",
     profile,
@@ -108,7 +114,11 @@ export function applySpec({ profile, settings, patch, onApplied, onFail }: Args)
     risk: loosens ? "increase" : "neutral",
     title: r.title,
     effect: fmt(r.effect, { hash: short(settings.file.file_hash) }),
-    facts: [...baseFacts(profile, mode), { label: "perubahan", value: String(patch.changes.length) }],
+    facts: [
+      ...baseFacts(profile, mode),
+      { label: "perubahan", value: String(patch.changes.length) },
+      ...(enabling ? [{ label: "autopilot", value: a1.settings.danger, tone: "danger" as const }] : []),
+    ],
     detail: <ReviewDetail settings={settings} patch={patch} />,
     confirmLabel: r.confirm,
     run: (a) => apiU4.settingsApply(profile, settings.file.file_hash, patch.changes, a),

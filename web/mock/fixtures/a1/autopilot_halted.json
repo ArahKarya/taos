@@ -1,0 +1,24 @@
+{
+  "ok": true,
+  "data": {
+    "state": "halted",
+    "reason": "daily loss 2.14% >= stop_on_daily_loss_pct 2",
+    "since": "2026-11-13T06:15:00Z",
+    "next_cycle_at": null,
+    "quota": { "actions_used": 0, "actions_max": 5, "backtests_used": 0, "backtests_max": 6 },
+    "decisions": [
+      {
+        "id": 12,
+        "cycle_id": "cyc-000040",
+        "at": "2026-11-13T00:00:00Z",
+        "action": "pause",
+        "strategy": "funding-carry",
+        "params": null,
+        "reason": "random-like recent trades",
+        "verdict": "failed",
+        "detail": "executor: daemon_unavailable"
+      }
+    ]
+  },
+  "meta": { "api_version": "1", "server_time": "2026-11-13T06:40:00Z" }
+}

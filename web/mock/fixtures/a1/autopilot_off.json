@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "data": {
+    "state": "off",
+    "reason": null,
+    "since": "2026-11-04T06:00:00Z",
+    "next_cycle_at": null,
+    "quota": { "actions_used": 0, "actions_max": 5, "backtests_used": 0, "backtests_max": 6 },
+    "decisions": []
+  },
+  "meta": { "api_version": "1", "server_time": "2026-11-13T06:40:00Z" }
+}

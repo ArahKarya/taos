@@ -1,0 +1,4 @@
+{
+  "ok": false,
+  "error": { "code": "refused", "message": "refused", "action_id": "a-2b3c4d5e6f7a8b9c", "result_code": "already_off" }
+}
