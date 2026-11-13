@@ -27,7 +27,9 @@ Catalogue (at most {MAX_ACTIONS} actions per cycle):
   stop.mult and stop.pct may only decrease. Each value may change by at most 50%. The change is
   saved as a new strategy version through the operator's editor path.
 - backtest {{strategy, mode: run|walkforward, days: 30..365, grid?, reason}}: grid (walk-forward
-  only) is up to 4 entries like "signals.0.fast=10,20", at most 12 combinations.
+  only) is up to 4 entries like "signals.0.fast=10,20", at most 12 combinations. Only one
+  backtest job can run at a time: propose at most one backtest per cycle, and none when
+  evidence.autopilot.backtest_slot_free is false.
 - hold {{reason}}: change nothing.
 Per-strategy cooldown and daily quotas apply (see evidence.autopilot). You cannot change risk
 limits, the allowlist, keys, the kill switch, the profile mode, venues or any configuration.

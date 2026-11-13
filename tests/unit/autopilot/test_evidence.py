@@ -176,3 +176,19 @@ def test_previous_decisions_drop_reasons() -> None:
 
     assert "PREVIOUS-LLM-REASON" not in text
     assert evidence["previous_decisions"][0]["params"] == {"stop.mult": 1}  # type: ignore[index]
+
+
+def test_a_running_backtest_job_marks_the_slot_busy() -> None:
+    paths = _profile()
+    _, idle = _prompt(paths)
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO backtest_jobs (id, strategy, mode, params, status, created_at)"
+            " VALUES ('bt-2', 'ema-trend', 'run', '{}', 'running', ?)",
+            (NOW.isoformat(),),
+        )
+    _, busy = _prompt(paths)
+
+    assert idle["autopilot"]["backtest_slot_free"] is True  # type: ignore[index]
+    assert busy["autopilot"]["backtest_slot_free"] is False  # type: ignore[index]
+    assert "one backtest" in SYSTEM
