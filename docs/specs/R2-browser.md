@@ -39,8 +39,10 @@ research:
     max_text_chars: 20000       # 2000..100000
 ```
 
-Host: nama domain persis, atau `*.domain.tld` (subdomain saja). Validasi Pydantic; agen/LLM tidak
-bisa mengubahnya (aturan #2). `taos doctor` melaporkan: kanal mati/hidup, chromium ditemukan
+Host: nama domain persis, atau `*.domain.tld` (subdomain saja). Wildcard di atas public suffix
+atau hosting bersama (`*.co.id`, `*.github.io`, `*.vercel.app`; daftar kecil di
+`taos/config/public_suffix.py`) ditolak; host persis di domain itu tetap boleh. Validasi Pydantic;
+agen/LLM tidak bisa mengubahnya (aturan #2). `taos doctor` melaporkan: kanal mati/hidup, chromium ditemukan
 atau tidak, allowlist kosong.
 
 ## 2. Transport: Chrome DevTools Protocol lewat pipe
@@ -48,7 +50,13 @@ atau tidak, allowlist kosong.
 Chromium dijalankan `--headless=new --remote-debugging-pipe --user-data-dir=<tmp baru>
 --no-first-run --no-default-browser-check --disable-gpu --disable-extensions
 --disable-background-networking --disable-sync --mute-audio`, ditambah `--no-sandbox` HANYA bila
-sandbox tidak tersedia (dicatat). CDP lewat fd 3 (perintah) / fd 4 (balasan), pesan JSON
+sandbox tidak tersedia (dicatat). Lapisan tambahan (review R2 M2): `--host-resolver-rules=MAP *
+~NOTFOUND, EXCLUDE 127.0.0.1` (Chromium tidak pernah me-resolve; nama dikirim ke proxy egress),
+`--disable-quic`, satu `--disable-features=` gabungan (NetworkPrediction, WebTransport,
+DnsOverHttps, MediaRouter, OptimizationHints, Translate), `--no-pings`,
+`--disable-domain-reliability`, `--disable-client-side-phishing-detection`, `--disable-breakpad`,
+`--disable-print-preview`, `--disable-notifications`, `--no-service-autorun`,
+`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`. CDP lewat fd 3 (perintah) / fd 4 (balasan), pesan JSON
 diakhiri NUL. Tidak membuka port TCP. Klien CDP kecil buatan sendiri (id per perintah, event
 diantre, tenggat per balasan).
 
@@ -56,7 +64,9 @@ Penjaga jaringan: domain `Fetch` dengan pola semua request; untuk tiap `requestP
 - metode bukan GET/HEAD → `failRequest(BlockedByClient)`;
 - skema bukan http/https (kecuali `data:`/`blob:` sub-sumber) → blokir;
 - dokumen utama (`resourceType == Document` di frame utama) host tidak di allowlist → blokir;
-- host meresolusi ke alamat terlarang (§0.2) → blokir;
+- host meresolusi ke alamat terlarang (§0.2) → blokir. Hanya dokumen frame utama yang di-resolve
+  di sini (thread pekerja, tenggat 3 s, lewat tenggat = blokir, maks 200 nama unik per sesi);
+  sub-sumber hanya dicek skema + literal IP + nama lokal, namanya di-resolve proxy egress;
 - selain itu `continueRequest`. Unduhan dimatikan (`Browser.setDownloadBehavior deny`).
 
 ## 3. Snapshot dan tabel elemen

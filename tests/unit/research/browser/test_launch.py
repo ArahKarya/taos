@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from taos.research.browser import launch
 from taos.research.browser.launch import (
     BrowserProcess,
     browser_slot,
@@ -85,6 +86,48 @@ def test_all_traffic_goes_through_the_egress_proxy_including_loopback(tmp_path: 
     assert not any(a.startswith("--proxy-pac-url") for a in args)
 
 
+DEFENCE_FLAGS = (
+    "--disable-quic", "--no-pings", "--disable-domain-reliability",
+    "--disable-client-side-phishing-detection", "--disable-breakpad", "--disable-print-preview",
+    "--disable-notifications", "--no-service-autorun",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+)  # fmt: skip
+DISABLED_FEATURES = (
+    "NetworkPrediction", "WebTransport", "DnsOverHttps", "MediaRouter", "OptimizationHints",
+    "Translate",
+)  # fmt: skip
+
+
+def _features(args: list[str]) -> list[str]:
+    flags = [a for a in args if a.startswith("--disable-features=")]
+    assert len(flags) == 1, flags  # Chromium hanya memakai kemunculan terakhir
+    return flags[0].removeprefix("--disable-features=").split(",")
+
+
+def test_defence_in_depth_flags_are_set(tmp_path: Path) -> None:
+    # Review R2 M2: lapisan tambahan di Chromium sendiri, di luar proxy dan Fetch.
+    args = chromium_args(tmp_path, no_sandbox=False, proxy_port=43210)
+
+    for flag in DEFENCE_FLAGS:
+        assert flag in args
+    assert "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1" in args
+    assert set(DISABLED_FEATURES) <= set(_features(args))
+    # Flag yang tidak dikenal Chromium (bukan bentuk `--force-...`) tidak dipakai.
+    assert not any(a.startswith("--webrtc-ip-handling-policy") for a in args)
+
+
+def test_extra_disable_features_are_merged_into_one_flag(tmp_path: Path) -> None:
+    args = chromium_args(
+        tmp_path, no_sandbox=False, proxy_port=1,
+        extra=("--disable-features=Foo,Translate", "--mute-audio"),
+    )  # fmt: skip
+
+    features = _features(args)
+    assert "Foo" in features
+    assert set(DISABLED_FEATURES) <= set(features)
+    assert len(features) == len(set(features))
+
+
 def test_pipe_fds_3_and_4_reach_the_child(tmp_path: Path) -> None:
     # fd 3 = perintah ke browser, fd 4 = balasan dari browser (kontrak §2).
     binary = _script(
@@ -116,6 +159,40 @@ def test_stop_kills_the_whole_process_group_and_deletes_the_profile(tmp_path: Pa
     assert _gone(process.pid)
     assert _gone(child), "helper process of the browser survived"
     assert not profile.exists()
+
+
+class KillRecorder:
+    """Membungkus os.killpg asli dan mencatat hasil tiap panggilan."""
+
+    def __init__(self) -> None:
+        self.real = os.killpg
+        self.results: list[str] = []
+
+    def __call__(self, pgid: int, sig: int) -> None:
+        try:
+            self.real(pgid, sig)
+        except ProcessLookupError:
+            self.results.append("gone")
+            raise
+        self.results.append("ok")
+
+
+@pytest.mark.parametrize("body", ["exit 0\n", "exec sleep 300\n"])
+def test_stop_never_signals_the_group_again_after_it_is_gone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, body: str
+) -> None:
+    # Review R2 L4: setelah ESRCH, pgid bisa dipakai ulang proses lain; jangan kirim sinyal lagi.
+    process = BrowserProcess.start(_script(tmp_path, body), extra_args=(), nice=False)
+    if body.startswith("exit"):
+        process.process.wait(timeout=5)  # pemimpin sudah dipanen, grup kosong
+    recorder = KillRecorder()
+    monkeypatch.setattr(launch.os, "killpg", recorder)
+
+    process.stop()
+
+    assert "gone" in recorder.results or body.startswith("exec")
+    if "gone" in recorder.results:
+        assert recorder.results[recorder.results.index("gone") + 1 :] == []
 
 
 def test_stop_is_idempotent(tmp_path: Path) -> None:

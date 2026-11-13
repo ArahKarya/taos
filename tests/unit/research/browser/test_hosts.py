@@ -1,5 +1,8 @@
 """B65 §0.2: allowlist host dokumen dan penjaga alamat setelah resolusi DNS."""
 
+import contextlib
+import threading
+import time
 from collections.abc import Iterable
 
 import pytest
@@ -82,7 +85,7 @@ def test_empty_allowlist_allows_nothing() -> None:
 @pytest.mark.parametrize(
     "host",
     ["100.64.0.1", "100.127.255.254", "::1", "fd00::1", "169.254.169.254", "127.0.0.1",
-     "10.0.0.1", "192.168.1.1", "172.16.0.1", "0.0.0.0",  # noqa: S104 "fe80::1", "::ffff:127.0.0.1",
+     "10.0.0.1", "192.168.1.1", "172.16.0.1", "0.0.0.0", "fe80::1", "::ffff:127.0.0.1",  # noqa: S104
      "fd7a:115c:a1e0::1", "2130706433", "0x7f.1"],
 )  # fmt: skip
 def test_guard_blocks_non_public_literals(host: str) -> None:
@@ -212,13 +215,135 @@ def test_subresources_may_come_from_other_public_hosts_but_never_private() -> No
     blocked = (
         "http://169.254.169.254/latest/meta-data/",
         "http://[::1]/x",
-        "https://tailnet.example.net/",
         "http://100.64.0.1/",
+        "http://localhost/",
+        "https://cdn.example.net:8443/",
         "file:///etc/hosts",
     )
     for url in blocked:
         with pytest.raises(ResearchError):
             policy.check_subresource(url)
+
+
+def test_subresource_check_never_resolves_names() -> None:
+    # Review R2 M1: lapisan CDP tidak boleh me-resolve (getaddrinfo memblokir loop event);
+    # nama sub-sumber diperiksa proxy egress saat koneksi dibuka.
+    asked: list[str] = []
+
+    def spy(host: str) -> Iterable[str]:
+        asked.append(host)
+        return ["10.0.0.1"]
+
+    policy = UrlPolicy(parse_allowlist(["www.binance.com"]), AddressGuard(spy))
+    policy.check_subresource("https://tailnet.example.net/x.js")
+
+    assert asked == []
+
+
+# --- resolusi bertenggat dan berbatas (review R2 M1/L7) ----------------------------------------
+
+
+def _sleepy(seconds: float, fast: dict[str, str] | None = None):
+    table = fast or {}
+
+    def resolve(host: str) -> Iterable[str]:
+        if host in table:
+            return [table[host]]
+        time.sleep(seconds)
+        return ["93.184.216.34"]
+
+    return resolve
+
+
+def test_slow_dns_is_blocked_after_the_deadline_and_cached_negative() -> None:
+    guard = AddressGuard(_sleepy(5.0), resolve_timeout_s=0.3)
+
+    start = time.monotonic()
+    with pytest.raises(ResearchError, match="blocked address"):
+        guard.vet("slow.example.net", 443)
+    first = time.monotonic() - start
+    start = time.monotonic()
+    with pytest.raises(ResearchError, match="blocked address"):
+        guard.vet("slow.example.net", 443)
+
+    assert first < 1.5
+    assert time.monotonic() - start < 0.1  # cache negatif: tidak menunggu lagi
+
+
+def test_slow_name_does_not_hold_up_other_names() -> None:
+    guard = AddressGuard(_sleepy(3.0, {"fast.example.net": "93.184.216.40"}),
+                         resolve_timeout_s=2.0)  # fmt: skip
+    slow = threading.Thread(target=lambda: _quiet(guard, "slow.example.net"), daemon=True)
+    slow.start()
+    time.sleep(0.1)
+
+    start = time.monotonic()
+    assert guard.vet("fast.example.net", 443) == "93.184.216.40"
+    assert time.monotonic() - start < 0.5  # tidak ada kunci global selama resolusi
+    slow.join(5)
+
+
+def _quiet(guard: AddressGuard, host: str) -> None:
+    with contextlib.suppress(ResearchError):
+        guard.vet(host, 443)
+
+
+def test_concurrent_lookups_of_one_name_resolve_once() -> None:
+    calls: list[str] = []
+
+    def slow(host: str) -> Iterable[str]:
+        calls.append(host)
+        time.sleep(0.3)
+        return ["93.184.216.34"]
+
+    guard = AddressGuard(slow)
+    threads = [threading.Thread(target=guard.vet, args=("same.example.net", 443)) for _ in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(5)
+
+    assert calls == ["same.example.net"]
+
+
+def test_unique_hosts_per_session_are_capped() -> None:
+    calls: list[str] = []
+
+    def counting(host: str) -> Iterable[str]:
+        calls.append(host)
+        return ["93.184.216.34"]
+
+    guard = AddressGuard(counting, max_hosts=3)
+    for n in range(3):
+        guard.vet(f"h{n}.example.net", 443)
+    with pytest.raises(ResearchError, match="blocked address"):
+        guard.vet("h3.example.net", 443)
+    guard.vet("h0.example.net", 443)  # yang sudah di-cache tetap jalan
+
+    assert len(calls) == 3
+    assert guard.cached_hosts() <= 3
+
+
+def test_literal_addresses_do_not_count_against_the_host_cap() -> None:
+    guard = AddressGuard(PUBLIC, max_hosts=1)
+    for n in range(1, 20):
+        guard.vet(f"93.184.216.{n}", 443)
+
+    guard.vet("www.binance.com", 443)
+
+
+# --- alamat milik mesin sendiri (review R2 L6) -------------------------------------------------
+
+
+def test_own_interface_addresses_are_denied_even_when_public() -> None:
+    guard = AddressGuard(PUBLIC, own_addresses=frozenset({"93.184.216.34"}))
+
+    for host in ("www.binance.com", "93.184.216.34"):
+        with pytest.raises(ResearchError, match="this machine"):
+            guard.vet(host, 443)
+    assert guard.vet("binance.com", 443) == "93.184.216.35"
+    with pytest.raises(ResearchError, match="this machine"):
+        UrlPolicy(parse_allowlist([]), guard).check_subresource("https://93.184.216.34/x")
 
 
 def test_host_allowlist_can_be_built_directly_for_tests() -> None:

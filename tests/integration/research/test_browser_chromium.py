@@ -1,11 +1,11 @@
 """B65 §5: integrasi dengan Chromium sungguhan; dilewati bila tidak ada browser.
 
 Halaman disajikan server HTTP lokal di 127.0.0.1 dengan nama `page.test`. Nama itu hanya dikenal
-resolver penjaga TAOS (bukan DNS Chromium: `--host-resolver-rules` membuat semua nama gagal di
-Chromium), jadi halaman yang terbuka membuktikan Chromium tidak me-resolve sendiri dan semua lalu
-lintas lewat proxy egress. Alamat non-publik HANYA bisa dipakai lewat izin test eksplisit untuk
-SATU titik akhir (alamat, port) server halaman; port loopback lain (WebSocket, gambar) tetap
-ditolak. Penjaga alamat privat tanpa izin diuji di tests/unit/research/browser.
+resolver penjaga TAOS (bukan DNS Chromium: `--host-resolver-rules` bawaan peluncur membuat semua
+nama gagal di Chromium), jadi halaman yang terbuka membuktikan Chromium tidak me-resolve sendiri
+dan semua lalu lintas lewat proxy egress. Alamat non-publik HANYA bisa dipakai lewat izin test
+eksplisit untuk SATU titik akhir (alamat, port) server halaman; port loopback lain (WebSocket,
+gambar) tetap ditolak. Penjaga alamat privat tanpa izin diuji di tests/unit/research/browser.
 """
 
 import fcntl
@@ -21,7 +21,12 @@ from pathlib import Path
 import pytest
 
 from taos.research.browser.hosts import AddressGuard, HostAllowlist, UrlPolicy
-from taos.research.browser.launch import BrowserProcess, find_chromium
+from taos.research.browser.launch import (
+    HOST_RESOLVER_RULES,
+    BrowserProcess,
+    browser_slot,
+    find_chromium,
+)
 from taos.research.browser.proxy import EgressProxy
 from taos.research.browser.runner import Limits, chromium_factory
 from taos.research.browser.session import run_steps
@@ -30,7 +35,6 @@ from taos.research.errors import ResearchError
 
 CHROMIUM = find_chromium(os.environ.get("TAOS_TEST_CHROMIUM"))
 pytestmark = pytest.mark.skipif(CHROMIUM is None, reason="no Chromium/Chrome on this machine")
-OFFLINE = ("--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE 127.0.0.1",)
 
 INDEX = b"""<!doctype html><html><head><title>Listing board</title></head><body>
 <h1>Static heading</h1>
@@ -160,20 +164,29 @@ class Started:
         self.proxies.append(proxy)
 
 
+SLOW_DNS_S = 20.0  # jauh melebihi tenggat resolusi; tanpa tenggat sesi ikut tertahan
+
+
+def _resolve(host: str) -> Iterable[str]:
+    if host.startswith("slow"):
+        time.sleep(SLOW_DNS_S)
+    if host != "page.test":
+        raise OSError("unknown in test")
+    return ["127.0.0.1"]
+
+
 def _policy(site: Site) -> UrlPolicy:
     # Izin test eksplisit: satu titik akhir non-publik (server halaman) dan nama `page.test`.
-    def resolve(host: str) -> Iterable[str]:
-        if host != "page.test":
-            raise OSError("unknown in test")
-        return ["127.0.0.1"]
-
-    guard = AddressGuard(resolve, allowed_endpoints=frozenset({("127.0.0.1", site.port)}))
-    return UrlPolicy(HostAllowlist(frozenset({"page.test"}), frozenset()), guard)
+    guard = AddressGuard(
+        _resolve, allowed_endpoints=frozenset({("127.0.0.1", site.port)}), resolve_timeout_s=1.0
+    )
+    hosts = frozenset({"page.test", "slowdoc.test"})
+    return UrlPolicy(HostAllowlist(hosts, frozenset()), guard)
 
 
 def _run(site: Site, steps: list[dict[str, object]], started: Started, session_s: float = 45.0):
     policy = _policy(site)
-    factory = chromium_factory(CHROMIUM, extra_args=OFFLINE, on_start=started)
+    factory = chromium_factory(CHROMIUM, on_start=started)  # flag bawaan saja, tanpa tambahan
     with factory(policy, Limits(30.0, session_s)) as driver:
         return run_steps(parse_steps(steps), driver, policy, text_limit=20_000)
 
@@ -261,6 +274,22 @@ def test_session_timeout_kills_the_browser(site: Site, tmp_path: Path) -> None:
     _assert_cleaned_up(started)
 
 
+def test_launch_flags_keep_the_proxy_and_proxied_names_working(site: Site) -> None:
+    # Review R2 M2: flag berlapis (host-resolver-rules, QUIC mati, satu --disable-features) tidak
+    # memutus proxy di 127.0.0.1 maupun nama yang dikirim Chromium ke proxy.
+    started = Started()
+
+    items = _run(site, [{"action": "open", "url": f"{site.base}/next.html"}], started)
+
+    argv = started.processes[0].process.args
+    assert isinstance(argv, list)
+    assert HOST_RESOLVER_RULES in argv
+    assert "--disable-quic" in argv
+    assert sum(str(a).startswith("--disable-features=") for a in argv) == 1
+    assert items[0].title == "Second"
+    _assert_cleaned_up(started)
+
+
 def test_chromium_never_resolves_names_itself(site: Site) -> None:
     # `page.test` gagal di resolver Chromium (host-resolver-rules) dan hanya dikenal penjaga:
     # halaman terbuka = nama tujuan di-resolve proxy, ke alamat yang sudah dicek.
@@ -291,4 +320,40 @@ def test_websocket_and_images_to_private_addresses_never_arrive(site: Site) -> N
     assert img.hits == 0, "image reached a loopback port outside the allowance"
     refused = " ".join(started.proxies[0].refused)
     assert "127.0.0.1" in refused  # WebSocket lewat proxy dan ditolak di sana
+    _assert_cleaned_up(started)
+
+
+SLOW = b"""<!doctype html><title>Slow</title><p>slow page</p>
+<img src="http://slow.test/pixel.png"><script src="https://slow2.test/x.js"></script>"""
+
+
+def test_slow_dns_for_subresources_does_not_stall_the_session(site: Site) -> None:
+    # Review R2 M1: lapisan CDP tidak me-resolve; proxy me-resolve dengan tenggat.
+    site.pages["/slow.html"] = SLOW
+    started = Started()
+
+    start = time.monotonic()
+    items = _run(site, [{"action": "open", "url": f"{site.base}/slow.html"}], started)
+    elapsed = time.monotonic() - start
+
+    assert items[0].title == "Slow"
+    assert elapsed < SLOW_DNS_S / 2
+    assert any("did not resolve in time" in r for r in started.proxies[0].refused)
+    with browser_slot():  # slot sudah dilepas
+        pass
+    _assert_cleaned_up(started)
+
+
+def test_slow_dns_for_the_main_document_is_blocked_within_the_deadline(site: Site) -> None:
+    started = Started()
+
+    start = time.monotonic()
+    with pytest.raises(ResearchError, match="did not resolve in time"):
+        _run(site, [{"action": "open", "url": f"http://slowdoc.test:{site.port}/next.html"}],
+             started)  # fmt: skip
+    elapsed = time.monotonic() - start
+
+    assert elapsed < SLOW_DNS_S / 2
+    with browser_slot():
+        pass
     _assert_cleaned_up(started)

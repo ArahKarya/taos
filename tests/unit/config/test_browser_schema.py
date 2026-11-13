@@ -33,6 +33,37 @@ def test_free_wildcards_ips_and_urls_are_rejected(host: str) -> None:
 
 
 @pytest.mark.parametrize(
+    "host",
+    ["*.co.uk", "*.com.au", "*.co.id", "*.or.id", "*.ac.id", "*.go.id", "*.web.id", "*.my.id",
+     "*.co.jp", "*.com.br", "*.com.sg", "*.github.io", "*.githubusercontent.com", "*.pages.dev",
+     "*.vercel.app", "*.netlify.app", "*.herokuapp.com", "*.web.app", "*.firebaseapp.com",
+     "*.appspot.com", "*.blogspot.com", "*.workers.dev", "*.cloudfront.net", "*.s3.amazonaws.com",
+     "*.azurewebsites.net", "*.glitch.me", "*.repl.co", "*.onrender.com", "*.fly.dev",
+     "*.ngrok.io", "*.ngrok-free.app", "*.trycloudflare.com", "*.GitHub.IO."],
+)  # fmt: skip
+def test_wildcards_over_public_suffixes_and_shared_hosting_are_rejected(host: str) -> None:
+    # Review R2 M3: `*.github.io` = semua situs pengguna GitHub, bukan satu situs.
+    with pytest.raises(ValidationError, match=r"public suffix|shared"):
+        _browser(hosts=[host])
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["tokocrypto.co.id", "www.bbc.co.uk", "binance.github.io", "*.binance.github.io",
+     "my-app.vercel.app", "*.tokocrypto.co.id", "*.example.com.au"],
+)  # fmt: skip
+def test_exact_hosts_and_deeper_wildcards_on_those_domains_stay_allowed(host: str) -> None:
+    assert _browser(hosts=[host]).research.browser.hosts == (host,)
+
+
+def test_hosts_field_description_documents_the_suffix_rule() -> None:
+    from taos.config.browser_schema import BrowserChannelConfig  # noqa: PLC0415
+
+    description = BrowserChannelConfig.model_fields["hosts"].description or ""
+    assert "public suffix" in description
+
+
+@pytest.mark.parametrize(
     ("field", "value"),
     [("action_timeout_s", 4), ("action_timeout_s", 61), ("session_timeout_s", 9),
      ("session_timeout_s", 301), ("max_text_chars", 1999), ("max_text_chars", 100001),

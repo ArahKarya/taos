@@ -1,9 +1,10 @@
 """Allowlist host dokumen dan penjaga alamat (B65 §0.2).
 
 - Dokumen utama hanya dari host di `research.browser.hosts` (persis atau `*.domain`).
-- Setiap request (dokumen maupun sub-sumber) ditolak bila host-nya literal IP non-global atau
-  nama yang resolve ke alamat privat/loopback/link-local/CGNAT 100.64/10/metadata. Semua alamat
-  hasil resolve harus global: satu alamat privat cukup untuk menolak.
+- Setiap request (dokumen maupun sub-sumber) ditolak bila host-nya literal IP non-global, alamat
+  mesin ini, atau nama lokal. Nama dokumen utama juga di-resolve (bertenggat); nama sub-sumber
+  di-resolve proxy egress saat koneksi dibuka, bukan di loop CDP. Semua alamat hasil resolve
+  harus global: satu alamat privat cukup untuk menolak.
 - Hanya port standar http/https: port lain bisa menjangkau layanan host sendiri lewat IP publik.
 
 Izin titik akhir (alamat, port) persis hanya ada sebagai argumen konstruktor (test integrasi dengan
@@ -13,12 +14,13 @@ server lokal, rehearsal); config tidak bisa mengisinya.
 import ipaddress
 import re
 import socket
-import threading
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit, urlunsplit
 
 from taos.config.browser_schema import host_entry
+from taos.research.browser.localaddrs import interface_addresses
+from taos.research.browser.resolve import MAX_HOSTS, RESOLVE_TIMEOUT_S, BoundedResolver, blocked
 from taos.research.errors import ResearchError
 from taos.research.urls import Resolver, is_local_name, is_public_address, literal_address
 
@@ -59,13 +61,8 @@ def parse_allowlist(entries: Iterable[str]) -> HostAllowlist:
     return HostAllowlist(frozenset(exact), frozenset(suffixes))
 
 
-def _blocked(host: str, why: str) -> ResearchError:
-    return ResearchError("invalid_input", f"blocked address: {host} {why}")
-
-
 STANDARD_PORTS = frozenset({80, 443})
 Endpoint = tuple[str, int]
-Address = ipaddress.IPv4Address | ipaddress.IPv6Address
 
 
 @dataclass
@@ -73,66 +70,89 @@ class AddressGuard:
     """Penjaga alamat setelah resolusi DNS.
 
     Nama di-resolve SEKALI per sesi; alamat yang lolos di-cache dan dipakai proxy untuk koneksi
-    (tidak ada resolusi kedua, jadi DNS rebinding tidak bisa mengganti tujuan). Port selain 80/443
-    ditolak. `allowed_endpoints` hanya untuk test: pasangan (alamat, port) persis yang boleh
-    walaupun bukan publik; config tidak bisa mengisinya.
+    (tidak ada resolusi kedua, jadi DNS rebinding tidak bisa mengganti tujuan). Resolusi berjalan
+    di thread pekerja dengan tenggat dan tanpa kunci global (`resolve.BoundedResolver`); jumlah
+    nama unik per sesi dibatasi. Port selain 80/443 ditolak, begitu juga alamat antarmuka mesin
+    ini (`localaddrs`). `allowed_endpoints` hanya untuk test: pasangan (alamat, port) persis yang
+    boleh walaupun bukan publik; config tidak bisa mengisinya.
     """
 
     resolver: Resolver = _system_resolver
     allowed_endpoints: frozenset[Endpoint] = frozenset()
-    _cache: dict[str, ResearchError | tuple[str, ...]] = field(
-        default_factory=dict[str, "ResearchError | tuple[str, ...]"]
-    )
-    _lock: threading.Lock = field(default_factory=threading.Lock)
+    resolve_timeout_s: float = RESOLVE_TIMEOUT_S
+    max_hosts: int = MAX_HOSTS
+    own_addresses: frozenset[str] | None = None  # None = baca dari antarmuka mesin ini
+    _dns: BoundedResolver = field(init=False, repr=False)
+    _own: frozenset[str] = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._dns = BoundedResolver(
+            self.resolver, timeout_s=self.resolve_timeout_s, max_hosts=self.max_hosts
+        )
+        own = interface_addresses() if self.own_addresses is None else self.own_addresses
+        self._own = frozenset(str(ipaddress.ip_address(a)) for a in own)
 
     def vet(self, host: str, port: int | None = None) -> str:
-        """Alamat yang sudah diperiksa untuk (host, port), atau ResearchError."""
-        name = host.strip().lower().rstrip(".").strip("[]")
-        addresses = self._addresses(name)
-        for text in addresses:
-            if is_public_address(ipaddress.ip_address(text)):
-                continue
-            if port is None or (text, port) not in self.allowed_endpoints:
-                raise _blocked(name, "is not a public address")
-        nonstandard = port is not None and port not in STANDARD_PORTS
-        if nonstandard and (addresses[0], port) not in self.allowed_endpoints:
-            raise ResearchError("invalid_input", f"blocked port: {port} (only 80/443)")
+        """Alamat yang sudah diperiksa untuk (host, port), atau ResearchError. Bisa me-resolve."""
+        name = _name(host)
+        addresses = self._literal_or_none(name)
+        if addresses is None:
+            outcome = self._dns.lookup(name)
+            if isinstance(outcome, ResearchError):
+                raise outcome
+            addresses = outcome
+        self._check_addresses(name, addresses, port)
         return addresses[0]
 
     def check(self, host: str, port: int | None = None) -> None:
         self.vet(host, port)
 
-    def _addresses(self, name: str) -> tuple[str, ...]:
-        with self._lock:  # satu resolusi per host, juga saat proxy dan CDP bertanya bersamaan
-            if name not in self._cache:
-                self._cache[name] = self._resolve(name)
-            cached = self._cache[name]
-        if isinstance(cached, ResearchError):
-            raise cached
-        return cached
+    def check_without_dns(self, host: str, port: int | None = None) -> None:
+        """Pemeriksaan murah untuk lapisan CDP: literal IP dan nama lokal saja, tanpa resolusi.
 
-    def _resolve(self, name: str) -> ResearchError | tuple[str, ...]:
+        Nama publik diperiksa proxy egress saat koneksi dibuka (setiap koneksi lewat sana).
+        """
+        name = _name(host)
+        addresses = self._literal_or_none(name)
+        if addresses is not None:
+            self._check_addresses(name, addresses, port)
+            return
+        test_ports = {p for _a, p in self.allowed_endpoints}
+        if port is not None and port not in STANDARD_PORTS and port not in test_ports:
+            raise ResearchError("invalid_input", f"blocked port: {port} (only 80/443)")
+
+    def cached_hosts(self) -> int:
+        return self._dns.size
+
+    def _literal_or_none(self, name: str) -> tuple[str, ...] | None:
         if not name or "%" in name:
-            return _blocked(name or "?", "is empty or has a zone id")
+            raise blocked(name or "?", "is empty or has a zone id")
         try:
             literal = literal_address(name)
         except ResearchError:
-            return _blocked(name, "is a malformed IP address")
+            raise blocked(name, "is a malformed IP address") from None
         if literal is not None:
             return (str(literal),)
         if is_local_name(name):
-            return _blocked(name, "is a local or internal name")
-        return self._lookup(name)
+            raise blocked(name, "is a local or internal name")
+        return None
 
-    def _lookup(self, name: str) -> ResearchError | tuple[str, ...]:
-        try:
-            found = [a.split("%", 1)[0] for a in self.resolver(name)]
-            addresses = tuple(dict.fromkeys(str(ipaddress.ip_address(a)) for a in found))
-        except (OSError, ValueError):
-            return ResearchError("upstream_error", f"cannot resolve {name}")
-        if not addresses:
-            return ResearchError("upstream_error", f"cannot resolve {name}")
-        return addresses
+    def _check_addresses(self, name: str, addresses: tuple[str, ...], port: int | None) -> None:
+        for text in addresses:
+            allowed = port is not None and (text, port) in self.allowed_endpoints
+            if allowed:
+                continue
+            if text in self._own:
+                raise blocked(name, "is an address of this machine")
+            if not is_public_address(ipaddress.ip_address(text)):
+                raise blocked(name, "is not a public address")
+        nonstandard = port is not None and port not in STANDARD_PORTS
+        if nonstandard and (addresses[0], port) not in self.allowed_endpoints:
+            raise ResearchError("invalid_input", f"blocked port: {port} (only 80/443)")
+
+
+def _name(host: str) -> str:
+    return host.strip().lower().rstrip(".").strip("[]")
 
 
 @dataclass(frozen=True)
@@ -152,12 +172,16 @@ class UrlPolicy:
         return normalized
 
     def check_subresource(self, url: str) -> None:
-        """Sub-sumber boleh dari host publik mana pun; `data:`/`blob:` tidak menyentuh jaringan."""
+        """Sub-sumber boleh dari host publik mana pun; `data:`/`blob:` tidak menyentuh jaringan.
+
+        Tanpa DNS (review R2 M1): ini berjalan di loop event CDP, dan getaddrinfo yang lambat
+        akan menahan seluruh sesi. Nama diperiksa proxy egress, yang dilewati semua koneksi.
+        """
         scheme = url.split(":", 1)[0].lower() if ":" in url else ""
         if scheme in _INLINE_SCHEMES:
             return
         _normalized, host, port = _parse(url)
-        self.guard.check(host, port)
+        self.guard.check_without_dns(host, port)
 
 
 def _parse(url: str) -> tuple[str, str, int]:

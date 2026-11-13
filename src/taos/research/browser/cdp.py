@@ -1,7 +1,8 @@
 """Klien Chrome DevTools Protocol kecil lewat pipe (B65 §2): tanpa port TCP, tanpa dependensi.
 
 Bingkai: satu pesan JSON diakhiri NUL; TAOS menulis ke fd 3 browser dan membaca fd 4-nya.
-Semua pembacaan memakai `select` dengan tenggat, jadi browser yang macet tidak bisa menahan
+Semua pembacaan memakai `selectors` (bukan `select.select`, yang gagal untuk fd >= 1024) dengan
+tenggat, jadi browser yang macet tidak bisa menahan
 thread melewati anggaran. Event yang punya handler (mis. `Fetch.requestPaused`) langsung dilayani
 saat menunggu balasan apa pun; event lain diantre (dibatasi) untuk `wait_for`.
 """
@@ -9,7 +10,7 @@ saat menunggu balasan apa pun; event lain diantre (dibatasi) untuk `wait_for`.
 import contextlib
 import json
 import os
-import select
+import selectors
 import time
 from collections import deque
 from collections.abc import Callable, Mapping
@@ -45,8 +46,7 @@ class PipeTransport:
         end = self._clock() + _WRITE_TIMEOUT_S
         while data:
             left = end - self._clock()
-            _r, writable, _x = select.select([], [self._write_fd], [], max(0.0, left))
-            if not writable:
+            if not _ready(self._write_fd, selectors.EVENT_WRITE, max(0.0, left)):
                 raise ResearchError("timeout", "browser is not reading its command pipe")
             try:
                 written = os.write(self._write_fd, data)
@@ -63,8 +63,7 @@ class PipeTransport:
             left = end - self._clock()
             if left <= 0:
                 return None
-            readable, _w, _x = select.select([self._read_fd], [], [], left)
-            if readable:
+            if _ready(self._read_fd, selectors.EVENT_READ, left):
                 self._read_some()
         return self._ready.popleft()
 
@@ -90,6 +89,16 @@ class PipeTransport:
         for fd in (self._read_fd, self._write_fd):
             with contextlib.suppress(OSError):
                 os.close(fd)
+
+
+def _ready(fd: int, event: int, timeout_s: float) -> bool:
+    """Tunggu fd siap; fd yang sudah ditutup/tidak sah = pipe browser tertutup."""
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, event)
+            return bool(selector.select(timeout_s))
+    except (OSError, ValueError):
+        raise ResearchError("upstream_error", "browser pipe closed") from None
 
 
 def _decode(frame: bytes) -> Message:

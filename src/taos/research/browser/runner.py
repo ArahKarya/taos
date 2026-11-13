@@ -59,9 +59,9 @@ def chromium_factory(
             try:
                 port = proxy.start()
                 process = BrowserProcess.start(binary, extra_args=extra_args, proxy_port=port)
-                if on_start is not None:
-                    on_start(process, proxy)
                 with _watched(process, limits) as fired:
+                    if on_start is not None:  # di dalam `_watched`: gagal pun browser dihentikan
+                        on_start(process, proxy)
                     try:
                         yield _ready_driver(process, policy, limits, end)
                     except ResearchError as failure:
