@@ -17,9 +17,9 @@ import type { Mode } from "../../api/types";
 import type { Autopilot, AutopilotDecision } from "../../api/typesA1";
 import { useCurrentProfile } from "../../app/profile";
 import { fmt } from "../../i18n";
-import { a1, actionWord, quotaText, stateWord, verdictWord } from "../../i18n/a1";
+import { a1, actionWord, quotaText, stateText, stateWord, verdictWord } from "../../i18n/a1";
 import { u3 } from "../../i18n/u3";
-import { canTurnOff, decisionKey, paramLines, stateChip, verdictTag } from "../../lib/autopilot";
+import { canTurnOff, decisionKey, isSystemRow, paramLines, reasonText, stateChip, verdictTag } from "../../lib/autopilot";
 import { fmtDateTime } from "../../lib/time";
 import { ExpandList } from "../../ui/ExpandList";
 import { Meter } from "../../ui/Meter";
@@ -60,7 +60,7 @@ function Status({ ap }: { ap: Autopilot }) {
       <dt>{a1.stateLabel}</dt>
       <dd className="flex flex-wrap items-baseline gap-x-1">
         <StateChip state={ap.state} />
-        <span className={chip.tone === "danger" ? "text-loss" : "text-muted"}>{a1.stateText[ap.state] ?? ""}</span>
+        <span className={chip.tone === "danger" ? "text-loss" : "text-muted"}>{stateText(ap.state)}</span>
       </dd>
       {ap.reason ? (
         <>
@@ -100,15 +100,17 @@ function Quota({ ap }: { ap: Autopilot }) {
 const ROW = "flex flex-wrap gap-x-1 min-w-0 md:grid md:grid-cols-[17ch_10ch_minmax(8ch,18ch)_13ch_minmax(0,1fr)]";
 
 function Head({ d }: { d: AutopilotDecision }) {
+  // System rows (skip, halt, off, invalid_output, restart) are bookkeeping, not model proposals.
+  const system = isSystemRow(d);
   return (
-    <span className={ROW} data-testid="decision-row" data-verdict={d.verdict}>
+    <span className={`${ROW} ${system ? "text-muted" : ""}`} data-testid="decision-row" data-verdict={d.verdict} data-system={system ? "true" : undefined}>
       <span className="text-muted">{fmtDateTime(d.at)}</span>
-      <span className="text-bright">{actionWord(d.action)}</span>
+      <span className={system ? "italic text-muted" : "text-bright"}>{actionWord(d.action)}</span>
       <span className="min-w-0 truncate">{d.strategy ?? "-"}</span>
       <span>
-        <Tag kind={verdictTag(d.verdict)} label={verdictWord(d.verdict)} />
+        <Tag kind={system ? "skip" : verdictTag(d.verdict)} label={verdictWord(d.verdict)} />
       </span>
-      <span className="min-w-0 basis-full text-muted md:truncate">{d.reason}</span>
+      <span className="min-w-0 basis-full text-muted md:truncate">{reasonText(d)}</span>
     </span>
   );
 }
@@ -122,7 +124,7 @@ function Detail({ d }: { d: AutopilotDecision }) {
         {d.cycle_id} <span className="text-muted">· {a1.detail.id} {String(d.id)}</span>
       </dd>
       <dt>{a1.cols.reason}</dt>
-      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{d.reason}</dd>
+      <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{d.reason ?? "-"}</dd>
       <dt>{a1.detail.params}</dt>
       <dd>
         {lines.length === 0 ? (

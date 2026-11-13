@@ -5,6 +5,7 @@ Jawaban berbentuk sama dengan `tests/fixtures/ui_api/a1/*.json` (kunci dan tipe 
 """
 
 import json
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,9 @@ def _seed(r: Rig) -> AutopilotStore:
                           "strategy-activate: activated", "m", "a" * 64))  # fmt: skip
     store.record(Decision("ap-20261113T0600-3fa9c1", "skip", "skipped",
                           detail="pending_fees: 1 transaction fee(s) unbooked"))  # fmt: skip
+    store.record(Decision("ap-20261113T0600-3fa9c1", "restart", "applied",
+                          reason="apply tune ema-trend applied",
+                          detail="daemon-restart: restarting"))  # fmt: skip
     return store
 
 
@@ -95,3 +99,28 @@ def test_autopilot_read_works_before_the_first_run() -> None:
     assert data["state"] == "off"
     assert data["decisions"] == []
     assert data["quota"]["actions_max"] == 5
+
+
+def test_the_restart_system_row_is_in_the_fixture_and_the_read() -> None:
+    fixture = json.loads((FIXTURES / "autopilot.json").read_text(encoding="utf-8"))
+    actions = {d["action"] for d in fixture["data"]["decisions"]}
+    assert {"restart", "skip"} <= actions
+    with rig() as r:
+        _seed(r)
+        decisions = r.get("autopilot").json()["data"]["decisions"]
+    restart = next(d for d in decisions if d["action"] == "restart")
+    assert (restart["verdict"], restart["strategy"], restart["params"]) == ("applied", None, None)
+
+
+def test_settings_autopilot_fixture_is_the_real_field_table() -> None:
+    """Kontrak setelan web: grup `autopilot` dari handler `/settings` sungguhan (config bawaan).
+
+    `TAOS_WRITE_FIXTURES=1` menulis ulang fixture; salinannya di `web/mock/fixtures/a1/`.
+    """
+    with rig() as r:
+        sections = r.get("settings").json()["data"]["sections"]
+    group = next(s for s in sections if s["key"] == "autopilot")
+    path = FIXTURES / "settings_autopilot.json"
+    if os.environ.get("TAOS_WRITE_FIXTURES") == "1":
+        path.write_text(json.dumps(group, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert json.loads(path.read_text(encoding="utf-8")) == group

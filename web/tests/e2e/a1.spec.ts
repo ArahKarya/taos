@@ -32,7 +32,10 @@ for (const scheme of ["amber", "paper"]) {
     await first.focus();
     await page.keyboard.press("Enter");
     await expect(first).toHaveAttribute("aria-expanded", "true");
-    await expect(pane.getByTestId("decision-detail").first()).toContainText("signals.rsi.period = 16");
+    await expect(pane.getByTestId("decision-detail").first()).toContainText("daemon-restart: restarting");
+    const restartRow = pane.locator('[data-testid="decision-row"][data-system="true"]').first();
+    await expect(restartRow).toContainText("restart daemon");
+    await expect(pane.locator('[data-testid="decision-row"]:not([data-system])').first()).toContainText("tune");
     await noHorizontalOverflow(page);
     await pane.scrollIntoViewIfNeeded();
     await shot(page, `a1-panel-on-${scheme}`);

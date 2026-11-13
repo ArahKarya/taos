@@ -3,6 +3,7 @@
  * with its BERBAHAYA warning, and the `autopilot-off` action. Codes from the server (state,
  * action, verdict, result_code) are translated here with a fallback that shows the code.
  */
+import { lookup } from "../lib/autopilot";
 import { fmt } from "./index";
 
 export const a1 = {
@@ -44,6 +45,12 @@ export const a1 = {
     tune: "tune",
     backtest: "backtest",
     hold: "tahan",
+    // System rows (written by the autopilot itself, not proposed by the model).
+    skip: "siklus dilewati",
+    halt: "berhenti",
+    off: "dimatikan",
+    invalid_output: "output model ditolak",
+    restart: "restart daemon",
   } as Record<string, string>,
   verdicts: {
     applied: "DITERAPKAN",
@@ -94,22 +101,24 @@ export const a1 = {
   } as Record<string, string>,
 };
 
-/** `autopilot-off:<result_code>` of a successful action (merged into `u3.outcome`). */
+/**
+ * `autopilot-off:<result_code>` of a successful action (merged into `u3.outcome`). The server
+ * answers `turned_off` (was on or halted) or `already_off`; both are `200 done`.
+ */
 export const OUTCOMES_A1: Record<string, string> = {
-  "autopilot-off:off": "Autopilot dimatikan. Tidak ada siklus keputusan baru.",
   "autopilot-off:turned_off": "Autopilot dimatikan. Tidak ada siklus keputusan baru.",
-  "autopilot-off:stopped": "Autopilot dimatikan. Tidak ada siklus keputusan baru.",
   "autopilot-off:already_off": "Autopilot memang sudah mati; tidak ada yang berubah.",
-  "autopilot-off:not_running": "Autopilot memang tidak menyala; tidak ada yang berubah.",
 };
 
-/** `result_code` of a `409 refused` for `autopilot-off`. */
+/** `result_code` of a `409 refused` for `autopilot-off` (no executor on an older daemon). */
 export const REFUSED_A1: Record<string, string> = {
-  already_off: "Autopilot memang sudah mati; tidak ada yang berubah.",
-  autopilot_unavailable: "Autopilot belum tersedia di daemon ini.",
+  unavailable: "Autopilot belum tersedia di daemon ini.",
 };
 
-export const stateWord = (state: string): string => a1.state[state] ?? state.toUpperCase();
-export const actionWord = (action: string): string => a1.actionNames[action] ?? action;
-export const verdictWord = (verdict: string): string => a1.verdicts[verdict] ?? verdict.toUpperCase();
+const word = (table: Record<string, string>, code: unknown): string | undefined => lookup(table, code);
+
+export const stateWord = (state: string): string => word(a1.state, state) ?? String(state).toUpperCase();
+export const stateText = (state: string): string => word(a1.stateText, state) ?? "";
+export const actionWord = (action: string): string => word(a1.actionNames, action) ?? String(action);
+export const verdictWord = (verdict: string): string => word(a1.verdicts, verdict) ?? String(verdict).toUpperCase();
 export const quotaText = (used: number, max: number): string => fmt(a1.used, { used, max });

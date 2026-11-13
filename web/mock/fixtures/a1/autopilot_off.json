@@ -1,12 +1,19 @@
 {
   "ok": true,
   "data": {
-    "state": "off",
-    "reason": null,
-    "since": "2026-11-04T06:00:00Z",
-    "next_cycle_at": null,
-    "quota": { "actions_used": 0, "actions_max": 5, "backtests_used": 0, "backtests_max": 6 },
-    "decisions": []
+    "action_id": "a-9fa4dfbe5685a9d4",
+    "status": "done",
+    "result_code": "turned_off",
+    "replayed": false,
+    "result": {
+      "state": "off",
+      "previous": "on",
+      "since": "2026-11-13T07:02:13.118204Z",
+      "reason": "turned off from the web by alice@example.com"
+    }
   },
-  "meta": { "api_version": "1", "server_time": "2026-11-13T06:40:00Z" }
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-13T07:02:13Z"
+  }
 }

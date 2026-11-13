@@ -13,6 +13,17 @@
     },
     "decisions": [
       {
+        "id": 15,
+        "cycle_id": "ap-20261113T0600-3fa9c1",
+        "at": "2026-11-13T06:00:42.311907Z",
+        "action": "restart",
+        "strategy": null,
+        "params": null,
+        "reason": "apply tune ema-trend-4h applied",
+        "verdict": "applied",
+        "detail": "daemon-restart: restarting"
+      },
+      {
         "id": 14,
         "cycle_id": "ap-20261113T0600-3fa9c1",
         "at": "2026-11-13T06:00:41.906122Z",

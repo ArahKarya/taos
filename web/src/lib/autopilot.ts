@@ -24,9 +24,22 @@ export function stateChip(state: string): StateChip {
 
 const VERDICT_TAG: Record<string, TagKind> = { applied: "ok", rejected: "fail", skipped: "skip", failed: "danger" };
 
-export function verdictTag(verdict: string): TagKind {
-  return VERDICT_TAG[verdict] ?? "info";
+/** Own-key lookup: a server code like `constructor` must never resolve to a prototype member. */
+export function lookup<T>(table: Readonly<Record<string, T>>, key: unknown): T | undefined {
+  return typeof key === "string" && Object.hasOwn(table, key) ? table[key] : undefined;
 }
+
+export function verdictTag(verdict: string): TagKind {
+  return lookup(VERDICT_TAG, verdict) ?? "info";
+}
+
+/** Rows the autopilot writes itself (not proposals of the model): shown muted. */
+export const SYSTEM_ACTIONS: ReadonlySet<string> = new Set(["skip", "halt", "off", "invalid_output", "restart"]);
+
+export const isSystemRow = (d: Pick<AutopilotDecision, "action">): boolean => SYSTEM_ACTIONS.has(String(d.action));
+
+/** Text of the reason column: the model's reason, or for a system row its `detail`. */
+export const reasonText = (d: Pick<AutopilotDecision, "reason" | "detail">): string => d.reason ?? d.detail ?? "";
 
 /** The off button exists only while the autopilot runs (halted/off: nothing to switch off). */
 export const canTurnOff = (state: string): boolean => state === "on";

@@ -53,6 +53,11 @@ describe("Autopilot panel on Strategi", () => {
     const rows = p.getAllByTestId("decision-row");
     expect(new Set(rows.map((r) => r.dataset.verdict))).toEqual(new Set(["applied", "rejected", "skipped", "failed"]));
     expect(p.getAllByText("[DITOLAK]").length).toBeGreaterThan(0);
+    // System rows (restart, skip, invalid_output) are muted, labelled in Indonesian.
+    const system = rows.filter((r) => r.dataset.system === "true");
+    expect(system.map((r) => r.textContent ?? "").join(" ")).toMatch(/restart daemon.*output model ditolak.*siklus dilewati/);
+    for (const r of system) expect(r).toHaveClass("text-muted");
+    expect(rows.find((r) => /restart daemon/.test(r.textContent ?? ""))).toHaveTextContent("apply tune");
     const buttons = p.getAllByRole("button").map((b) => b.textContent ?? "");
     expect(buttons.filter((t) => /Matikan autopilot/.test(t))).toHaveLength(1);
     expect(buttons.some((t) => /jalankan|nyalakan|aktifkan autopilot/i.test(t))).toBe(false);
@@ -67,10 +72,12 @@ describe("Autopilot panel on Strategi", () => {
     await user.keyboard("{Enter}");
     expect(first).toHaveAttribute("aria-expanded", "true");
     const detail = p.getByTestId("decision-detail");
-    expect(detail).toHaveTextContent("signals.rsi.period = 16");
-    expect(detail).toHaveTextContent("cyc-000112");
+    expect(detail).toHaveTextContent("daemon-restart: restarting");
+    expect(detail).toHaveTextContent(/ap-\d{8}T\d{4}-/);
     await user.keyboard("j{Enter}");
-    expect(p.getAllByTestId("decision-detail")[1]).toHaveTextContent("sizing.pct may not increase");
+    expect(p.getAllByTestId("decision-detail")[1]).toHaveTextContent("signals.0.fast = 15");
+    await user.keyboard("j{Enter}");
+    expect(p.getAllByTestId("decision-detail")[2]).toHaveTextContent("sizing_up: sizing.pct may not increase");
   });
 
   it("HALTED: red chip with the reason, no off button", async () => {
@@ -79,7 +86,7 @@ describe("Autopilot panel on Strategi", () => {
     const chip = await p.findByTestId("autopilot-state");
     expect(chip).toHaveTextContent("HALTED");
     expect(chip).toHaveClass("tag-danger");
-    expect(p.getByTestId("autopilot-reason")).toHaveTextContent("daily loss 2.14%");
+    expect(p.getByTestId("autopilot-reason")).toHaveTextContent("daily_loss: daily loss 2.14%");
     expect(p.queryByRole("button", { name: /Matikan autopilot/ })).toBeNull();
   });
 

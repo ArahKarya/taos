@@ -5,7 +5,7 @@ import { fieldLabel, sectionTitle, unitText } from "../../src/i18n/u4settings";
 import { errorText, outcomeText } from "../../src/i18n/u3";
 import { ACTION_POLICY } from "../../src/lib/confirm";
 import { classify } from "../../src/lib/settings";
-import { canTurnOff, enablesAutopilot, hasDetail, paramLines, quotaPct, stateChip, verdictTag } from "../../src/lib/autopilot";
+import { canTurnOff, enablesAutopilot, hasDetail, isSystemRow, paramLines, quotaPct, reasonText, stateChip, verdictTag } from "../../src/lib/autopilot";
 
 describe("state chip", () => {
   it("OFF muted, ON amber, HALTED red; unknown is loud, never shown as off", () => {
@@ -38,6 +38,28 @@ describe("verdicts and actions", () => {
     expect(actionWord("hold")).toBe("tahan");
     expect(actionWord("teleport")).toBe("teleport");
   });
+
+  it("system rows have Indonesian labels and are told apart from model proposals", () => {
+    expect(actionWord("skip")).toBe("siklus dilewati");
+    expect(actionWord("halt")).toBe("berhenti");
+    expect(actionWord("off")).toBe("dimatikan");
+    expect(actionWord("invalid_output")).toBe("output model ditolak");
+    expect(actionWord("restart")).toBe("restart daemon");
+    for (const action of ["skip", "halt", "off", "invalid_output", "restart"]) expect(isSystemRow({ action })).toBe(true);
+    for (const action of ["activate", "pause", "tune", "backtest", "hold", "teleport"]) expect(isSystemRow({ action })).toBe(false);
+    expect(reasonText({ reason: null, detail: "pending_fees: 1" })).toBe("pending_fees: 1");
+    expect(reasonText({ reason: "why", detail: "x" })).toBe("why");
+    expect(reasonText({ reason: null, detail: null })).toBe("");
+  });
+
+  it("codes that name prototype members are shown verbatim, never as functions", () => {
+    for (const code of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+      expect(actionWord(code)).toBe(code);
+      expect(verdictWord(code)).toBe(code.toUpperCase());
+      expect(stateWord(code)).toBe(code.toUpperCase());
+      expect(verdictTag(code)).toBe("info");
+    }
+  });
 });
 
 describe("quota", () => {
@@ -69,7 +91,7 @@ describe("settings", () => {
   });
 
   it("autopilot.enabled (true_loosens): on loosens (staged on a running profile), off tightens", () => {
-    const field = { path: "autopilot.enabled", label: "x", kind: "bool", unit: null, min: null, max: null, choices: null, description: "", direction: "true_loosens", limit_kind: "autopilot", apply: "restart", value: false, default: false, in_file: true };
+    const field = { path: "autopilot.enabled", label: "x", kind: "bool", unit: null, min: null, max: null, choices: null, description: "", direction: "true_loosens", limit_kind: "risk", apply: "restart", value: false, default: false, in_file: true };
     expect(classify(field, true, true)[0]).toMatchObject({ direction: "loosens", staged: true });
     expect(classify({ ...field, value: true }, false, true)[0]).toMatchObject({ direction: "tightens", staged: false });
   });
@@ -94,6 +116,7 @@ describe("autopilot-off action", () => {
     expect(ACTION_POLICY["autopilot-off"]).toEqual({ risk: "reduce", typed: true, reason: false });
     expect(outcomeText("autopilot-off", "turned_off")).toContain("Autopilot dimatikan");
     expect(outcomeText("autopilot-off", "zzz")).toContain("zzz");
-    expect(errorText("refused", "already_off")).toContain("sudah mati");
+    expect(outcomeText("autopilot-off", "already_off")).toContain("sudah mati");
+    expect(errorText("refused", "unavailable")).toContain("belum tersedia");
   });
 });
