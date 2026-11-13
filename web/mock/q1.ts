@@ -19,14 +19,14 @@ function sig(status: Sig["status"], over: Partial<Sig> = {}): Sig {
     p_value: "0.002997",
     trials: 1,
     p_adjusted: "0.002997",
-    seed: 7342915520017,
+    seed: "7342915520017",
     notes: [],
   };
   return { ...base, ...over };
 }
 
 export const SIG_RANDOM = (trials = 7): Sig =>
-  sig("random_like", { trades: 18, episodes: 22, observed_pct: "3.42", random_median_pct: "2.95", random_p95_pct: "8.10", p_value: "0.3846", trials, p_adjusted: "0.9653", seed: 1129384756, notes: [noteTrials(trials)] });
+  sig("random_like", { trades: 18, episodes: 22, observed_pct: "3.42", random_median_pct: "2.95", random_p95_pct: "8.10", p_value: "0.3846", trials, p_adjusted: "0.9653", seed: "1129384756", notes: [noteTrials(trials)] });
 
 /** Backtest result blocks: `run`/`walkforward` get a test, sweep does not (spec §2). */
 export function backtestQ1(mode: string, odd: boolean, configs = 1): Record<string, unknown> {

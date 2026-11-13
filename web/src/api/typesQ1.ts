@@ -18,7 +18,8 @@ export interface Significance {
   p_value: string | null;
   trials: number;
   p_adjusted: string | null;
-  seed: number;
+  /** 64-bit integer as decimal digits (review M6): never parse it into a JS number. */
+  seed: string;
   notes: string[];
 }
 

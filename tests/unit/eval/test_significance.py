@@ -161,8 +161,16 @@ def test_to_dict_uses_strings() -> None:
     assert data["status"] == "strong"
     assert isinstance(data["p_value"], str)
     assert isinstance(data["observed_pct"], str)
-    assert data["seed"] == 9
+    assert data["seed"] == "9"
     assert data["runs"] == 100
+
+
+def test_seed_is_a_decimal_string_without_precision_loss() -> None:
+    """Review M6: seed 64-bit melebihi 2^53; sebagai angka JSON, JavaScript membulatkannya."""
+    big = 2**64 - 1
+    data = significance([], {}, runs=100, seed=big).to_dict()
+
+    assert data["seed"] == "18446744073709551615"
 
 
 def test_short_drift_in_falling_market_is_not_skill() -> None:

@@ -93,8 +93,8 @@ def test_walkforward_prices_cover_only_the_out_of_sample_period() -> None:
     start = data["windows"][0]["test"][0]
     end = data["windows"][-1]["test"][1]
     trades = data["significance"]["trades"] + data["significance"]["excluded"]
-    assert data["significance"]["seed"] == default_seed("tiny-breakout", "1.0.0", start, end,
-                                                        trades)  # fmt: skip
+    assert data["significance"]["seed"] == str(default_seed("tiny-breakout", "1.0.0", start, end,
+                                                            trades))  # fmt: skip
 
 
 def test_walkforward_records_a_trial_and_prints_the_line() -> None:
@@ -152,5 +152,5 @@ def test_cli_walkforward_and_sweep_no_record(monkeypatch: pytest.MonkeyPatch) ->
     assert walked.exit_code == 0, walked.output
     assert swept.exit_code == 0, swept.output
     sig = json.loads(walked.output)["significance"]
-    assert (sig["runs"], sig["seed"]) == (100, 3)
+    assert (sig["runs"], sig["seed"]) == (100, "3")
     assert _rows(paths) == []

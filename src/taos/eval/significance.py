@@ -23,6 +23,7 @@ from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Literal
 
 __all__ = [
+    "MAX_SEED",
     "MIN_EPISODES",
     "PriceSeries",
     "SigTrade",
@@ -43,6 +44,7 @@ DEFAULT_RUNS = 1000
 # Batas kerja (runs x trades): Monte Carlo bisa berjalan di proses daemon (evaluasi promosi) di Pi.
 # Di atas batas, runs dikurangi (tidak di bawah MIN_RUNS) dan dicatat; trade tidak dibuang.
 MAX_DRAWS = 2_000_000
+MAX_SEED = 2**64 - 1  # `default_seed` = 8 byte; seed lebih besar tidak bisa dilaporkan ulang
 STRONG = Decimal("0.01")
 SUGGESTIVE = Decimal("0.05")
 _ZERO = Decimal(0)
@@ -98,7 +100,8 @@ class Significance:
             "p_value": _prob(self.p_value),
             "trials": self.trials,
             "p_adjusted": _prob(self.p_adjusted),
-            "seed": self.seed,
+            # Review M6: seed 64-bit > 2^53; sebagai angka JSON, JavaScript membulatkannya.
+            "seed": str(self.seed),
             "notes": list(self.notes),
         }
 

@@ -17,6 +17,9 @@ MAX_CANDLES = 1000
 CACHE_LOCK_TIMEOUT_S = 1  # detik
 DEFAULT_CANDLES = 200
 _MAX_SYMBOL = 64
+# Review L1: tidak ada candle sebelum epoch; batas bawah ini juga menjaga `end - step*(limit+1)`
+# jauh dari `datetime.min` (OverflowError).
+EARLIEST_END = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _plain(value: Decimal) -> Decimal:
@@ -69,7 +72,11 @@ def _end(params: dict[str, object], now: datetime) -> datetime:
         found = None
     if found is None or found.tzinfo is None:
         raise ValueError("end must be an ISO time with a timezone")
-    return min(now, found.astimezone(UTC))
+    try:
+        utc = found.astimezone(UTC)
+    except OverflowError:  # tahun 1 / 9999 dengan offset: di luar rentang datetime
+        utc = EARLIEST_END if found.year < now.year else now
+    return max(EARLIEST_END, min(now, utc))
 
 
 def candles(

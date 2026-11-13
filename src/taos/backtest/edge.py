@@ -20,6 +20,7 @@ from taos.backtest.results import BacktestData, Trade
 from taos.eval.significance import (
     DEFAULT_RUNS,
     MAX_RUNS,
+    MAX_SEED,
     MIN_RUNS,
     PriceSeries,
     Significance,
@@ -53,8 +54,8 @@ class EdgeOptions:
     def __post_init__(self) -> None:
         if not MIN_RUNS <= self.runs <= MAX_RUNS:
             raise ValueError(f"--mc-runs must be between {MIN_RUNS} and {MAX_RUNS}")
-        if self.seed is not None and self.seed < 0:
-            raise ValueError("--seed must be zero or positive")
+        if self.seed is not None and not 0 <= self.seed <= MAX_SEED:
+            raise ValueError(f"--seed must be between 0 and {MAX_SEED}")
 
 
 @dataclass(frozen=True)

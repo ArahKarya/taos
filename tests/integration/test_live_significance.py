@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from taos.config.profile import ProfilePaths
+from taos.eval import live_significance
 from taos.eval.live_prices import DuckCandles, FirstAvailable, PricesUnavailable, RpcCandles
 from taos.eval.live_significance import (
     RECENT_TRADES,
@@ -24,6 +25,7 @@ from tests.integration.sigseed import (
     HOUR,
     NOW,
     SeedTrade,
+    _leg,  # pyright: ignore[reportPrivateUsage]
     alternating,
     make_sig_profile,
     seed_candles,
@@ -161,6 +163,85 @@ def test_other_strategies_and_open_trades_are_ignored(paths: ProfilePaths) -> No
         assert load_trades(conn, "other", fee_bps=D(10)).trades == ()
     finally:
         conn.close()
+
+
+def _extra_fill(paths: ProfilePaths, strategy: str | None, at: datetime, *,
+                parent: str | None = None, role: str = "close") -> None:  # fmt: skip
+    """Fill lain pada venue+simbol yang sama selama trade `momentum` terbuka (fee 7 USDT)."""
+    conn = db.open_database(paths.trades_db, "trades")
+    try:
+        with db.transaction(conn):
+            sid = None
+            if strategy is not None:
+                sid = f"st-{strategy}"
+                conn.execute("INSERT OR IGNORE INTO strategies VALUES (?, ?, '1.0.0', 'active', 0,"
+                             " 'operator', ?)", (sid, strategy, NOW.isoformat()))  # fmt: skip
+            order = _leg(conn, sid, "buy", role, D(100), (D(7), "USDT"), at)  # type: ignore[arg-type]
+            if parent is not None:
+                conn.execute("UPDATE orders SET parent_order_id = ? WHERE id = ?", (parent, order))
+    finally:
+        conn.close()
+
+
+def _entry_order(paths: ProfilePaths) -> str:
+    conn = _journal(paths)
+    try:
+        return str(conn.execute("SELECT entry_order_id FROM trades").fetchone()[0])
+    finally:
+        conn.close()
+
+
+def _only(paths: ProfilePaths) -> Any:
+    conn = _journal(paths)
+    try:
+        (only,) = load_trades(conn, "momentum", fee_bps=D(10)).trades
+    finally:
+        conn.close()
+    return only
+
+
+def test_overlapping_other_strategy_fill_is_not_charged_to_the_trade(paths: ProfilePaths) -> None:
+    """Review M3: fill strategi lain pada simbol yang sama tidak menggelembungkan biaya trade
+    (biaya besar = p anti-konservatif). Atribusinya ambigu -> asumsi fee venue + catatan."""
+    _seed(paths, [SeedTrade(0, hold=2)], 4)
+    _extra_fill(paths, "other", start_for(4) + HOUR + timedelta(minutes=59))
+
+    only = _only(paths)
+
+    assert only.assumed_cost
+    assert only.trade.cost == D("0.002")  # 2 fill x 10 bps, bukan 7 USDT fill strategi lain
+
+
+def test_child_stop_and_operator_close_belong_to_the_trade(paths: ProfilePaths) -> None:
+    _seed(paths, [SeedTrade(0, hold=2)], 4)
+    inside = start_for(4) + HOUR + timedelta(minutes=59)
+    _extra_fill(paths, None, inside, parent=_entry_order(paths), role="protective_stop")
+    _extra_fill(paths, None, inside + timedelta(minutes=1))  # operator/guardian: tanpa strategi
+
+    only = _only(paths)
+
+    assert not only.assumed_cost
+    assert only.trade.cost == (D("0.1") + D("0.1") + D(14)) / D(100)  # entry 100, exit 100
+
+
+def test_closed_trade_without_realized_pnl_is_skipped(paths: ProfilePaths) -> None:
+    """Review L4: baris rusak (CHECK dilewati) tidak boleh membuat evaluasi melempar."""
+    _seed(paths, [SeedTrade(0), SeedTrade(4)], 8)
+    conn = db.open_database(paths.trades_db, "trades")
+    try:
+        conn.execute("PRAGMA ignore_check_constraints = ON")
+        with db.transaction(conn):
+            conn.execute("UPDATE trades SET realized_pnl = NULL WHERE rowid ="
+                         " (SELECT MIN(rowid) FROM trades)")  # fmt: skip
+    finally:
+        conn.close()
+    conn = _journal(paths)
+    try:
+        found = load_trades(conn, "momentum", fee_bps=D(10))
+    finally:
+        conn.close()
+
+    assert len(found.trades) == 1
 
 
 # --- jendela, status, seed -----------------------------------------------------------------
@@ -402,3 +483,26 @@ def test_evaluate_unknown_strategy_has_no_windows(paths: ProfilePaths) -> None:
     result = evaluate("demo", "nope", now=NOW)
 
     assert (result.all, result.recent, result.trials) == (None, None, 1)
+
+
+def test_journal_read_is_capped_at_max_trades(
+    paths: ProfilePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review H1: kerja per evaluasi terbatas (bacaan journal x runs <= MAX_DRAWS di inti)."""
+    _seed(paths, spaced(5), 22)
+    monkeypatch.setattr(live_significance, "MAX_TRADES", 3)
+
+    conn = _journal(paths)
+    try:
+        found = load_trades(conn, "momentum", fee_bps=D(10))
+    finally:
+        conn.close()
+
+    assert len(found.trades) == 3
+    assert found.trades[-1].trade.entry_at > found.trades[0].trade.entry_at  # yang terbaru
+
+
+def test_default_trade_cap_keeps_the_monte_carlo_within_the_draw_budget() -> None:
+    from taos.eval.significance import MAX_DRAWS, MIN_RUNS  # noqa: PLC0415
+
+    assert live_significance.MAX_TRADES * MIN_RUNS <= MAX_DRAWS
