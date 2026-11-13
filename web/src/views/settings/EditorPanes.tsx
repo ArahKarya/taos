@@ -8,6 +8,9 @@ import { fmt } from "../../i18n";
 import { sectionTitle, u4 } from "../../i18n/u4settings";
 import { MAX_CHANGES, type Draft, type DraftValue, type Patch } from "../../lib/settings";
 import { Pane } from "../../ui/Pane";
+import { a1 } from "../../i18n/a1";
+import { AUTOPILOT_ENABLED, AUTOPILOT_SECTION } from "../../lib/autopilot";
+import { AutopilotDanger } from "./AutopilotDanger";
 import { FieldRow } from "./FieldRow";
 import { applySpec } from "./reviewSpec";
 
@@ -19,11 +22,32 @@ interface SectionsProps {
   onReset: (path: string) => void;
 }
 
+/** The draft (or file) value of `autopilot.enabled` is on while the file says off. */
+function enablingAutopilot(settings: Settings, draft: Draft): boolean {
+  const field = settings.sections.find((x) => x.key === AUTOPILOT_SECTION)?.fields.find((f) => f.path === AUTOPILOT_ENABLED);
+  return !!field && field.value !== true && draft[AUTOPILOT_ENABLED] === true;
+}
+
 export function Sections({ settings, draft, disabled, onChange, onReset }: SectionsProps) {
   return (
     <>
       {settings.sections.map((section) => (
-        <Pane key={section.key} title={sectionTitle(section.key, section.title)} id={`section-${section.key}`} aside={<span>{section.fields.length}</span>}>
+        <Pane
+          key={section.key}
+          title={sectionTitle(section.key, section.title)}
+          id={`section-${section.key}`}
+          aside={
+            section.key === AUTOPILOT_SECTION ? (
+              <span className="flex gap-x-1">
+                <span className="tag tag-danger">[{a1.settings.danger}]</span>
+                <span>{section.fields.length}</span>
+              </span>
+            ) : (
+              <span>{section.fields.length}</span>
+            )
+          }
+        >
+          {section.key === AUTOPILOT_SECTION ? <AutopilotDanger enabling={enablingAutopilot(settings, draft)} /> : null}
           <ul className="m-0 list-none p-0">
             {section.fields.map((field) => (
               <FieldRow key={field.path} field={field} draft={draft[field.path]} delayApplies={settings.delay_applies} disabled={disabled} onChange={onChange} onReset={onReset} />

@@ -3,6 +3,7 @@
  * reasons (`act_reason`, `actions.reason`), HTTP error codes, and per-action `result_code`. An
  * unknown code always gets a generic line that still shows the code (never an empty message).
  */
+import { OUTCOMES_A1, REFUSED_A1 } from "./a1";
 import { CANNOT_ACT_U45, ERRORS_U45, OUTCOMES_U45, REFUSED_U45 } from "./codesU45";
 import { fmt } from "./index";
 
@@ -232,6 +233,7 @@ export const u3 = {
     "chat:queued": "Pesan terkirim ke agent.",
     "chat-new:reset": "Pesan berikutnya memulai percakapan baru.",
     ...OUTCOMES_U45,
+    ...OUTCOMES_A1,
   } as Record<string, string>,
   outcomeFallback: "Server menjawab {code}.",
   /** `result_code` of a `409 refused`: a daemon rule refused, nothing changed. */
@@ -254,6 +256,7 @@ export const u3 = {
     span_too_large: "Rentang backtest terlalu besar (maks 365 hari dan 60.000 candle per simbol).",
     refusals_suppressed: "Terlalu banyak penolakan dari perangkat ini; dicatat sebagai satu baris ringkasan.",
     ...REFUSED_U45,
+    ...REFUSED_A1,
   } as Record<string, string>,
   errors: {
     missing_action_header: "Ditolak: header aksi tidak ada.",

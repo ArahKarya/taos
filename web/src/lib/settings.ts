@@ -106,6 +106,8 @@ export interface DiffRow {
 
 function cmpDirection(field: SettingsField, oldV: FieldValue, newV: FieldValue): ChangeDirection {
   if (field.direction === "false_loosens") return newV === false ? "loosens" : "tightens";
+  // A1 `autopilot.enabled`: switching ON hands decisions to the LLM, so true loosens.
+  if (field.direction === "true_loosens") return newV === true ? "loosens" : "tightens";
   if (field.direction === "order_loosens") {
     // A later entry of `choices` loosens (notify level: all < trades < errors < none).
     const order = field.choices ?? [];

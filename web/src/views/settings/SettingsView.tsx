@@ -12,7 +12,9 @@ import type { Settings } from "../../api/typesU4";
 import { useCurrentProfile } from "../../app/profile";
 import { useOverview } from "../../api/queries";
 import { s } from "../../i18n";
+import { a1 } from "../../i18n/a1";
 import { u4 } from "../../i18n/u4settings";
+import { AUTOPILOT_SECTION } from "../../lib/autopilot";
 import { buildPatch, pruneDraft, type Draft, type DraftValue } from "../../lib/settings";
 import type { RestartWatch } from "../../lib/restart";
 import { isBack } from "../../lib/restart";
@@ -25,9 +27,10 @@ import { SecretsPane } from "./SecretsPane";
 import { StagedPane } from "./StagedPane";
 import { RecoveryBanner, StatusPane } from "./StatusPane";
 
-function Jump() {
+function Jump({ autopilot }: { autopilot: boolean }) {
   const items: [string, string][] = [
     ["#config-status", u4.nav.config],
+    ...(autopilot ? ([["#section-autopilot", a1.settings.section]] as [string, string][]) : []),
     ["#kunci", u4.nav.keys],
     ["#restart", u4.nav.restart],
     ["#cli-only", u4.nav.cli],
@@ -75,7 +78,7 @@ function Body({ profile }: { profile: string }) {
     <>
       <RecoveryBanner settings={settings} />
       {stale ? <StaleBanner onReload={() => void reload()} reloading={q.isFetching} /> : null}
-      <Jump />
+      <Jump autopilot={settings.sections.some((x) => x.key === AUTOPILOT_SECTION)} />
       <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <StatusPane settings={settings} />
         <StagedPane profile={profile} settings={settings} receivedAt={q.dataUpdatedAt} />

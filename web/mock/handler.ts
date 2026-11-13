@@ -8,7 +8,7 @@
  * Auth mode (cookie `taos_auth`): tailnet (default; no login, every profile visible) | token.
  */
 import { fail, meta, ok, page, type MockResponse } from "./respond";
-import { auditU45, defWithCreatedU4, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
+import { auditU45, defWithCreatedU4, readA1, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
 import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./generate";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
 import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
@@ -340,6 +340,14 @@ export function handleMock(req: MockRequest): MockResponse {
     return nestedRoute(name, nm[2], q, scenarioOf(req));
   }
   const m = /^\/profiles\/([^/]+)\/([a-z-]+)$/.exec(path);
+  if (m?.[1] && m[2] === "autopilot") {
+    const name = decodeURIComponent(m[1]);
+    const def = PROFILES.find((p) => p.name === name);
+    if (!visible.has(name) || !def) return fail(404, "not_found", "not found");
+    const scenario = scenarioOf(req);
+    if (scenario === "error") return fail(503, "unavailable", "state.db is locked by a migration");
+    return readA1(def, "autopilot", cookies(req.cookie), scenario === "empty") ?? fail(404, "not_found", "not found");
+  }
   if (m?.[1] && m[2]) {
     const name = decodeURIComponent(m[1]);
     if (!visible.has(name)) return fail(404, "not_found", "not found");

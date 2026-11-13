@@ -1,0 +1,15 @@
+/* A1 autopilot: the BERBAHAYA box in Pengaturan and the review dialog. Same cell grid as tui.css. */
+.autopilot-danger {
+  border: 2px solid var(--danger-bg);
+  padding: 0.25lh 1ch;
+  margin-bottom: 0.25lh;
+  color: var(--bright);
+  background: var(--bg-1);
+}
+.autopilot-danger ul {
+  margin: 0;
+  padding-left: 2ch;
+}
+.autopilot-danger[data-enabling="true"] {
+  box-shadow: inset 4px 0 0 var(--danger-bg);
+}
