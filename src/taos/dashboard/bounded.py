@@ -85,7 +85,10 @@ class _Conn:
 
 class BoundedServer(ThreadingHTTPServer):
     daemon_threads = True
-    request_queue_size = 16
+    # Antrean listen kernel. Penjaga sebenarnya ada di batas koneksi di atas (dijawab 503), jadi
+    # antrean cukup lapang agar lonjakan sesaat sampai ke penjaga itu: macOS baru me-RESET
+    # koneksi saat antrean penuh (Linux hanya menunda SYN), dan klien tidak mendapat 503.
+    request_queue_size = 64
 
     def __init__(  # noqa: PLR0913 - batas keamanan, keyword-only
         self,
