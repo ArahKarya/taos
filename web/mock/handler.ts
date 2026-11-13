@@ -13,6 +13,7 @@ import { buildCandles, buildOverview, buildProfile, type ProfileData } from "./g
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
 import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
 import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
+import { liveSignificance } from "./q1";
 
 export interface MockRequest {
   method: string;
@@ -220,6 +221,12 @@ function nestedRoute(name: string, rest: string, q: URLSearchParams, scenario: S
     if (!detail) return fail(404, "not_found", "not found");
     const recent = backtestsOf(name).filter((j) => j.strategy === sname).slice(0, 5).map(jobItem);
     return ok({ ...detail, status: strategyStatusU45(name, sname) ?? statusOverlay(name, sname) ?? detail.status, backtests: { persisted: true, note_code: null, recent } });
+  }
+  const sig = /^strategies\/([^/]+)\/significance$/.exec(rest);
+  if (sig?.[1]) {
+    const sname = decodeURIComponent(sig[1]);
+    if (!defWithCreatedU4(data.def).strategies.includes(sname)) return fail(404, "not_found", "not found");
+    return ok(liveSignificance(sname, empty, Date.now()));
   }
   const run = /^pipeline\/runs\/([^/]+)$/.exec(rest);
   if (run?.[1]) {
