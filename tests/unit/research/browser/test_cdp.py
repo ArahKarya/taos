@@ -1,8 +1,10 @@
 """B65 §2: transport CDP lewat pipe (pembingkaian NUL, tenggat, event) dengan pipe palsu."""
 
 import contextlib
+import fcntl
 import json
 import os
+import resource
 import threading
 import time
 from collections.abc import Iterator
@@ -248,3 +250,44 @@ def test_pump_handles_events_for_a_while_and_reports_activity(fake: FakeBrowser)
     client.pump(0.1)
 
     assert len(seen) == 1
+
+
+# --- fd di atas FD_SETSIZE (review R2 L1) ----------------------------------------------------
+
+HIGH_FD = 2000  # select.select menolak fd >= 1024 (ValueError); proses ber-thread bisa sampai
+
+
+def high_fd(fd: int) -> int:
+    soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    if soft <= HIGH_FD + 10:
+        if hard != resource.RLIM_INFINITY and hard <= HIGH_FD + 10:
+            pytest.skip("fd limit too low for a high fd")
+        resource.setrlimit(resource.RLIMIT_NOFILE, (HIGH_FD + 64, hard))
+    moved = fcntl.fcntl(fd, fcntl.F_DUPFD, HIGH_FD)
+    os.close(fd)
+    return moved
+
+
+def test_transport_works_with_file_descriptors_above_fd_setsize() -> None:
+    cmd_r, cmd_w = os.pipe()
+    resp_r, resp_w = os.pipe()
+    high_r, high_w = high_fd(resp_r), high_fd(cmd_w)
+    transport = PipeTransport(high_r, high_w)
+    try:
+        transport.send({"id": 1, "method": "Browser.getVersion"})
+        os.write(resp_w, b'{"id":1,"result":{}}\0')
+
+        assert transport.receive(2.0) == {"id": 1, "result": {}}
+        assert os.read(cmd_r, 4096).endswith(b"\0")
+    finally:
+        transport.close()
+        for fd in (cmd_r, resp_w):
+            os.close(fd)
+
+
+def test_send_on_a_closed_transport_is_upstream_error(fake: FakeBrowser) -> None:
+    fake.transport.close()
+
+    with pytest.raises(ResearchError) as caught:
+        fake.transport.send({"id": 1, "method": "Browser.getVersion"})
+    assert caught.value.code == "upstream_error"

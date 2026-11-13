@@ -2,6 +2,8 @@
 
 Hanya dua bentuk yang diterima: `CONNECT host:port` (TLS, wss, ws lewat tunnel) dan absolute-form
 `GET|HEAD http://host[:port]/path` (HTTP polos, termasuk upgrade WebSocket). Selain itu ditolak.
+HTTP polos tanpa badan (Content-Length bukan 0 / Transfer-Encoding ditolak), dan `Host` selalu
+diambil dari target, bukan dari klien (review R2 L2).
 """
 
 from dataclasses import dataclass
@@ -24,6 +26,7 @@ class ProxyRequest:
     port: int
     tunnel: bool  # True = CONNECT
     head: bytes = b""  # kepala yang diteruskan ke upstream (HTTP polos saja)
+    upgrade: bool = False  # HTTP polos dengan upgrade WebSocket
 
 
 def _bad(message: str) -> ResearchError:
@@ -67,13 +70,36 @@ def _plain(method: str, target: str, version: str, headers: list[str]) -> ProxyR
     path = parts.path or "/"
     origin = f"{path}?{parts.query}" if parts.query else path
     upgrade = _is_upgrade(headers)
-    kept = [h for h in headers if h.split(":", 1)[0].strip().lower() not in _HOP_BY_HOP]
-    if not any(h.lower().startswith("host:") for h in kept):
-        kept.insert(0, f"Host: {parts.netloc}")
+    if _has_body(headers):
+        raise _bad("request bodies are not proxied (read-only)")
+    # Host dari target: Host klien bisa menunjuk vhost lain di IP yang sudah dicek.
+    kept = [f"Host: {parts.netloc}"]
+    kept += [h for h in headers if _name(h) not in _HOP_BY_HOP and _name(h) != "host"]
     # Satu request per koneksi: koneksi ke upstream sudah dipin ke satu IP yang dicek.
     kept.append("Connection: Upgrade" if upgrade else "Connection: close")
     head = "\r\n".join([f"{method} {origin} {version}", *kept, "", ""]).encode("latin-1")
-    return ProxyRequest(method, parts.hostname.lower(), port, tunnel=False, head=head)
+    return ProxyRequest(
+        method, parts.hostname.lower(), port, tunnel=False, head=head, upgrade=upgrade
+    )
+
+
+def _name(header: str) -> str:
+    return header.split(":", 1)[0].strip().lower()
+
+
+def _has_body(headers: list[str]) -> bool:
+    for header in headers:
+        name, _sep, value = header.partition(":")
+        name = name.strip().lower()
+        if name == "transfer-encoding" or (name == "content-length" and value.strip() != "0"):
+            return True
+    return False
+
+
+def status_of(head: bytes) -> int:
+    """Kode status baris pertama respons upstream; 0 bila tidak terbaca."""
+    parts = head.split(b"\r\n", 1)[0].split(b" ", 2)
+    return int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
 
 
 def _is_upgrade(headers: list[str]) -> bool:

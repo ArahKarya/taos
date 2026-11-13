@@ -8,18 +8,26 @@ lapisan alamat yang tidak bisa dilewati:
 - host di-resolve oleh proxy sendiri lewat `AddressGuard` (Chromium tidak me-resolve nama tujuan
   saat memakai proxy HTTP), setiap alamat hasil resolve harus publik, port hanya 80/443;
 - koneksi dibuka ke alamat yang SUDAH dicek dan di-cache sesi, tidak pernah resolusi kedua;
-- HTTP polos hanya GET/HEAD absolute-form, satu request per koneksi; CONNECT untuk TLS/wss;
+- HTTP polos hanya GET/HEAD absolute-form tanpa badan, Host dari target, satu request per
+  koneksi: bait klien setelah kepala tidak pernah diteruskan (tanpa pipelining), kecuali setelah
+  upstream menjawab 101 untuk upgrade WebSocket; CONNECT untuk TLS/wss;
 - batas jumlah koneksi, byte per sesi, waktu diam, ukuran kepala; semua ditutup saat sesi selesai.
 """
 
 import contextlib
-import select
+import selectors
 import socket
 import threading
 from collections.abc import Callable
 
 from taos.research.browser.hosts import AddressGuard
-from taos.research.browser.proxy_http import MAX_HEAD_BYTES, ProxyRequest, parse_head, response
+from taos.research.browser.proxy_http import (
+    MAX_HEAD_BYTES,
+    ProxyRequest,
+    parse_head,
+    response,
+    status_of,
+)
 from taos.research.errors import ResearchError
 
 Connector = Callable[[str, int, float], socket.socket]
@@ -146,13 +154,17 @@ class EgressProxy:
         upstream: socket.socket | None = None
         try:
             request, rest = self._read_request(client)
+            if rest and not request.tunnel:
+                raise _RefusedError(400, "pipelined requests are not proxied")
             upstream = self._open(request)
             if request.tunnel:
                 client.sendall(b"HTTP/1.1 200 Connection established\r\n\r\n")
-            first = rest if request.tunnel else request.head + rest
-            if first:
-                upstream.sendall(first)
-            self._relay(client, upstream)
+                if rest:
+                    upstream.sendall(rest)
+                self._relay(client, upstream)
+            else:
+                upstream.sendall(request.head)
+                self._plain(request, client, upstream)
         except _RefusedError as refusal:
             self._note(refusal.reason)
             with contextlib.suppress(OSError):
@@ -195,22 +207,72 @@ class EgressProxy:
             self.connected.append((request.host, address, request.port))
         return upstream
 
+    def _plain(self, request: ProxyRequest, client: socket.socket, upstream: socket.socket) -> None:
+        """Satu respons upstream ke klien; dua arah hanya setelah upgrade WebSocket diterima."""
+        if not request.upgrade:
+            self._one_way(upstream, client)
+            return
+        head = self._response_head(upstream)
+        if not self._send_counted(client, head):
+            return
+        if status_of(head) == 101:
+            self._relay(client, upstream)
+        else:
+            self._one_way(upstream, client)
+
+    def _response_head(self, upstream: socket.socket) -> bytes:
+        upstream.settimeout(self._head_s)
+        data = b""
+        while b"\r\n\r\n" not in data and len(data) <= MAX_HEAD_BYTES:
+            chunk = upstream.recv(_CHUNK)
+            if not chunk:
+                break
+            data += chunk
+        return data
+
+    def _one_way(self, upstream: socket.socket, client: socket.socket) -> None:
+        upstream.settimeout(self._idle_s)
+        while not self._closing.is_set():
+            try:
+                data = upstream.recv(_CHUNK)
+            except TimeoutError:
+                return  # diam terlalu lama
+            if not data or not self._send_counted(client, data):
+                return
+
+    def _send_counted(self, target: socket.socket, data: bytes) -> bool:
+        if not self._budget.take(len(data)):
+            self._note("session byte budget exhausted")
+            return False
+        target.sendall(data)
+        return True
+
     def _relay(self, client: socket.socket, upstream: socket.socket) -> None:
+        # `selectors`, bukan `select.select`: yang terakhir gagal (ValueError) untuk fd >= 1024.
         peers = {client: upstream, upstream: client}
         for sock in peers:
             sock.settimeout(self._idle_s)
-        while not self._closing.is_set():
-            readable, _w, _x = select.select(list(peers), [], [], self._idle_s)
-            if not readable:
-                return  # diam terlalu lama
-            for sock in readable:
-                data = sock.recv(_CHUNK)
-                if not data:
-                    return
-                if not self._budget.take(len(data)):
-                    self._note("session byte budget exhausted")
-                    return
-                peers[sock].sendall(data)
+        try:
+            with selectors.DefaultSelector() as selector:
+                for sock in peers:
+                    selector.register(sock, selectors.EVENT_READ)
+                while not self._closing.is_set():
+                    ready = selector.select(self._idle_s)
+                    if not ready:
+                        return  # diam terlalu lama
+                    if not self._forward(peers, [key.fileobj for key, _ev in ready]):
+                        return
+        except ValueError:  # socket ditutup oleh `close()` di tengah jalan
+            return
+
+    def _forward(self, peers: dict[socket.socket, socket.socket], ready: list[object]) -> bool:
+        for sock, peer in peers.items():
+            if sock not in ready:
+                continue
+            data = sock.recv(_CHUNK)
+            if not data or not self._send_counted(peer, data):
+                return False
+        return True
 
     def _note(self, reason: str) -> None:
         with self._lock:

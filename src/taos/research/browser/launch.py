@@ -65,6 +65,19 @@ def find_chromium(
     return next((p for p in extra_paths if _executable(p)), None)
 
 
+# Fitur yang membuka koneksi sendiri (prediksi/prefetch DNS, QUIC-like transport, DoH yang
+# melewati resolver kita, Cast, layanan Google). Satu flag gabungan: Chromium hanya membaca
+# kemunculan `--disable-features` yang terakhir.
+DISABLED_FEATURES = (
+    "NetworkPrediction", "WebTransport", "DnsOverHttps", "MediaRouter", "OptimizationHints",
+    "Translate",
+)  # fmt: skip
+# Chromium tidak boleh me-resolve nama sendiri: semua nama pergi ke proxy egress (proxy HTTP
+# menerima nama tujuan), loopback dikecualikan agar proxy di 127.0.0.1 tetap terjangkau.
+HOST_RESOLVER_RULES = "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1"
+_FEATURES_FLAG = "--disable-features="
+
+
 def chromium_args(
     profile_dir: Path,
     *,
@@ -78,8 +91,10 @@ def chromium_args(
         "--disable-background-networking", "--disable-sync", "--mute-audio",
         "--disable-component-update", "--disable-default-apps", "--disable-dev-shm-usage",
         "--password-store=basic", "--use-mock-keychain", "--window-size=1280,900",
+        HOST_RESOLVER_RULES, "--disable-quic", "--no-pings", "--disable-domain-reliability",
+        "--disable-client-side-phishing-detection", "--disable-breakpad",
+        "--disable-print-preview", "--disable-notifications", "--no-service-autorun",
         # WebRTC tidak lewat domain Fetch maupun proxy HTTP untuk UDP: matikan UDP tanpa proxy.
-        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
         "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     ]  # fmt: skip
     if proxy_port is not None:
@@ -88,7 +103,17 @@ def chromium_args(
         args += [f"--proxy-server=http://127.0.0.1:{proxy_port}", "--proxy-bypass-list=<-loopback>"]
     if no_sandbox:
         args.append("--no-sandbox")
-    return [*args, *extra]
+    return _merge_features([*args, *extra])
+
+
+def _merge_features(args: list[str]) -> list[str]:
+    """Semua `--disable-features=` (milik kita + tambahan) menjadi SATU flag, tanpa duplikat."""
+    features = list(DISABLED_FEATURES)
+    for arg in args:
+        if arg.startswith(_FEATURES_FLAG):
+            features += [f for f in arg.removeprefix(_FEATURES_FLAG).split(",") if f]
+    kept = [a for a in args if not a.startswith(_FEATURES_FLAG)]
+    return [*kept, _FEATURES_FLAG + ",".join(dict.fromkeys(features))]
 
 
 def sandbox_unavailable() -> bool:
@@ -166,11 +191,17 @@ class BrowserProcess:
             return
         self.stopped = True
         self.transport.close()
-        with contextlib.suppress(ProcessLookupError, PermissionError):
+        # Setelah ESRCH grup sudah kosong dan pemimpinnya dipanen: pgid itu bisa dipakai ulang
+        # proses lain, jadi tidak ada sinyal kedua (review R2 L4).
+        try:
             os.killpg(self.pid, signal.SIGKILL)
+            group_alive = True
+        except (ProcessLookupError, PermissionError):
+            group_alive = False
         with contextlib.suppress(subprocess.TimeoutExpired):
             self.process.wait(timeout=_KILL_WAIT_S)
-        _wait_group_gone(self.pid)
+        if group_alive:
+            _wait_group_gone(self.pid)
         _remove(self.profile_dir)
 
 

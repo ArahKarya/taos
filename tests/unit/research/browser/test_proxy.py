@@ -4,6 +4,7 @@ Upstream palsu: `connector` dicatat dan dihubungkan ke socketpair, jadi tidak ad
 sungguhan dan alamat tujuan yang dipakai proxy bisa dibuktikan.
 """
 
+import contextlib
 import socket
 import threading
 import time
@@ -13,6 +14,7 @@ import pytest
 
 from taos.research.browser.hosts import AddressGuard
 from taos.research.browser.proxy import EgressProxy
+from tests.unit.research.browser.test_cdp import high_fd
 
 TABLE = {
     "public.example.net": ["93.184.216.34"],
@@ -158,6 +160,42 @@ def test_rebinding_resolver_is_never_asked_twice(upstream: Upstream) -> None:
     assert upstream.calls == [("93.184.216.34", 443)] * 3
 
 
+def test_slow_dns_is_refused_in_time_and_does_not_serialize_other_hosts(
+    upstream: Upstream,
+) -> None:
+    # Review R2 M1: resolusi lambat tidak menahan thread proxy lain (tanpa kunci global).
+    def resolve(host: str) -> Iterable[str]:
+        if host == "slow.example.net":
+            time.sleep(5)
+        return ["93.184.216.34"]
+
+    proxy = _proxy(upstream, guard=AddressGuard(resolve, resolve_timeout_s=1.5))
+    slow: list[bytes] = []
+
+    def ask_slow() -> None:
+        slow_client, slow_head = _ask(proxy, b"CONNECT slow.example.net:443 HTTP/1.1\r\n\r\n")
+        slow_client.close()
+        slow.append(slow_head)
+
+    try:
+        waiter = threading.Thread(target=ask_slow)
+        start = time.monotonic()
+        waiter.start()
+        time.sleep(0.1)
+        client, head = _ask(proxy, b"CONNECT fast.example.net:443 HTTP/1.1\r\n\r\n")
+        fast_s = time.monotonic() - start
+        client.close()
+        waiter.join(5)
+        slow_s = time.monotonic() - start
+    finally:
+        proxy.close()
+
+    assert _status(head) == 200
+    assert fast_s < 1.0
+    assert _status(slow[0]) == 403
+    assert slow_s < 3.0
+
+
 # --- HTTP polos (absolute-form) dan upgrade WebSocket --------------------------------------
 
 
@@ -181,6 +219,117 @@ def test_plain_http_absolute_form_is_rewritten_to_origin_form() -> None:
     assert "Host: public.example.net" in sent
     assert "proxy-" not in sent.lower()
     assert "Connection: close" in sent
+
+
+def test_plain_http_host_header_comes_from_the_target_not_the_client() -> None:
+    # Review R2 L2: Host dari klien bisa menunjuk vhost lain di IP yang sama.
+    upstream = Upstream("http")
+    proxy = _proxy(upstream)
+    try:
+        client, head = _ask(
+            proxy,
+            b"GET http://public.example.net/x HTTP/1.1\r\nHost: admin.internal\r\n"
+            b"hOsT: other.example\r\nAccept: */*\r\n\r\n",
+        )
+        client.close()
+    finally:
+        proxy.close()
+
+    assert _status(head) == 200
+    sent = upstream.received[0].decode()
+    hosts = [line for line in sent.split("\r\n") if line.lower().startswith("host:")]
+    assert hosts == ["Host: public.example.net"]
+    assert "Accept: */*" in sent
+
+
+def test_plain_http_pipelined_requests_are_refused() -> None:
+    upstream = Upstream("http")
+    proxy = _proxy(upstream)
+    try:
+        client, head = _ask(
+            proxy,
+            b"GET http://public.example.net/a HTTP/1.1\r\n\r\n"
+            b"POST /b HTTP/1.1\r\nHost: public.example.net\r\nContent-Length: 4\r\n\r\nleak",
+        )
+        client.close()
+    finally:
+        proxy.close()
+
+    assert _status(head) == 400
+    assert upstream.calls == []
+
+
+@pytest.mark.parametrize(
+    "extra", [b"Content-Length: 4\r\n", b"Transfer-Encoding: chunked\r\n"]
+)  # fmt: skip
+def test_plain_http_requests_with_a_body_are_refused(
+    running: EgressProxy, upstream: Upstream, extra: bytes
+) -> None:
+    client, head = _ask(running, b"GET http://public.example.net/a HTTP/1.1\r\n" + extra + b"\r\n")
+    client.close()
+
+    assert _status(head) == 400
+    assert upstream.calls == []
+
+
+class KeepAlive(Upstream):
+    """Upstream yang mau melayani banyak request di satu koneksi (mengabaikan Connection)."""
+
+    def _serve(self, sock: socket.socket) -> None:
+        with sock:
+            sock.settimeout(3)
+            data = b""
+            try:
+                while chunk := sock.recv(4096):
+                    data += chunk
+                    while b"\r\n\r\n" in data:
+                        request, _sep, data = data.partition(b"\r\n\r\n")
+                        self.received.append(request)
+                        sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            except OSError:
+                return
+
+
+def test_plain_http_second_request_on_the_connection_never_reaches_upstream() -> None:
+    upstream = KeepAlive()
+    proxy = _proxy(upstream)
+    try:
+        client, head = _ask(proxy, b"GET http://public.example.net/a HTTP/1.1\r\n\r\n")
+        client.sendall(b"POST /b HTTP/1.1\r\nHost: public.example.net\r\n\r\n")
+        client.settimeout(3)
+        rest = b""
+        with contextlib.suppress(OSError):
+            while chunk := client.recv(4096):
+                rest += chunk
+        client.close()
+    finally:
+        proxy.close()
+
+    assert _status(head) == 200
+    assert len(upstream.received) == 1
+    assert b"POST" not in b"".join(upstream.received)
+
+
+def test_websocket_upgrade_refused_by_upstream_does_not_open_a_two_way_pipe() -> None:
+    upstream = KeepAlive()  # menjawab 200, bukan 101
+    proxy = _proxy(upstream)
+    try:
+        client, head = _ask(
+            proxy,
+            b"GET http://public.example.net/ws HTTP/1.1\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\n\r\n",
+        )
+        client.sendall(b"POST /b HTTP/1.1\r\nHost: public.example.net\r\n\r\n")
+        client.settimeout(3)
+        with contextlib.suppress(OSError):
+            while client.recv(4096):
+                pass
+        client.close()
+    finally:
+        proxy.close()
+
+    assert _status(head) == 200
+    assert len(upstream.received) == 1
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "DELETE", "PATCH", "OPTIONS"])
@@ -323,6 +472,30 @@ def test_idle_tunnel_times_out(upstream: Upstream) -> None:
         client.close()
     finally:
         proxy.close()
+
+
+def test_tunnel_relays_with_file_descriptors_above_fd_setsize() -> None:
+    # Review R2 L1: select.select menolak fd >= 1024; proxy memakai selectors.
+    proxy = EgressProxy(AddressGuard(_resolver), idle_timeout_s=2.0)
+    client_end, proxy_client = socket.socketpair()
+    proxy_upstream, upstream_end = socket.socketpair()
+    high = [socket.socket(fileno=high_fd(s.detach())) for s in (proxy_client, proxy_upstream)]
+    relay = threading.Thread(target=proxy._relay, args=(high[0], high[1]), daemon=True)  # pyright: ignore[reportPrivateUsage]
+    relay.start()
+    try:
+        client_end.sendall(b"ping")
+        upstream_end.settimeout(3)
+        assert upstream_end.recv(16) == b"ping"
+        upstream_end.sendall(b"pong")
+        client_end.settimeout(3)
+        assert client_end.recv(16) == b"pong"
+    finally:
+        upstream_end.close()
+        relay.join(3)
+        for sock in (*high, client_end):
+            sock.close()
+
+    assert not relay.is_alive()
 
 
 def test_proxy_listens_on_loopback_only(running: EgressProxy) -> None:

@@ -1,7 +1,8 @@
 """Kanal riset `browser` (B65, docs/specs/R2-browser.md §1): mati secara default, operator saja.
 
 Host: nama domain persis atau `*.domain.tld` (subdomain saja). Wildcard bebas (`*`, `*.com`),
-literal IP, dan URL ditolak: allowlist adalah batas dokumen yang boleh dibuka browser.
+wildcard di atas public suffix / hosting bersama (`*.co.id`, `*.github.io`, lihat
+`public_suffix`), literal IP, dan URL ditolak: allowlist adalah batas dokumen yang boleh dibuka.
 """
 
 import ipaddress
@@ -9,6 +10,8 @@ import re
 from typing import Annotated, Self
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
+
+from taos.config.public_suffix import shared_base_reason
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 # Minimal dua label: `binance.com` boleh, `com` tidak; untuk wildcard juga `*.binance.com`.
@@ -30,6 +33,12 @@ def host_entry(value: str) -> str:
         raise ValueError(f"host {value!r} is an IP address; list DNS names")
     if domain.replace(".", "").isdigit():
         raise ValueError(f"host {value!r} looks like an IP address; list DNS names")
+    shared = shared_base_reason(domain) if wildcard else None
+    if shared is not None:
+        raise ValueError(
+            f"host {value!r}: {domain} {shared}; a wildcard there matches sites of anyone "
+            "(public suffix / shared hosting); list exact hosts instead"
+        )
     return f"*.{domain}" if wildcard else domain
 
 
@@ -46,7 +55,11 @@ class BrowserChannelConfig(BaseModel):
     hosts: tuple[Annotated[str, AfterValidator(host_entry)], ...] = Field(
         default=(),
         max_length=50,
-        description="host dokumen yang boleh dibuka: persis atau *.domain.tld",
+        description=(
+            "host dokumen yang boleh dibuka: persis atau *.domain.tld; wildcard di atas public "
+            "suffix (*.co.id, *.co.uk) atau hosting bersama (*.github.io, *.vercel.app) ditolak, "
+            "host persis di sana tetap boleh"
+        ),
     )
     chromium_path: Annotated[str | None, AfterValidator(_absolute)] = Field(
         default=None, description="path Chromium; null = cari chromium/chromium-browser/chrome"
