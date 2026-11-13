@@ -8,6 +8,7 @@ import pytest
 
 from taos.backtest.engine import BacktestData, BacktestError, BacktestOptions, run_backtest
 from taos.backtest.market import SimClock, SimMarket
+from taos.config.schema import TaosConfig
 from taos.domain.types import Candle
 from taos.skills.runner import CLOSE_MARGIN
 from tests.integration.backtest import scenario as sc
@@ -300,3 +301,26 @@ def test_forced_close_by_risk_is_not_labelled_stop(tmp_path: Path) -> None:
     assert exit_reason("close", "agent") == "signal"
     assert exit_reason("close", "operator") == "forced"  # kill switch / panic
     del tmp_path
+
+
+def _live_config(mode: str) -> TaosConfig:
+    return TaosConfig.model_validate({
+        "mode": mode, "equity_allocation": "1000",
+        "venues": {"binance": {"type": "ccxt", "exchange": "binance", "testnet": True},
+                   "paper": {"type": "paper", "exchange": "binance"}},
+        "risk": {"allowlist": {"binance": [sc.SYMBOL], "paper": [sc.SYMBOL]}},
+    })  # fmt: skip
+
+
+@pytest.mark.parametrize("mode", ["live_micro", "live", "shadow"])
+def test_a_live_profile_is_backtested_as_a_simulation(tmp_path: Path, mode: str) -> None:
+    """Pi 13 Nov: profil live_micro membuat SEMUA sinyal ditolak R2 ("cannot use a paper
+    venue"), jadi backtest selalu 0 trade. Backtest = simulasi: risiko dinilai mode paper."""
+    candles = sc.stop_case()
+    options = _options(candles, slippage_bps=D(0))
+
+    result = run_backtest(sc.strategy(tmp_path), _live_config(mode), _data(candles), options)
+
+    assert result.rejections == ()
+    assert len(result.trades) == 1
+    assert any("paper mode" in note for note in result.notes) is (mode != "shadow")

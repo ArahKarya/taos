@@ -208,3 +208,13 @@ def test_summary_says_whether_the_trial_was_recorded(
     assert status == "done"
     assert found["trial_recorded"] is recorded
     assert found["significance_status"] == "random_like"
+
+
+def test_summary_counts_signals_rejected_by_the_risk_engine() -> None:
+    """Pi 13 Nov: 16 sinyal, 16 ditolak, 0 trade tampak seperti 'strategi tidak memicu'."""
+    run = {"metrics": {"trades": 0}, "signals": 16, "rejections": [{"reason": "R2"}] * 16}
+
+    found = summary(run)
+
+    assert (found["signals"], found["rejected"]) == ("16", "16")
+    assert "signals" not in summary({"metrics": {"trades": 0}, "signals": True, "rejections": []})

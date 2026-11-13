@@ -61,6 +61,7 @@ __all__ = [
     "candle_coverage",
     "missing_candle_notes",
     "run_backtest",
+    "simulation_config",
 ]
 
 _BPS = Decimal(10_000)
@@ -73,12 +74,26 @@ class BacktestError(Exception):
     """Backtest tidak bisa dijalankan (periode kosong, strategi tidak cocok dengan profil)."""
 
 
+def simulation_config(config: TaosConfig) -> tuple[TaosConfig, list[str]]:
+    """Backtest = simulasi di venue paper. Profil live/live_micro dinilai Risk Engine sebagai mode
+    paper: tanpa ini R2 ("live mode cannot use a paper venue") menolak SEMUA sinyal dan backtest
+    selalu 0 trade (Pi, 13 Nov). Batas risiko lain tetap dari profil; R2 untuk trading tidak
+    berubah. Batas khusus live_micro (plafon order mikro) tidak ikut disimulasikan."""
+    if config.mode not in {"live", "live_micro"}:
+        return config, []
+    note = (f"risk evaluated in paper mode (profile mode {config.mode}): a backtest is a"
+            " simulation; live_micro order caps are not applied")  # fmt: skip
+    return config.model_copy(update={"mode": "paper"}), [note]
+
+
 def run_backtest(
     strategy: Strategy, config: TaosConfig, data: BacktestData, options: BacktestOptions
 ) -> BacktestResult:
     if options.start >= options.end:
         raise BacktestError("--from must be before --to")
     script, notes = _script_only(strategy)
+    config, mode_note = simulation_config(config)
+    notes = [*notes, *mode_note]
     conn = db.open_database(Path(":memory:"), "trades")
     try:
         return _Simulation(script, config, data, options, conn).run(notes)

@@ -63,6 +63,9 @@ def test_classification() -> None:
         ({"cooldown_until": f.NOW + timedelta(seconds=30)}, {}, {}, "COOLDOWN"),
         ({"venue_kinds": {"paper": "ccxt"}}, {}, {}, "R2"),
         ({}, {"venue": "nowhere"}, {}, "R2"),
+        # Live tidak pernah memakai venue paper; backtest menilai sebagai simulasi (mode paper).
+        ({"mode": "live_micro"}, {}, {}, "R2"),
+        ({"mode": "live"}, {}, {}, "R2"),
         ({}, {"symbol": "DOGE/USDT"}, {}, "R3"),
         ({"quotes": {"BTC/USDT": f.quote(age_s=11)}}, {}, {}, "R4"),
         ({"quotes": {}}, {}, {}, "R4"),
