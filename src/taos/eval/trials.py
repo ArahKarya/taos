@@ -16,7 +16,15 @@ from typing import Literal
 
 from taos.journal.db import transaction
 
-__all__ = ["Trial", "count_trials", "grid_key", "list_trials", "record_trial", "spec_sha"]
+__all__ = [
+    "Trial",
+    "count_trials",
+    "count_trials_with",
+    "grid_key",
+    "list_trials",
+    "record_trial",
+    "spec_sha",
+]
 
 Kind = Literal["run", "sweep", "walkforward"]
 Source = Literal["cli", "web"]
@@ -25,6 +33,10 @@ LIST_LIMIT = 500
 _COUNT = (
     "SELECT COALESCE(SUM(configs), 0) FROM (SELECT MAX(configs) AS configs FROM strategy_trials"
     " WHERE strategy = ? GROUP BY spec_sha, grid_key)"
+)
+_GROUPS = (
+    "SELECT spec_sha, grid_key, MAX(configs) FROM strategy_trials WHERE strategy = ?"
+    " GROUP BY spec_sha, grid_key"
 )
 _LIST = (
     "SELECT id, strategy, spec_sha, grid_key, configs, kind, source, period, at"
@@ -66,6 +78,18 @@ def record_trial(conn: sqlite3.Connection, trial: Trial, *, now: datetime) -> No
 def count_trials(conn: sqlite3.Connection, strategy: str) -> int:
     row = conn.execute(_COUNT, (strategy,)).fetchone()
     return max(1, int(row[0]) if row else 0)
+
+
+def count_trials_with(conn: sqlite3.Connection, trial: Trial) -> int:
+    """`count_trials` seakan `trial` sudah dicatat: hasil backtest melaporkan p yang sudah
+    menghitung percobaan yang sedang berjalan, tanpa menulis apa pun."""
+    groups: dict[tuple[str, str], int] = {
+        (str(sha), str(grid)): int(configs)
+        for sha, grid, configs in conn.execute(_GROUPS, (trial.strategy,)).fetchall()
+    }
+    key = (trial.spec_sha, trial.grid_key)
+    groups[key] = max(groups.get(key, 0), trial.configs)
+    return max(1, sum(groups.values()))
 
 
 def list_trials(conn: sqlite3.Connection, strategy: str | None = None) -> list[dict[str, object]]:

@@ -15,6 +15,8 @@ from typing import cast
 
 from taos.backtest import command
 from taos.backtest.command import BacktestRequest, BacktestSource
+from taos.backtest.edge import EdgeOptions, edge_line
+from taos.backtest.edge_command import assess_walkforward, plan_for, record_plan
 from taos.backtest.engine import BacktestError
 from taos.backtest.fees import default_fee
 from taos.backtest.grid import GridError, Variant, expand, parse_grid
@@ -33,6 +35,7 @@ from taos.backtest.harness_csv import write_walkforward_csv
 from taos.backtest.harness_report import render_sweep, render_walkforward, write_csv
 from taos.backtest.harness_results import EXPLICIT_FEE
 from taos.backtest.results import BacktestData, BacktestOptions
+from taos.backtest.trial_log import TrialLogError
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.marketdata.source import MarketDataError, timeframe_delta
@@ -41,7 +44,7 @@ from taos.runtime import RuntimeConfigError
 
 _SPAN = re.compile(r"^([1-9][0-9]{0,4})([hdw])$")
 _UNITS = {"h": timedelta(hours=1), "d": timedelta(days=1), "w": timedelta(weeks=1)}
-_ERRORS = (BacktestError, GridError, HarnessError, RuntimeConfigError)
+_ERRORS = (BacktestError, GridError, HarnessError, RuntimeConfigError, TrialLogError)
 
 
 @dataclass(frozen=True)
@@ -66,6 +69,7 @@ class _Setup:
     objective: Objective
     fee_bps: Decimal
     fee_source: str
+    grid: dict[str, tuple[str, ...]]  # jalur → nilai, untuk `grid_key` percobaan (Q1)
 
 
 def parse_span(value: str) -> timedelta:
@@ -88,6 +92,7 @@ def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti te
     as_json: bool = False,
     csv_path: Path | None = None,
     now: Callable[[], datetime] = _utcnow,
+    edge: EdgeOptions | None = None,
 ) -> int:
     try:
         setup = _setup(request, require_grid=True)
@@ -103,11 +108,17 @@ def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti te
         result = replace(result, fee_source=setup.fee_source)
         if csv_path is not None:
             write_csv(csv_path, result)
+        # In-sample: dicatat sebagai percobaan, tetapi tanpa nilai edge (Q1 §2).
+        period = (options.start, options.end)
+        trial = plan_for(setup.variants[0].strategy, kind="sweep", grid=setup.grid,
+                         configs=len(setup.variants), period=period)  # fmt: skip
+        record_plan(setup.paths, trial, edge or EdgeOptions(), now)
     except (*_ERRORS, OSError) as exc:
         write(f"Error: {exc}")
         return 1
     if as_json:
-        write(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        payload = {**result.to_dict(), "trial": trial.to_dict()}
+        write(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         for line in render_sweep(result, setup.config.base_currency):
             write(line)
@@ -125,7 +136,9 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
     as_json: bool = False,
     csv_path: Path | None = None,
     now: Callable[[], datetime] = _utcnow,
+    edge: EdgeOptions | None = None,
 ) -> int:
+    edge = edge or EdgeOptions()
     try:
         setup = _setup(request, require_grid=False)
         _check_plan(plan, setup.variants[0].strategy.spec.timeframe)
@@ -141,13 +154,17 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
         result = replace(result, fee_source=setup.fee_source)
         if csv_path is not None:
             write_walkforward_csv(csv_path, result)
+        sig, trial = assess_walkforward(setup.paths, setup.variants[0].strategy, result, data,
+                                        grid=setup.grid, edge=edge)  # fmt: skip
+        record_plan(setup.paths, trial, edge, now)
     except (*_ERRORS, OSError) as exc:
         write(f"Error: {exc}")
         return 1
     if as_json:
-        write(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        payload = {**result.to_dict(), "significance": sig.to_dict(), "trial": trial.to_dict()}
+        write(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        for line in render_walkforward(result, setup.config.base_currency):
+        for line in [*render_walkforward(result, setup.config.base_currency), edge_line(sig)]:
             write(line)
         if note:
             write(f"Note: {note}")
@@ -162,12 +179,14 @@ def _setup(request: HarnessRequest, *, require_grid: bool) -> _Setup:
     objective = parse_objective(request.objective, request.max_drawdown_pct, request.min_trades)
     paths, config, strategy = command.prepare(request.base)
     _check_aligned(request.base.start, strategy.spec.timeframe)
-    variants, skipped = expand(strategy, parse_grid(request.grid, strategy.spec))
+    axes = parse_grid(request.grid, strategy.spec)
+    variants, skipped = expand(strategy, axes)
     if request.fee_bps is not None:
         fee_bps, fee_source = request.fee_bps, EXPLICIT_FEE
     else:
         fee_bps, fee_source = default_fee(config)
-    return _Setup(paths, config, variants, skipped, objective, fee_bps, fee_source)
+    grid = {a.path: a.values for a in axes}
+    return _Setup(paths, config, variants, skipped, objective, fee_bps, fee_source, grid)
 
 
 def _check_aligned(start: datetime, timeframe: str) -> None:

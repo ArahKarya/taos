@@ -1,8 +1,9 @@
-"""Subcommand `taos backtest`: `run` (bawaan, satu periode), `sweep`, dan `walkforward` (F8, B48).
+"""Subcommand `taos backtest`: `run` (bawaan, satu periode), `sweep`, `walkforward` (F8, B48), dan
+`trials` (registri percobaan, Q1/B64).
 
 `taos backtest <skill> ...` tetap berarti satu run: argumen pertama yang bukan nama subcommand
 diteruskan ke `run`, jadi perilaku dan skrip lama tidak berubah. Strategi yang kebetulan bernama
-`sweep` atau `walkforward` dijalankan dengan `taos backtest run <skill>`.
+`sweep`, `walkforward`, atau `trials` dijalankan dengan `taos backtest run <skill>`.
 """
 
 from decimal import Decimal, InvalidOperation
@@ -13,6 +14,7 @@ import typer
 from typer import core
 
 from taos.backtest.command import BacktestRequest, backtest_profile, parse_day
+from taos.backtest.edge import EdgeOptions
 from taos.backtest.harness import DEFAULT_MAX_DRAWDOWN, MIN_TRADES, WalkForwardPlan
 from taos.backtest.harness_command import (
     HarnessRequest,
@@ -20,6 +22,8 @@ from taos.backtest.harness_command import (
     sweep_profile,
     walkforward_profile,
 )
+from taos.backtest.trials_command import trials_profile
+from taos.eval.significance import DEFAULT_RUNS
 
 MAX_BPS = Decimal(1000)  # 10%: di atas itu hampir pasti salah ketik
 _DEFAULT = "run"
@@ -69,6 +73,15 @@ MinTrades = Annotated[
     ),
 ]
 Jobs = Annotated[int, typer.Option("--jobs", help="Proses paralel (hasil tetap sama).")]
+McRuns = Annotated[
+    int, typer.Option("--mc-runs", help="Simulasi entry acak untuk uji edge (100..10000).")
+]
+Seed = Annotated[
+    int | None, typer.Option("--seed", help="Seed simulasi (bawaan: dari strategi + periode).")
+]
+NoRecord = Annotated[
+    bool, typer.Option("--no-record", help="Jangan catat percobaan ini di registri profil.")
+]
 # U4b (B62): hanya untuk job web "backtest versi ini" (folder skills sementara milik daemon).
 SkillsDir = Annotated[
     Path | None, typer.Option("--skills-dir", hidden=True, help="Muat strategi dari folder ini.")
@@ -122,14 +135,18 @@ def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
     skills_dir: SkillsDir = None,
+    mc_runs: McRuns = DEFAULT_RUNS,
+    seed: Seed = None,
+    no_record: NoRecord = False,
 ) -> None:
     """Satu backtest atas satu periode (bawaan: `taos backtest <skill>`)."""
     try:
         request = _request(strategy, profile, start, end, timeframe, (fee_bps, slippage_bps),
                            skills_dir)  # fmt: skip
+        edge = EdgeOptions(runs=mc_runs, seed=seed, record=not no_record)
     except ValueError as exc:
         raise _fail(exc) from None
-    raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json))
+    raise typer.Exit(backtest_profile(request, write=typer.echo, as_json=as_json, edge=edge))
 
 
 def _harness(  # noqa: PLR0913, PLR0917 - opsi bersama sweep dan walk-forward
@@ -167,6 +184,7 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     fee_bps: VenueFeeBps = None,
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
+    no_record: NoRecord = False,
 ) -> None:
     """Semua kombinasi grid atas SATU periode. In-sample: bukan perkiraan kinerja."""
     try:
@@ -174,7 +192,8 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
         request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
     except ValueError as exc:
         raise _fail(exc) from None
-    code = sweep_profile(request, write=typer.echo, as_json=as_json, csv_path=csv_path)
+    code = sweep_profile(request, write=typer.echo, as_json=as_json, csv_path=csv_path,
+                         edge=EdgeOptions(record=not no_record))  # fmt: skip
     raise typer.Exit(code)
 
 
@@ -203,6 +222,9 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
     skills_dir: SkillsDir = None,
+    mc_runs: McRuns = DEFAULT_RUNS,
+    seed: Seed = None,
+    no_record: NoRecord = False,
 ) -> None:
     """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
     try:
@@ -215,7 +237,19 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
             step=parse_span(step) if step else None,
             holdout=parse_span(holdout) if holdout else None,
         )
+        edge = EdgeOptions(runs=mc_runs, seed=seed, record=not no_record)
     except ValueError as exc:
         raise _fail(exc) from None
-    code = walkforward_profile(request, plan, write=typer.echo, as_json=as_json, csv_path=csv_path)
+    code = walkforward_profile(request, plan, write=typer.echo, as_json=as_json,
+                               csv_path=csv_path, edge=edge)  # fmt: skip
     raise typer.Exit(code)
+
+
+@backtest_app.command("trials")
+def trials_command(
+    profile: Profile,
+    strategy: Annotated[str | None, typer.Option("--strategy", help="Hanya strategi ini.")] = None,
+    as_json: AsJson = False,
+) -> None:
+    """Percobaan strategi yang tercatat (Q1): baris dan total per strategi (hanya baca)."""
+    raise typer.Exit(trials_profile(profile, strategy, write=typer.echo, as_json=as_json))
