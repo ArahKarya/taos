@@ -162,3 +162,14 @@ def test_turning_dev_mode_off_applies_without_restart_but_on_needs_one() -> None
     assert tighter(dev, plain).dev_mode is False
     assert tighter(plain, dev).dev_mode is False
     assert tighter(dev, dev).dev_mode is True
+
+
+def test_dev_mode_is_refused_on_real_money_even_while_disabled() -> None:
+    """Review H: pemeriksaan dulu hanya jalan bila `enabled`; config mati + dev_mode di uang
+    sungguhan termuat dan jeda run-now jadi 0."""
+    off = REAL.replace("enabled: false", "enabled: false\n  dev_mode: true")
+    with pytest.raises(ConfigError, match="dev_mode"):
+        parse_config(off)
+    slow = LIVE.replace("enabled: false", "enabled: false\n  interval_minutes: 10")
+    with pytest.raises(ConfigError, match="interval_minutes"):
+        parse_config(slow)

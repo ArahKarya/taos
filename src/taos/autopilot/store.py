@@ -225,10 +225,12 @@ def sync_state(store: AutopilotStore, enabled: bool) -> StateRow:
 def configured_gap(config_path: Path) -> timedelta:
     """Jeda run-now dari config.yaml saat permintaan (dev_mode = tanpa jeda). Berkas tak terbaca
     = jeda biasa (fail-closed)."""
+    from taos.config.autopilot_schema import real_money  # noqa: PLC0415
     from taos.config.loader import ConfigError, parse_config  # noqa: PLC0415 - hanya jalur ini
 
     try:
         config = parse_config(config_path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ConfigError):
         return RUN_NOW_GAP
-    return run_now_gap(config.autopilot)
+    # Berlapis (review H): uang sungguhan tidak pernah tanpa jeda, apa pun isi berkas.
+    return RUN_NOW_GAP if real_money(config) else run_now_gap(config.autopilot)

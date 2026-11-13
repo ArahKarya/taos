@@ -67,18 +67,19 @@ class AutopilotConfig(BaseModel):
 
 
 def check_autopilot(config: "TaosConfig") -> list[ConfigIssue]:
-    """Batas berhenti autopilot < batas risk yang sepadan (A1 §1)."""
+    """Batas berhenti autopilot < batas risk yang sepadan (A1 §1). Pagar dev_mode/interval
+    berlaku SELALU, juga saat autopilot mati (review H: berkas mati + dev_mode di uang
+    sungguhan dulu termuat)."""
     autopilot = config.autopilot
+    issues = _dev_issues(config)
     if not autopilot.enabled:
-        return []
-    issues: list[ConfigIssue] = []
+        return issues
     pairs = (
         ("stop_on_daily_loss_pct", autopilot.stop_on_daily_loss_pct, "daily_loss_pct",
          config.risk.daily_loss_pct),
         ("stop_on_drawdown_pct", autopilot.stop_on_drawdown_pct, "max_drawdown_pct",
          config.risk.max_drawdown_pct),
     )  # fmt: skip
-    issues.extend(_dev_issues(config))
     for name, value, risk_name, limit in pairs:
         if value >= limit:
             issues.append(ConfigIssue(

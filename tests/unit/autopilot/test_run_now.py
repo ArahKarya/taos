@@ -295,3 +295,14 @@ def test_the_gap_comes_from_config_yaml_and_fails_closed(tmp_path: Path) -> None
     assert configured_gap(plain) == RUN_NOW_GAP
     assert configured_gap(broken) == RUN_NOW_GAP
     assert configured_gap(tmp_path / "missing.yaml") == RUN_NOW_GAP
+
+
+def test_a_real_money_dev_mode_file_never_drops_the_gap(tmp_path: Path) -> None:
+    from taos.autopilot.store import configured_gap  # noqa: PLC0415
+
+    real = tmp_path / "real.yaml"
+    text = ("mode: live\nvenues:\n  b: {type: ccxt, exchange: binance, testnet: false}\n"
+            "autopilot:\n  enabled: false\n  dev_mode: true\n")  # fmt: skip
+    real.write_text(text, encoding="utf-8")
+
+    assert configured_gap(real) == RUN_NOW_GAP
