@@ -159,9 +159,9 @@ class AutopilotStore:
             ).fetchone()
         return None if row is None or row[0] is None else datetime.fromisoformat(str(row[0]))
 
-    def recent(self, limit: int) -> list[dict[str, object]]:
+    def recent(self, limit: int, *, cycles_only: bool = False) -> list[dict[str, object]]:
         with closing(self._connect()) as conn:
-            return decisions(conn, limit)
+            return decisions(conn, limit, cycles_only=cycles_only)
 
     def enable_written_since(self, since: str) -> bool:
         """Operator menulis `autopilot.enabled` dari web (langsung/tertunda) sesudah `since`."""

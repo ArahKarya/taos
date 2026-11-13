@@ -93,11 +93,15 @@ def last_changes(conn: sqlite3.Connection) -> dict[str, datetime]:
     return {str(r[0]): datetime.fromisoformat(str(r[1])) for r in rows}
 
 
-def decisions(conn: sqlite3.Connection, limit: int = MAX_DECISIONS) -> list[dict[str, object]]:
+def decisions(
+    conn: sqlite3.Connection, limit: int = MAX_DECISIONS, *, cycles_only: bool = False
+) -> list[dict[str, object]]:
+    """`cycles_only`: tanpa permintaan `run_now` operator (bukan keputusan autopilot, review L3)."""
+    skip = RUN_NOW if cycles_only else ""
     rows = conn.execute(
         "SELECT id, cycle_id, at, action, strategy, params_json, reason, verdict, detail"
-        " FROM autopilot_decisions ORDER BY at DESC, id DESC LIMIT ?",
-        (min(limit, MAX_DECISIONS),),
+        " FROM autopilot_decisions WHERE action != ? ORDER BY at DESC, id DESC LIMIT ?",
+        (skip, min(limit, MAX_DECISIONS)),
     ).fetchall()
     return [_decision(r) for r in rows]
 
@@ -288,7 +292,9 @@ def _last_start(conn: sqlite3.Connection) -> datetime | None:
 
 def _moment(raw: object) -> datetime:
     # Dibandingkan sebagai datetime (bukan teks): ledger dan keputusan memakai jam berbeda.
-    return datetime.fromisoformat(str(raw))
+    # Baris lama tanpa zona waktu = UTC (review L4: TypeError di max() mematahkan GET).
+    found = datetime.fromisoformat(str(raw))
+    return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
 def run_now_view(conn: sqlite3.Connection, profile: str, now: datetime) -> dict[str, object]:

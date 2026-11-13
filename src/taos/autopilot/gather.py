@@ -280,7 +280,7 @@ def gather(
         vetoed=vetoed, backtest_busy=busy, backtest_failed=failed,
         backtest_available=has_paper_venue(config),
     )  # fmt: skip
-    return Gathered(facts, data, store.recent(PREVIOUS))
+    return Gathered(facts, data, store.recent(PREVIOUS, cycles_only=True))
 
 
 def with_baseline(conn: sqlite3.Connection, view: StrategyView) -> StrategyView:

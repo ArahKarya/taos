@@ -237,3 +237,27 @@ def test_view_of_an_off_autopilot_is_not_allowed(state_db: Path) -> None:
         found = autopilot_view(conn, "demo", config, NOW)["run_now"]
 
     assert found == {"allowed": False, "code": "autopilot_not_on", "available_at": None}
+
+
+def test_requests_do_not_crowd_the_decisions_the_llm_sees(state_db: Path) -> None:
+    """Review L3: baris `run_now` bukan keputusan autopilot; riwayat untuk LLM tanpa baris itu."""
+    clock = Clock(NOW)
+    store = _on(state_db, clock)
+    store.record(Decision("c1", "hold", "skipped"))
+    for minutes in (10, 20, 30):
+        clock.now = NOW + timedelta(minutes=minutes)
+        assert store.run_now(f"cli-{minutes}", "the CLI").ok
+
+    assert [d["action"] for d in store.recent(1, cycles_only=True)] == ["hold"]
+    assert store.recent(1)[0]["action"] == "run_now"  # dashboard tetap melihat permintaan
+
+
+def test_a_naive_ledger_time_does_not_break_the_view(state_db: Path) -> None:
+    """Review L4: baris ledger lama tanpa zona waktu dibaca sebagai UTC, bukan TypeError."""
+    store = _on(state_db)
+    _ran(state_db, (NOW - timedelta(minutes=5)).replace(tzinfo=None))
+    with closing(_conn(state_db)) as conn:
+        found = autopilot_view(conn, "demo", AutopilotConfig(enabled=True), NOW)["run_now"]
+
+    assert found == {"allowed": False, "code": "too_soon", "available_at": "2026-11-13T06:05:00Z"}
+    assert store.run_now("cli-1", "the CLI").code == "too_soon"

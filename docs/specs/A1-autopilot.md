@@ -181,8 +181,10 @@ CLI `taos autopilot run-now --profile P`. Satu-satunya tulisan: `scheduler_jobs.
 tidak mengeksekusi apa pun: penjadwal daemon menjalankan siklus pada tick berikutnya dengan SEMUA
 pagar §2 (state dibaca ulang, pra-syarat, kuota, cooldown, satu backtest per siklus, halt), lalu
 memajukan jadwal ke slot interval biasa. Tidak menyentuh state, config, atau batas apa pun, jadi
-`off`/`halted` tidak pernah dinyalakan ulang; baris `run_now` tidak memakai kuota/cooldown, dan
-di prompt tampil sebagai `other` (daftar-putih §2). Eksekutor autopilot tidak memegang aksi ini.
+`off`/`halted` tidak pernah dinyalakan ulang; baris `run_now` tidak memakai kuota/cooldown dan
+tidak masuk riwayat keputusan untuk prompt. Eksekutor autopilot tidak memegang aksi ini. Batasan:
+bila daemon mati, permintaan baru dijalankan saat daemon hidup lagi (dalam jendela catch-up);
+bila slot interval biasa jatuh di antara permintaan dan tick, slot itu yang berjalan.
 Ditolak (409 `refused`, CLI exit 1) dengan `result_code`: `autopilot_not_on` (state bukan `on`),
 `not_scheduled` (daemon belum menjadwalkan job), `cycle_running` (baris `scheduler_runs`
 `running` < 1 jam), `too_soon` (siklus dimulai atau `run_now` diterima < `RUN_NOW_GAP` = 10 menit

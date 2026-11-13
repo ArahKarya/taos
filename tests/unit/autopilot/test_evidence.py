@@ -178,6 +178,20 @@ def test_previous_decisions_drop_reasons() -> None:
     assert evidence["previous_decisions"][0]["params"] == {"stop.mult": 1}  # type: ignore[index]
 
 
+def test_operator_run_now_rows_are_not_previous_decisions() -> None:
+    """Review L3: permintaan siklus operator bukan keputusan autopilot di riwayat untuk LLM."""
+    paths = _profile()
+    config = parse_config(paths.config.read_text(encoding="utf-8"))
+    store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW - timedelta(hours=1))
+    from taos.autopilot.store import Decision  # noqa: PLC0415
+
+    store.record(Decision("c1", "hold", "skipped"))
+    store.record(Decision("op", "run_now", "applied", detail="requested from the CLI"))
+    found = gather(paths, config, store, lambda _n: None, NOW)
+
+    assert [d["action"] for d in found.previous] == ["hold"]
+
+
 def test_a_running_backtest_job_marks_the_slot_busy() -> None:
     paths = _profile()
     _, idle = _prompt(paths)
