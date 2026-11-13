@@ -8,6 +8,7 @@ SATU titik akhir (alamat, port) server halaman; port loopback lain (WebSocket, g
 ditolak. Penjaga alamat privat tanpa izin diuji di tests/unit/research/browser.
 """
 
+import fcntl
 import os
 import socket
 import subprocess
@@ -128,6 +129,20 @@ class Site:
         self.server.server_close()
 
 
+@pytest.fixture(autouse=True)
+def _one_chromium_at_a_time(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Satu Chromium sekaligus di seluruh worker xdist (seperti satu browser per proses di
+    produksi): beberapa Chromium paralel di mesin kecil (gladi 4 GB) membuat CDP melewati
+    tenggat aksi, padahal perilakunya benar."""
+    shared = tmp_path_factory.getbasetemp().parent  # sama untuk semua worker satu run
+    with (shared / "taos-chromium.lock").open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 @pytest.fixture
 def site() -> Iterator[Site]:
     server = Site()
@@ -159,7 +174,7 @@ def _policy(site: Site) -> UrlPolicy:
 def _run(site: Site, steps: list[dict[str, object]], started: Started, session_s: float = 45.0):
     policy = _policy(site)
     factory = chromium_factory(CHROMIUM, extra_args=OFFLINE, on_start=started)
-    with factory(policy, Limits(20.0, session_s)) as driver:
+    with factory(policy, Limits(30.0, session_s)) as driver:
         return run_steps(parse_steps(steps), driver, policy, text_limit=20_000)
 
 
