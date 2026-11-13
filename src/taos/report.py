@@ -23,7 +23,10 @@ from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
 from taos.eval import journal as ej
+from taos.eval import live_significance as ls
+from taos.eval.live_significance import LiveSignificance
 from taos.eval.metrics import EquityPoint, Metrics, buy_and_hold_pct, compute_metrics
+from taos.eval.significance import Significance
 from taos.live_runtime import live_venue_name
 from taos.marketdata.binance_public import BinancePublicSource
 from taos.marketdata.source import MarketDataError
@@ -43,6 +46,7 @@ class ReportRequest:
     strategy: str | None = None
     since: datetime | None = None
     baselines: bool = True
+    significance: bool = True  # Q1 §3.1: edge vs entry acak per strategi
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,9 @@ class Report:
     script_return_pct: Decimal | None
     by_strategy: tuple[ej.CostLine, ...]
     notes: tuple[str, ...]
+    # Q1 (B64): (strategi, signifikansi live); None = tidak bisa dihitung (alasan di `notes`).
+    significance: tuple[tuple[str, LiveSignificance | None], ...] = ()
+    edge_window: str = f"{ls.WINDOW_DAYS} days"
 
 
 def _utcnow() -> datetime:
@@ -103,6 +110,8 @@ def build_report(request: ReportRequest, *, source: BacktestSource | None, now: 
         ) from None
     finally:
         conn.close()
+    if request.significance:
+        report = _with_significance(report, request, now)
     if not request.baselines:
         return report
     return _with_baselines(report, paths, config, source)
@@ -168,6 +177,59 @@ def _from_journal(
         by_strategy=tuple(ej.by_strategy(conn, since=since)) if name is None else (),
         notes=tuple(notes),
     )
+
+
+# --- edge vs acak (Q1 §3.1, B64) ------------------------------------------------------------
+
+_SIGNIFICANCE_ERRORS = (
+    sqlite3.Error, duckdb.Error, OSError, ValueError, ArithmeticError, ConfigError, ProfileError,
+)  # fmt: skip
+
+
+def _with_significance(report: Report, request: ReportRequest, now: datetime) -> Report:
+    names = [report.strategy] if report.strategy else [
+        line.strategy for line in report.by_strategy if line.strategy
+    ]  # fmt: skip
+    found: list[tuple[str, LiveSignificance | None]] = []
+    notes = list(report.notes)
+    for name in names:
+        try:
+            found.append((name, ls.evaluate(request.profile, name, now=now, since=request.since)))
+        except _SIGNIFICANCE_ERRORS as exc:
+            found.append((name, None))
+            notes.append(f"edge vs random for {name} unavailable: {type(exc).__name__}: {exc}")
+    window = f"since {_when(request.since)}" if request.since else report.edge_window
+    return replace(report, significance=tuple(found), notes=tuple(notes), edge_window=window)
+
+
+def edge_text(sig: Significance) -> str:
+    """Satu ringkasan seperti baris backtest (§2); `insufficient` tidak menampilkan p."""
+    tail = f"{sig.trades} trades / {sig.episodes} episodes"
+    if sig.status == "insufficient":
+        return f"insufficient: not enough data · {tail}"
+    shown = sig.to_dict()
+    adjusted = (
+        f" (adjusted for {sig.trials} configs: {shown['p_adjusted']})" if sig.trials > 1 else ""
+    )
+    return f"p={shown['p_value']}{adjusted} → {sig.status} · {tail}"
+
+
+def edge_lines(name: str, live: LiveSignificance | None, window: str) -> list[str]:
+    head = f"Edge vs random · {name}"
+    if live is None:
+        return [f"{head}: unavailable (see notes)"]
+    if live.all is None and live.recent is None:
+        return [f"{head}: no closed trades yet"]
+    lines: list[str] = []
+    notes: list[str] = []
+    labels = (
+        (f"all ({window})", live.all),
+        (f"recent (last {ls.RECENT_TRADES} trades)", live.recent),
+    )
+    for label, sig in labels:
+        lines.append(f"{head} · {label}: {'no closed trades' if sig is None else edge_text(sig)}")
+        notes.extend(n for n in (sig.notes if sig else ()) if n not in notes)
+    return lines + [f"  note: {note}" for note in notes]
 
 
 # --- baseline (FR-EVAL-01) -------------------------------------------------------------------
@@ -283,6 +345,8 @@ def render_report(report: Report) -> list[str]:
             f"  {label}: {line.trades} trades · pnl {fmt_num(line.pnl)}"
             f" · LLM {fmt_num(line.llm_cost)}"
         )
+    for name, live in report.significance:
+        lines.extend(edge_lines(name, live, report.edge_window))
     lines.extend(f"Note: {note}" for note in report.notes)
     return lines
 
@@ -323,6 +387,9 @@ def report_to_dict(report: Report) -> dict[str, object]:
             }
             for c in report.by_strategy
         ],
+        "significance": {
+            name: None if live is None else live.to_dict() for name, live in report.significance
+        },
         "notes": list(report.notes),
     }
 

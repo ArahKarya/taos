@@ -102,9 +102,31 @@ def test_candles_come_from_cache_only_without_exchange_requests(daemon: Any) -> 
     assert result["venue"] == "binance"
 
 
+def test_candles_page_backwards_with_end(daemon: Any) -> None:
+    """Q1 (B64): signifikansi live membaca cache lebih dari 1000 candle, mundur per halaman."""
+    paths, runtime, _source = daemon
+    runtime.cache.upsert(
+        [_candle(4, "100"), _candle(3, "101"), _candle(2, "102"), _candle(1, "103")]
+    )
+
+    params = {"symbol": SYMBOL, "timeframe": "1h", "limit": 2, "end": _hour(2).isoformat()}
+    result = call(socket_path(paths), "candles", params)
+
+    assert [c["close"] for c in result["candles"]] == ["100", "101"]
+    future = {**params, "end": (datetime.now(UTC) + timedelta(days=1)).isoformat()}
+    assert [c["close"] for c in call(socket_path(paths), "candles", future)["candles"]] == [
+        "102", "103",
+    ]  # fmt: skip
+
+
 def test_candles_validate_params(daemon: Any) -> None:
     paths, _runtime, _source = daemon
     path = socket_path(paths)
+
+    with pytest.raises(RemoteError, match="end"):
+        call(path, "candles", {"symbol": SYMBOL, "timeframe": "1h", "end": "2026-11-11T05:00"})
+    with pytest.raises(RemoteError, match="end"):
+        call(path, "candles", {"symbol": SYMBOL, "timeframe": "1h", "end": 5})
 
     with pytest.raises(RemoteError, match="timeframe"):
         call(path, "candles", {"symbol": SYMBOL, "timeframe": "7m"})

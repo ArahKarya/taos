@@ -25,6 +25,7 @@ from taos.dashboard import (
     api_research,
     api_series,
     api_settings,
+    api_significance,
     api_state,
     api_strategy,
     api_trades,
@@ -188,6 +189,9 @@ def visible(app: "DashboardApp", profiles: Sequence[str]) -> list[str]:
 def _resolve(route: tuple[str, ...]) -> Callable[[ProfileContext, "DashboardApp"], Result]:
     if len(route) == 1 and route[0] in PROFILE_ROUTES:
         return PROFILE_ROUTES[route[0]]
+    if len(route) == 3 and route[0] == "strategies" and route[2] == "significance":  # Q1 (B64)
+        name = route[1]
+        return lambda ctx, app: api_significance.significance(ctx, app, name)
     static = STATIC_NESTED.get(route)
     if static is not None:
         return lambda ctx, _app: static(ctx)
