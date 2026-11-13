@@ -145,8 +145,8 @@ def evaluate(profile: str, request: Request, probes: Probes, now: datetime) -> C
     result = assess(profile, paper_profile=request.paper_profile, at=now, options=options)
     items = [_cli_item(c.id, c.name, c.ok, c.detail, c.value, c.threshold)
              for c in result.criteria]  # fmt: skip
-    warnings = [s.warning for s in (result.evaluation.strategies if result.evaluation else ())
-                if s.warning]  # fmt: skip
+    warnings = [text for s in (result.evaluation.strategies if result.evaluation else ())
+                for text in s.warnings]  # fmt: skip
     if in_place(result) and result.target is not None:
         gates, notes = _web_items(profile_paths(profile), result.target, probes, now)
         items.extend(gates)

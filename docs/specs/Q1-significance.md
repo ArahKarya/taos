@@ -153,6 +153,45 @@ Exposed:
    advisory "consider pausing" banner. No automatic pause (the book's auto-lock is deliberately
    left to the operator).
 
+### 3.1 Refinements (as built)
+
+- **Trades.** Side from the entry order's intent (`buy` = long, `sell` = short). Entry notional =
+  Σ qty·price of the entry order's fills (fallback `filled_qty · avg_price`; neither ⇒ the trade is
+  skipped with a note). `realized_pnl` from the OMS is already net of quote/base fees, so
+  `ret = realized_pnl / entry_notional` is the after-cost return. "The trade's orders" = every fill
+  on the trade's venue+symbol between `opened_at` and `closed_at` (same join as the dashboard
+  trades view). A fee in an asset that is neither base nor quote (e.g. BNB), or a trade without
+  any such fill, uses the venue's paper taker fee (`runtime.paper_fee_bps`) for both legs and the
+  window gets the note "N trades use the assumed fee (X bps per fill); their own fees could not
+  be valued". At most 5000 most recent closed trades are read.
+- **Windows.** `all` = trades closed at or after `since` (default `now − 180 days`); `recent` =
+  the last 30 closed trades regardless of `since`. Each window's candles start at the candle
+  containing its own first entry (§1.3 "evaluated period"). Seed =
+  `default_seed(strategy, "live", <window's first entry ISO>, <UTC day of now>, <trades>)`, so the
+  result is stable within a day.
+- **Prices** (`taos.eval.live_prices`), never from an exchange: `market.duckdb` read-only; inside
+  the daemon process itself (web promotion evaluation) the existing DuckDB instance is reused for
+  SELECTs only; while another process (the daemon) holds the cache, the daemon's read-only RPC
+  `candles` is paged backwards with its new `end` parameter (≤ 30 pages of 1000 candles).
+  Unreadable prices add "prices for S unavailable (…); its trades are excluded" and the result is
+  not cached by the dashboard.
+- **Report.** One line per window and strategy:
+  `Edge vs random · <strategy> · all (180 days): p=0.0123 (adjusted for 7 configs: 0.0830) →
+  random_like · 34 trades / 22 episodes`, then `recent (last 30 trades)`; `insufficient` prints
+  "insufficient: not enough data · N trades / M episodes" without p. `--json` gains
+  `"significance": {"<strategy>": {all, recent, trials, computed_at} | null}`. `all` follows
+  `--since` when given.
+- **Promotion.** The warning uses the `all` window (180-day Q1 default, not the FR-EVAL-04 metric
+  period: shadow's 7 days rarely reach 20 episodes; `recent` drives the pause advisory of §3.4).
+  Text: "<strategy>: results so far are indistinguishable from random entries (p_adj=…); consider
+  more paper time before promoting." U5 payload: `significance` and `significance_warning` per
+  strategy (U5 §2.2), the warning also in `warnings`.
+- **Dashboard.** Path `GET /api/v1/profiles/{p}/strategies/{name}/significance`, same guards and
+  `not_found` as `strategies/{name}`. Cache key `(profile, strategy, last closed trade id, trials,
+  UTC day)` (the day keeps the seed and the 180-day window consistent), LRU of 64 results, one
+  computation at a time. Fixture: `tests/fixtures/ui_api/q1/strategy_significance.json`.
+- `seed` is a 64-bit integer: JavaScript clients must not do arithmetic on it (display only).
+
 ## 4. Web UI
 
 - Backtest job result: a "Edge vs random" panel: observed vs random median/p95, p, p_adjusted,

@@ -56,6 +56,22 @@ def _limit(params: dict[str, object]) -> int:
     return value
 
 
+def _end(params: dict[str, object], now: datetime) -> datetime:
+    """`end` opsional (Q1, B64): halaman lebih lama dari cache, tidak pernah melewati sekarang."""
+    value = params.get("end")
+    if value is None:
+        return now
+    try:
+        found = (
+            datetime.fromisoformat(value) if isinstance(value, str) and len(value) <= 64 else None
+        )
+    except ValueError:
+        found = None
+    if found is None or found.tzinfo is None:
+        raise ValueError("end must be an ISO time with a timezone")
+    return min(now, found.astimezone(UTC))
+
+
 def candles(
     runtime: TradingRuntime, params: dict[str, object], clock: Callable[[], datetime]
 ) -> dict[str, object]:
@@ -70,7 +86,7 @@ def candles(
     if runtime.cache is None:
         raise ValueError("candle cache is not available in this daemon")
     step = timeframe_delta(timeframe)
-    end = clock().astimezone(UTC)
+    end = _end(params, clock().astimezone(UTC))
     try:
         rows = runtime.cache.candles(
             venue, symbol, timeframe, end - step * (limit + 1), end,

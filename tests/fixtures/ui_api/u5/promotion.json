@@ -83,12 +83,48 @@
             "llm_cost": "0"
           },
           "script_note": "recorded side-by-side run in profile demo-script",
-          "warning": "ema-trend (llm_filter) does not beat its script version after fees and LLM cost (1.25% vs 1.40%)."
+          "warning": "ema-trend (llm_filter) does not beat its script version after fees and LLM cost (1.25% vs 1.40%).",
+          "significance": {
+            "all": {
+              "status": "random_like",
+              "trades": 34,
+              "excluded": 0,
+              "episodes": 22,
+              "runs": 1000,
+              "observed_pct": "3.10",
+              "random_median_pct": "2.45",
+              "random_p95_pct": "9.80",
+              "p_value": "0.3127",
+              "trials": 7,
+              "p_adjusted": "0.9277",
+              "seed": 1234567890123456789,
+              "notes": ["p adjusted for 7 configurations tried for this strategy"]
+            },
+            "recent": {
+              "status": "random_like",
+              "trades": 30,
+              "excluded": 0,
+              "episodes": 20,
+              "runs": 1000,
+              "observed_pct": "2.20",
+              "random_median_pct": "2.05",
+              "random_p95_pct": "8.90",
+              "p_value": "0.4416",
+              "trials": 7,
+              "p_adjusted": "0.9832",
+              "seed": 987654321098765432,
+              "notes": ["p adjusted for 7 configurations tried for this strategy"]
+            },
+            "trials": 7,
+            "computed_at": "2026-11-12T05:00:00Z"
+          },
+          "significance_warning": "ema-trend: results so far are indistinguishable from random entries (p_adj=0.9277); consider more paper time before promoting."
         }
       ]
     },
     "warnings": [
       "ema-trend (llm_filter) does not beat its script version after fees and LLM cost (1.25% vs 1.40%).",
+      "ema-trend: results so far are indistinguishable from random entries (p_adj=0.9277); consider more paper time before promoting.",
       "live checks (taos doctor --live) are not run from the web"
     ],
     "guidance": "Promotion switches THIS profile to live_micro: real orders, equity_allocation as capital (default USD 300) and the micro caps. Re-run with --yes to apply.",

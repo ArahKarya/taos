@@ -104,6 +104,9 @@ def _strategy(line: StrategyEval) -> dict[str, object]:
         "buy_and_hold_pct": _num(line.report.buy_and_hold_pct),
         "script": None if line.script is None else _metrics(line.script),
         "script_note": line.script_note, "warning": line.warning,
+        # Q1 (B64): edge vs entry acak, hanya informasi (tidak memengaruhi `ready`).
+        "significance": None if line.significance is None else line.significance.to_dict(),
+        "significance_warning": line.significance_warning,
     }  # fmt: skip
 
 
