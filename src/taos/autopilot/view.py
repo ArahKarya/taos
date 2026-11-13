@@ -118,6 +118,50 @@ def next_cycle(conn: sqlite3.Connection) -> str | None:
     return None if row is None or row[0] is None else _iso(str(row[0]))
 
 
+SYSTEM_ROWS = frozenset({"hold", "skip", "halt", "off", "invalid_output", "restart"})
+DAY = timedelta(hours=24)
+
+
+def daily_line(conn: sqlite3.Connection, profile: str, now: datetime) -> str | None:
+    """Baris laporan 07:00: state + aksi 24 jam terakhir; None bila autopilot tak pernah dipakai."""
+    found = read_state(conn, profile)
+    end = now.astimezone(UTC)
+    rows = conn.execute(
+        "SELECT action, verdict, COUNT(*) FROM autopilot_decisions WHERE at >= ? AND at < ?"
+        " GROUP BY action, verdict",
+        ((end - DAY).isoformat(), end.isoformat()),
+    ).fetchall()
+    if (found is None or found.state == "off") and not rows:
+        return None
+    state = "off" if found is None else found.state
+    if found is not None and found.state == "halted":
+        state = f"halted ({found.reason})"
+    return f"Autopilot: {state} · last 24 h: {_tally(rows)}"
+
+
+TALLY = ("applied", "rejected", "failed", "invalid model output", "daemon restart")
+
+
+def _tally(rows: list[tuple[object, ...]]) -> str:
+    counts: dict[str, int] = dict.fromkeys(TALLY, 0)
+    for action, verdict, n in rows:
+        label = _label(str(action), str(verdict))
+        if label is not None:
+            counts[label] += int(cast("int", n))
+    return ", ".join(f"{counts[k]} {k}" for k in TALLY if counts[k]) or "no actions"
+
+
+def _label(action: str, verdict: str) -> str | None:
+    """Aksi katalog per verdict; baris sistem hanya output model ditolak dan restart diterapkan."""
+    if action == "invalid_output":
+        return "invalid model output"
+    if action == "restart":
+        return "daemon restart" if verdict == "applied" else None
+    if action in SYSTEM_ROWS or verdict not in TALLY:
+        return None
+    return verdict
+
+
 def autopilot_view(
     conn: sqlite3.Connection, profile: str, config: AutopilotConfig, now: datetime
 ) -> dict[str, object]:

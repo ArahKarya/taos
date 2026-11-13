@@ -3,7 +3,8 @@
 - Impor langsung paket `taos.autopilot`: tanpa `oms`, `venues`, `risk`, penulis config/setelan,
   promosi, riset, memori, aksi darurat web, atau perakitan web (yang memuat penulis setelan).
 - Impor transitif (proses Python baru): memuat modul autopilot tidak memuat satu pun dari itu.
-- Eksekutor hanya memanggil empat aksi web: pause, save, activate, backtest.
+- Eksekutor hanya memanggil empat aksi strategi web (pause, save, activate, backtest) ditambah
+  `daemon-restart` U4a (restart terkendali di akhir siklus agar aktivasi berlaku).
 """
 
 import ast
@@ -22,7 +23,9 @@ FORBIDDEN = (
     "taos.promotion", "taos.promote", "taos.research", "taos.memory", "taos.runtime",
     "taos.dashboard", "taos.tools",
 )  # fmt: skip
-ALLOWED_STEPS = frozenset({"strategy-pause", "strategy-save", "strategy-activate", "backtest"})
+ALLOWED_STEPS = frozenset(
+    {"strategy-pause", "strategy-save", "strategy-activate", "backtest", "daemon-restart"}
+)
 
 
 @pytest.mark.parametrize("forbidden", FORBIDDEN)
@@ -49,7 +52,7 @@ def test_autopilot_modules_do_not_load_forbidden_modules_transitively() -> None:
     assert found.stdout.strip() == ""
 
 
-def test_executor_only_calls_the_four_strategy_actions(repo_root: Path) -> None:
+def test_executor_only_calls_the_strategy_actions_and_the_restart(repo_root: Path) -> None:
     source = (repo_root / "src" / "taos" / "autopilot" / "executor.py").read_text("utf-8")
     steps: set[str] = set()
     for node in ast.walk(ast.parse(source)):

@@ -109,6 +109,15 @@ class AutopilotStore:
         with closing(self._connect()) as conn:
             return last_changes(conn)
 
+    def last_restart(self) -> datetime | None:
+        """Restart terakhir yang diminta autopilot dan diterima (pagar 30 menit)."""
+        with closing(self._connect()) as conn:
+            row = conn.execute(
+                "SELECT MAX(at) FROM autopilot_decisions WHERE action = 'restart'"
+                " AND verdict = 'applied'"
+            ).fetchone()
+        return None if row is None or row[0] is None else datetime.fromisoformat(str(row[0]))
+
     def recent(self, limit: int) -> list[dict[str, object]]:
         with closing(self._connect()) as conn:
             return decisions(conn, limit)

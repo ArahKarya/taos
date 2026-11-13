@@ -58,6 +58,8 @@ class AutopilotParts:
     audit: ActionStore | None = None
     model: ModelClient | None = None
     on_status_change: StatusHook | None = None
+    # Tanpa aksi web: eksekutor `daemon-restart` U4a yang dirakit `taos run` (exit 75, systemd).
+    restart: Executor | None = None
     clock: Callable[[], datetime] = _utcnow
 
 
@@ -137,7 +139,8 @@ def _executors(
     status = StrategyStatusActions(paths, store, on_change=parts.on_status_change,
                                    edited_since=versions.written_since)  # fmt: skip
     edits = StrategyEdits(paths, config, versions, on_change=parts.on_status_change)
-    return {**status.executors(), **edits.executors(), **jobs.executors()}, store
+    restart = {"daemon-restart": parts.restart} if parts.restart is not None else {}
+    return {**status.executors(), **edits.executors(), **jobs.executors(), **restart}, store
 
 
 def _model(

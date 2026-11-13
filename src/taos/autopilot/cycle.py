@@ -14,10 +14,11 @@ from datetime import UTC, datetime
 
 from taos.autopilot.decision import DecisionError, parse_decision
 from taos.autopilot.evidence import build_evidence
-from taos.autopilot.executor import WHO, AutopilotExecutor
+from taos.autopilot.executor import WHO, AutopilotExecutor, Executed
 from taos.autopilot.gather import Significance, gather
 from taos.autopilot.preconditions import Gate, Health, check
 from taos.autopilot.prompt import MAX_TOKENS, SYSTEM, prompt_sha, user_message
+from taos.autopilot.restart import RestartDeps, needs_restart, restart_once
 from taos.autopilot.store import AutopilotStore, Decision
 from taos.autopilot.validator import Verdict, validate_all
 from taos.config.profile import ProfilePaths
@@ -109,9 +110,21 @@ def _decide(deps: CycleDeps, cycle: str) -> str:
                     " action taken.")  # fmt: skip
         return "no actions: invalid model output"
     verdicts = validate_all(decision.proposals, found.facts)
-    lines = [_apply(deps, cycle, i, v, call) for i, v in enumerate(verdicts, 1)]
+    applied = [_apply(deps, cycle, i, v, call) for i, v in enumerate(verdicts, 1)]
+    lines = [line for line, _done in applied]
+    if needs_restart(done for _line, done in applied):
+        # Sesudah SEMUA keputusan tercatat; satu kali per siklus apa pun jumlah aksinya.
+        lines.append(_restart(deps, cycle, applied))
     _report(deps, decision.summary, verdicts, lines)
     return f"{len(verdicts)} proposal(s): " + "; ".join(lines)[:400]
+
+
+def _restart(deps: CycleDeps, cycle: str, applied: list[tuple[str, Executed | None]]) -> str:
+    why = "apply " + ", ".join(
+        line for line, done in applied if done is not None and done.result.get("restart_required")
+    )
+    found = RestartDeps(deps.store, deps.executor, deps.health, deps.clock)
+    return restart_once(found, cycle, why[:300])
 
 
 def _ask(deps: CycleDeps, cycle: str, message: str) -> _Call | None:
@@ -127,22 +140,24 @@ def _ask(deps: CycleDeps, cycle: str, message: str) -> _Call | None:
     return _Call(result.response.content, result.model, sha)
 
 
-def _apply(deps: CycleDeps, cycle: str, index: int, verdict: Verdict, call: _Call) -> str:
+def _apply(
+    deps: CycleDeps, cycle: str, index: int, verdict: Verdict, call: _Call
+) -> tuple[str, Executed | None]:
     base = Decision(cycle, verdict.action, "rejected", verdict.strategy, dict(verdict.params),
                     verdict.reason, None, call.model, call.sha)  # fmt: skip
     if not verdict.ok:
         _record(deps, base, "rejected", f"{verdict.code}: {verdict.detail}")
-        return f"{verdict.action} rejected ({verdict.code})"
+        return f"{verdict.action} rejected ({verdict.code})", None
     if verdict.action == "hold":
         _record(deps, base, "skipped", "hold")
-        return "hold"
+        return "hold", None
     state = deps.store.state()
     if state is None or state.state != "on":
         _record(deps, base, "skipped", "autopilot was turned off during the cycle")
-        return f"{verdict.action} skipped (autopilot off)"
+        return f"{verdict.action} skipped (autopilot off)", None
     done = deps.executor.run(verdict, f"{cycle}-{index}")
     _record(deps, base, done.verdict, done.detail)
-    return f"{verdict.action} {verdict.strategy or ''} {done.verdict}".strip()
+    return f"{verdict.action} {verdict.strategy or ''} {done.verdict}".strip(), done
 
 
 def _record(deps: CycleDeps, base: Decision, verdict: str, detail: str) -> None:

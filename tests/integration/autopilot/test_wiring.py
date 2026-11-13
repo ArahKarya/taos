@@ -16,6 +16,9 @@ from taos.journal import db
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import NormalizedResponse, Usage
 from taos.runtime import TradingRuntime, build_paper_runtime
+from taos.webactions.service import Context
+from taos.webactions.store import Outcome
+from tests.integration.dashboard.actions_env import STRATEGY
 from tests.integration.test_operator import FakeSource
 
 BASE = "risk:\n  allowlist:\n    paper: [BTC/USDT]\n"
@@ -92,3 +95,33 @@ def test_health_probe_reads_the_kill_switch(env: tuple[ProfilePaths, ExitStack])
         runtime.oms.killswitch.activate(mode="kill", trigger="manual", actor="operator:test")
 
     assert probe().kill_scopes
+
+
+def test_without_web_actions_the_u4a_restart_executor_is_used(
+    env: tuple[ProfilePaths, ExitStack],
+) -> None:
+    """Daemon tanpa aksi web: aktivasi autopilot tetap memicu `daemon-restart` dari run.py."""
+    paths, stack = env
+    runtime = _runtime(paths, stack, ON)
+    folder = paths.skills / "ema-trend"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(STRATEGY.replace("status: active", "status: draft"))
+    config = load_config(paths.config)
+    runtime.oms.journal.record_pnl("demo", config.equity_allocation, config.equity_allocation)
+    calls: list[str] = []
+
+    def restart(_params: dict[str, object], ctx: Context) -> Outcome:
+        calls.append(str(ctx.who.login))
+        return Outcome("done", "restarting", {"exit_code": 75})
+
+    text = json.dumps({"actions": [{"action": "activate", "strategy": "ema-trend",
+                                    "reason": "evidence"}], "summary": "go"})  # fmt: skip
+    model = ScriptedModelClient([NormalizedResponse(text, (), "stop", Usage(1, 1), "m")])
+    parts = AutopilotParts(model=model, restart=restart)
+    job = build_autopilot(paths, config, runtime, stack, parts)
+
+    assert job is not None
+    out = job.run(SLOT)
+
+    assert "activate ema-trend applied" in out
+    assert calls == ["autopilot"]

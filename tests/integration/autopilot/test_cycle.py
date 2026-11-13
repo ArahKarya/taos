@@ -44,13 +44,14 @@ def test_tune_goes_through_strategy_versions_and_activation(c: Cycle) -> None:
     assert [(a, login, src, status) for a, login, src, status, _ in c.ui_actions()] == [
         ("strategy-save", "autopilot", "autopilot", "done"),
         ("strategy-activate", "autopilot", "autopilot", "done"),
+        ("daemon-restart", "autopilot", "autopilot", "done"),  # versi baru berlaku sesudah restart
     ]
     with sqlite3.connect(c.rig.paths.state_db) as conn:
         kinds = conn.execute("SELECT kind, login FROM strategy_versions WHERE name = ?"
                              " ORDER BY id", (NAME,)).fetchall()  # fmt: skip
     assert ("staged", "autopilot") in kinds
     assert ("activated", "autopilot") in kinds
-    assert _verdicts(c) == [("tune", "applied")]
+    assert _verdicts(c) == [("tune", "applied"), ("restart", "applied")]
     assert c.notices[0][0] == "trades"
 
 

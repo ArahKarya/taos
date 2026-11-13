@@ -100,7 +100,8 @@ Append-only; dashboard membaca `mode=ro`.
   `applied` atau `failed`; `backtests_used` = `backtest` yang `applied` atau `failed`.
 - `decisions` (≤ 50, terbaru dulu): `{id: int, cycle_id, at, action, strategy|null,
   params|null, reason|null, verdict, detail|null}`. `action` = aksi katalog, atau baris sistem
-  `skip` (siklus dilewati), `halt`, `off`, `invalid_output` (JSON model ditolak). `params`:
+  `skip` (siklus dilewati), `halt`, `off`, `invalid_output` (JSON model ditolak), `restart`
+(restart daemon terkendali, lihat §5.2). `params`:
   tune = `{"<jalur>": angka}` (desimal sebagai teks, int sebagai angka), backtest =
   `{mode, days, grid?}`, lainnya `{}`/`null`. `verdict`: `applied` | `rejected` | `skipped` |
   `failed`. `reason` = alasan dari model (disensor); `detail` = `kode: penjelasan` dari validator
@@ -111,6 +112,23 @@ Aksi `POST .../actions/autopilot-off` (`ui.action`, kelas `control`, body
 `result: {state: "off", previous, since, reason}`. Tanpa `confirm` yang cocok = 400
 `confirm_mismatch`. Menyalakan TIDAK ada sebagai aksi: lewat setelan U4a (`autopilot.enabled`,
 field baru bagian `autopilot`, arah `true_loosens` = `true` melonggarkan).
+
+### 5.2 Restart terkendali (berlaku tanpa operator)
+
+`activate` dan `tune` yang mengaktifkan versi baru berlaku setelah restart (U4b
+`restart_required`); `pause` berlaku langsung (hook status runner). Di akhir siklus, bila ≥ 1 aksi
+`applied` yang hasil eksekutornya `restart_required: true`, siklus meminta SATU restart lewat
+eksekutor web `daemon-restart` U4a yang sama (exit 75, systemd `RestartForceExitStatus=75`,
+`guard.startable`, audit `ui_actions` + `settings_changes` actor `autopilot`), sesudah semua
+keputusan tercatat, lalu menulis baris sistem `restart` (`applied` / `rejected` mis.
+`not_supervised` / `skipped` + `detail`). Pagar: satu per siklus; tidak saat kill switch/panic
+aktif atau kesehatan tak terbaca; tidak bila restart autopilot `applied` < 30 menit lalu
+(`autopilot_decisions`, bertahan lintas restart); tidak bila state bukan `on`. Sesudah restart tidak
+ada siklus segera: slot sudah di-claim dan `next_run_at` sudah maju satu interval. Daemon tanpa aksi
+web: `taos run` merakit eksekutor `daemon-restart` yang sama untuk autopilot. Ringkasan Telegram
+siklus menyebut restart. Laporan 07:00 memuat baris `Autopilot: <state> · last 24 h: N applied,
+N rejected, N failed, N invalid model output, N daemon restart` (tanpa baris bila autopilot tak
+pernah dipakai dan `off`).
 
 ## 6. Test wajib
 

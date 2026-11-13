@@ -8,7 +8,8 @@ Setiap langkah: body divalidasi ulang dengan skema aksi web (`validate`), baris 
 - pause -> `strategy-pause`;
 - tune -> `strategy-save` (berkas aktif/watch = versi `staged`), lalu untuk strategi aktif
   `strategy-activate` dengan `version_id` + sha256 versi itu (jalur U4b);
-- backtest -> `backtest` (job web U3: satu job sekaligus, batas CPU/waktu, percobaan Q1).
+- backtest -> `backtest` (job web U3: satu job sekaligus, batas CPU/waktu, percobaan Q1);
+- restart di akhir siklus -> `daemon-restart` (U4a, exit 75; lihat `taos.autopilot.restart`).
 """
 
 import hashlib
@@ -82,6 +83,12 @@ class AutopilotExecutor:
         if verdict.action == "backtest":
             return self._step(Step("backtest", self._backtest(verdict)), f"{key}-b", verdict)
         return Executed("rejected", f"{verdict.action} has no executor", {})
+
+    def restart(self, key: str, reason: str) -> Executed:
+        """`daemon-restart` web (U4a) dengan actor `autopilot`; konfirmasi = nama profil."""
+        verdict = Verdict("restart", True, "ok", "", reason=reason)
+        step = Step("daemon-restart", {"confirm": self._profile})
+        return self._step(step, key, verdict)
 
     def _sha(self, name: str) -> str:
         try:

@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from taos.autopilot.store import AutopilotStore, Decision
 from taos.config.automation_schema import MonitorConfig
 from taos.config.profile import ProfilePaths, init_profile
 from taos.config.schema import TaosConfig
@@ -247,3 +248,53 @@ def test_daily_report_is_caught_up_later_in_the_day(runtime: TradingRuntime) -> 
     slot = _next_wib_morning()
 
     assert job.window(slot) >= timedelta(hours=12)
+
+
+# --- A1: baris autopilot di laporan 07:00 -----------------------------------------------------
+
+
+def _ap_store(paths: ProfilePaths, at: datetime) -> AutopilotStore:
+    return AutopilotStore(paths.state_db, "demo", clock=lambda: at)
+
+
+def test_daily_report_has_no_autopilot_line_when_it_never_ran(runtime: TradingRuntime) -> None:
+    job = daily_report_job(runtime.paths, runtime.config)
+    assert job is not None
+
+    job.run(_next_wib_morning())
+
+    assert "Autopilot" not in _queued(runtime.paths)[-1]
+
+
+def test_daily_report_counts_autopilot_actions_of_the_last_24_hours(
+    runtime: TradingRuntime,
+) -> None:
+    slot = _next_wib_morning()
+    paths = runtime.paths
+    _ap_store(paths, slot - timedelta(hours=30)).record(Decision("c0", "pause", "applied", "x"))
+    recent = _ap_store(paths, slot - timedelta(hours=3))
+    recent.set_state("on", "enabled in config.yaml")
+    for action, verdict in (("activate", "applied"), ("backtest", "applied"),
+                            ("tune", "rejected"), ("hold", "skipped"),
+                            ("invalid_output", "rejected"), ("restart", "applied")):  # fmt: skip
+        recent.record(Decision("c1", action, verdict))
+    job = daily_report_job(paths, runtime.config)
+    assert job is not None
+
+    job.run(slot)
+
+    line = next(x for x in _queued(paths)[-1].splitlines() if "Autopilot" in x)
+    assert line == ("Autopilot: on · last 24 h: 2 applied, 1 rejected, 1 invalid model output,"
+                    " 1 daemon restart")  # fmt: skip
+
+
+def test_daily_report_shows_a_halted_autopilot_and_its_reason(runtime: TradingRuntime) -> None:
+    slot = _next_wib_morning()
+    _ap_store(runtime.paths, slot - timedelta(hours=2)).set_state("halted", "kill_switch: on")
+    job = daily_report_job(runtime.paths, runtime.config)
+    assert job is not None
+
+    job.run(slot)
+
+    text = _queued(runtime.paths)[-1]
+    assert "Autopilot: halted (kill_switch: on) · last 24 h: no actions" in text
