@@ -16,6 +16,7 @@ from taos.config.autopilot_schema import AutopilotConfig
 State = Literal["off", "on", "halted"]
 CHANGING = ("activate", "pause", "tune")
 COUNTED = ("applied", "failed")
+FAST_FAILURE_S = 60
 WIB = timedelta(hours=7)
 JOB_NAME = "autopilot"
 MAX_DECISIONS = 50
@@ -69,7 +70,16 @@ def usage(conn: sqlite3.Connection, now: datetime) -> Usage:
         f" AND action = 'backtest' AND verdict IN ({verdicts})",
         (start, *COUNTED),
     ).fetchone()[0]
-    return Usage(int(actions), int(backtests))
+    # Job autopilot yang gagal CEPAT (mis. profil tanpa venue paper) mengembalikan kuotanya;
+    # kegagalan sesudah lama berjalan dan timeout tetap dihitung karena memakai waktu mesin
+    # (review M1). Pengulangan dibatasi validator.
+    refunds = conn.execute(
+        "SELECT COUNT(*) FROM backtest_jobs WHERE requested_by = 'autopilot'"
+        " AND status = 'failed' AND created_at >= ?"
+        " AND (julianday(finished_at) - julianday(started_at)) * 86400 < ?",
+        (start, FAST_FAILURE_S),
+    ).fetchone()[0]
+    return Usage(int(actions), max(int(backtests) - int(refunds), 0))
 
 
 def last_changes(conn: sqlite3.Connection) -> dict[str, datetime]:

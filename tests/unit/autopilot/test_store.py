@@ -134,3 +134,62 @@ def test_view_without_rows(state_db: Path) -> None:
     assert (found["state"], found["reason"], found["since"]) == ("off", DISABLED, None)
     assert found["next_cycle_at"] is None
     assert found["decisions"] == []
+
+
+def _job(
+    state_db: Path, job: str, status: str, at: datetime, requested_by: str = "autopilot"
+) -> None:
+    with closing(db.open_database(state_db, "state")) as conn, conn:
+        conn.execute(
+            "INSERT INTO backtest_jobs (id, strategy, mode, params, status, requested_by,"
+            " created_at, started_at, finished_at)"
+            " VALUES (?, 'a', 'walkforward', '{}', ?, ?, ?, ?, ?)",
+            (
+                job,
+                status,
+                requested_by,
+                at.isoformat(),
+                at.isoformat(),
+                (at + timedelta(seconds=6)).isoformat(),
+            ),
+        )
+
+
+def test_a_backtest_job_that_failed_gives_its_quota_back(state_db: Path) -> None:
+    """Job yang gagal (mis. profil tanpa venue paper, Pi 13 Nov) tidak menghabiskan kuota;
+    job selesai/timeout tetap dihitung, begitu juga kegagalan kemarin dan job operator."""
+    store = _store(state_db)
+    for _ in range(4):
+        store.record(Decision("c1", "backtest", "applied", "a"))
+    _job(state_db, "bt-1", "failed", NOW)
+    _job(state_db, "bt-2", "done", NOW)
+    _job(state_db, "bt-3", "timeout", NOW)
+    _job(state_db, "bt-4", "failed", day_start(NOW) - timedelta(minutes=1))
+    _job(state_db, "bt-5", "failed", NOW, requested_by="alice")
+
+    assert store.usage().backtests == 3
+
+
+def test_refunds_never_go_below_zero(state_db: Path) -> None:
+    store = _store(state_db)
+    _job(state_db, "bt-1", "failed", NOW)
+
+    assert store.usage().backtests == 0
+
+
+def test_only_a_fast_failure_gives_its_quota_back(state_db: Path) -> None:
+    """Review M1: kegagalan sesudah lama berjalan sudah memakai mesin; tetap dihitung."""
+    store = _store(state_db)
+    store.record(Decision("c1", "backtest", "applied", "a"))
+    store.record(Decision("c2", "backtest", "applied", "a"))
+    with closing(db.open_database(state_db, "state")) as conn, conn:
+        for job, seconds in (("bt-fast", 6), ("bt-slow", 600)):
+            conn.execute(
+                "INSERT INTO backtest_jobs (id, strategy, mode, params, status, requested_by,"
+                " created_at, started_at, finished_at) VALUES (?, 'a', 'run', '{}', 'failed',"
+                " 'autopilot', ?, ?, ?)",
+                (job, NOW.isoformat(), NOW.isoformat(),
+                 (NOW + timedelta(seconds=seconds)).isoformat()),
+            )  # fmt: skip
+
+    assert store.usage().backtests == 1

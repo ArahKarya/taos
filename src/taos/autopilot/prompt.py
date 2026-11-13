@@ -29,7 +29,9 @@ Catalogue (at most {MAX_ACTIONS} actions per cycle):
 - backtest {{strategy, mode: run|walkforward, days: 30..365, grid?, reason}}: grid (walk-forward
   only) is up to 4 entries like "signals.0.fast=10,20", at most 12 combinations. Only one
   backtest job can run at a time: propose at most one backtest per cycle, and none when
-  evidence.autopilot.backtest_slot_free is false.
+  evidence.autopilot.backtest_slot_free is false. None at all when
+  evidence.autopilot.backtest_available is false. A strategy's backtests.last_failed shows when
+  its latest job of that mode failed; do not repeat that backtest within the cooldown.
 - hold {{reason}}: change nothing.
 Per-strategy cooldown and daily quotas apply (see evidence.autopilot). You cannot change risk
 limits, the allowlist, keys, the kill switch, the profile mode, venues or any configuration.
