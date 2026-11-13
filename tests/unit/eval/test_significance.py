@@ -218,3 +218,20 @@ def test_trades_outside_the_price_series_are_excluded() -> None:
     sig = significance([inside, before, after], {"BTC/USDT": prices}, runs=100, seed=1)
 
     assert (sig.trades, sig.excluded) == (1, 2)
+
+
+def test_pool_memory_is_bounded_across_many_hold_lengths() -> None:
+    """Review H1 (sisa): banyak lama tahan berbeda tidak boleh menumpuk pool di memori Pi.
+    Di atas anggaran, pool dihitung saat ditarik; hasilnya identik dengan pool tersimpan."""
+    prices = _series(_zigzag(400))
+    trades = [_trade(i, prices, side="short" if i % 2 else "long", hold=1 + i % 60)
+              for i in range(0, 300, 5)]  # fmt: skip
+
+    stored = significance(trades, {"BTC/USDT": prices}, runs=200, seed=4)
+    pools, _costs, _used = _pools(trades, {"BTC/USDT": prices}, budget=1000)
+    lazy = significance(trades, {"BTC/USDT": prices}, runs=200, seed=4, pool_budget=1000)
+
+    distinct = {id(p): p for p in pools if isinstance(p, tuple)}
+    assert sum(len(p) for p in distinct.values()) <= 1000
+    assert any(not isinstance(p, tuple) for p in pools)
+    assert lazy == stored

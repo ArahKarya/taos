@@ -44,6 +44,9 @@ DEFAULT_RUNS = 1000
 # Batas kerja (runs x trades): Monte Carlo bisa berjalan di proses daemon (evaluasi promosi) di Pi.
 # Di atas batas, runs dikurangi (tidak di bawah MIN_RUNS) dan dicatat; trade tidak dibuang.
 MAX_DRAWS = 2_000_000
+# Anggaran nilai pool yang disimpan di memori (Decimal ~100 byte: ~50 MB). Pool di atasnya
+# dihitung saat ditarik (`_LazyPool`): hasil identik, waktu tetap dibatasi MAX_DRAWS.
+POOL_BUDGET = 500_000
 MAX_SEED = 2**64 - 1  # `default_seed` = 8 byte; seed lebih besar tidak bisa dilaporkan ulang
 STRONG = Decimal("0.01")
 SUGGESTIVE = Decimal("0.05")
@@ -136,18 +139,19 @@ def count_episodes(trades: Sequence[SigTrade]) -> int:
     return episodes
 
 
-def significance(
+def significance(  # noqa: PLR0913 - setelan keyword-only
     trades: Sequence[SigTrade],
     prices: Mapping[str, PriceSeries],
     *,
     runs: int = DEFAULT_RUNS,
     seed: int,
     trials: int = 1,
+    pool_budget: int = POOL_BUDGET,
 ) -> Significance:
     if not MIN_RUNS <= runs <= MAX_RUNS:
         raise ValueError(f"runs must be between {MIN_RUNS} and {MAX_RUNS}")
     trials = max(1, trials)
-    pools, costs, used = _pools(trades, prices)
+    pools, costs, used = _pools(trades, prices, budget=pool_budget)
     requested = runs
     if used and runs * len(used) > MAX_DRAWS:
         runs = max(MIN_RUNS, MAX_DRAWS // len(used))
@@ -172,13 +176,28 @@ def significance(
 # disimpan terpisah. Karena biaya tetap per trade, total biaya dikurangkan sekali per simulasi:
 # hasilnya sama dengan menarik dari pool (return - biaya), tetapi memori O(candle), bukan
 # O(trade x candle).
-type _Pool = tuple[Decimal, ...]
+class _LazyPool(Sequence[Decimal]):
+    """Pool yang dihitung saat ditarik: nilai sama persis dengan `_raw_returns`, tanpa disimpan."""
+
+    def __init__(self, close: tuple[Decimal, ...], side: Side, hold: int) -> None:
+        self._close, self._side, self._hold = close, side, hold
+
+    def __len__(self) -> int:
+        return len(self._close) - self._hold
+
+    def __getitem__(self, j: int) -> Decimal:  # type: ignore[override]
+        raw = self._close[j + self._hold] / self._close[j] - _ONE
+        return raw if self._side == "long" else -raw
+
+
+type _Pool = tuple[Decimal, ...] | _LazyPool
 
 
 def _pools(
-    trades: Sequence[SigTrade], prices: Mapping[str, PriceSeries]
+    trades: Sequence[SigTrade], prices: Mapping[str, PriceSeries], *, budget: int = POOL_BUDGET
 ) -> tuple[list[_Pool], list[Decimal], list[SigTrade]]:
     cache: dict[tuple[str, Side, int], _Pool] = {}
+    stored = 0
     pools: list[_Pool] = []
     costs: list[Decimal] = []
     used: list[SigTrade] = []
@@ -191,7 +210,12 @@ def _pools(
             continue
         key = (trade.symbol, trade.side, hold)
         if key not in cache:
-            cache[key] = _raw_returns(series.close, trade.side, hold)
+            size = len(series.close) - hold
+            if stored + size <= budget:
+                cache[key] = _raw_returns(series.close, trade.side, hold)
+                stored += size
+            else:
+                cache[key] = _LazyPool(series.close, trade.side, hold)
         pools.append(cache[key])
         costs.append(trade.cost)
         used.append(trade)
