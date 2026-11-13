@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <rect x="16" y="16" width="480" height="480" rx="104" fill="#0c0b09" stroke="#6b5a3c" stroke-width="12" />
+  <rect x="34" y="34" width="444" height="444" rx="88" stroke="#3f3628" stroke-width="3" />
+
+  <!-- Left candle (history / baseline) -->
+  <rect x="148" y="216" width="12" height="152" rx="6" fill="#968669" />
+  <rect x="128" y="246" width="52" height="88" rx="10" fill="#968669" />
+
+  <!-- Center T monogram (TAOS amber phosphor) -->
+  <rect x="116" y="128" width="280" height="52" rx="14" fill="#ffb000" />
+  <rect x="228" y="128" width="56" height="256" rx="14" fill="#ffb000" />
+
+  <!-- Right candle (bullish signal / profit) -->
+  <rect x="352" y="198" width="12" height="170" rx="6" fill="#4cd964" />
+  <rect x="332" y="220" width="52" height="112" rx="10" fill="#4cd964" />
+</svg>

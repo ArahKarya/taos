@@ -20,6 +20,10 @@ ASSETS = "/app/assets/"
 MAX_ASSET_BYTES = 8 * 1024 * 1024
 IMMUTABLE = ("Cache-Control", "public, max-age=31536000, immutable")
 NO_CACHE = ("Cache-Control", "no-cache")
+# Berkas web/public tanpa hash di nama (ikon, manifest PWA): divalidasi ulang, bukan immutable,
+# agar ikon baru terlihat tanpa menunggu cache setahun. Nama ber-hash Vite tetap immutable.
+STABLE_ASSETS = frozenset({"favicon.svg", "favicon.ico", "apple-touch-icon.png", "icon-192.png",
+                           "icon-512.png", "manifest.json"})  # fmt: skip
 MIME = {
     ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".woff2": "font/woff2", ".woff": "font/woff", ".svg": "image/svg+xml",
@@ -115,7 +119,8 @@ def _asset(webapp: WebApp, name: str) -> Response:
     mime = _mime(name)
     if data is None or mime is None:
         return _not_found()
-    return Response(200, data, mime, headers=(IMMUTABLE,), security=APP_SECURITY)
+    cache = NO_CACHE if name in STABLE_ASSETS else IMMUTABLE
+    return Response(200, data, mime, headers=(cache,), security=APP_SECURITY)
 
 
 def forbidden_response(webapp: WebApp, path: str, accept: str | None) -> Response | None:
