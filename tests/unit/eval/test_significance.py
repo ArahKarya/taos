@@ -6,9 +6,11 @@ from decimal import Decimal
 import pytest
 
 from taos.eval.significance import (
+    MAX_DRAWS,
     MIN_EPISODES,
     PriceSeries,
     SigTrade,
+    _pools,  # pyright: ignore[reportPrivateUsage]
     count_episodes,
     default_seed,
     sidak,
@@ -172,3 +174,39 @@ def test_short_drift_in_falling_market_is_not_skill() -> None:
 
     assert sig.observed_pct > 0
     assert sig.status == "random_like"
+
+
+def test_work_is_capped_by_reducing_runs() -> None:
+    """Review H1: pekerjaan (runs x trades) dibatasi agar daemon di Pi tidak tercekik."""
+    prices = _series(_zigzag(400))
+    one = _trade(0, prices)
+    trades = [one] * (MAX_DRAWS // 500)  # 500 runs muat; 1000 tidak
+
+    sig = significance(trades, {"BTC/USDT": prices}, runs=1000, seed=1)
+
+    assert sig.runs == 500
+    assert any("runs reduced" in n for n in sig.notes)
+
+
+def test_pools_are_shared_not_copied_per_trade() -> None:
+    """Review H1: memori O(candle), bukan O(trade x candle)."""
+    prices = _series(_zigzag(400))
+    trades = [_trade(i, prices, cost=D("0.001") * (i % 3)) for i in range(0, 380, 4)]
+
+    pools, costs, used = _pools(trades, {"BTC/USDT": prices})
+
+    assert len(used) == len(trades)
+    assert len({id(p) for p in pools}) == 1  # satu tuple bersama untuk (simbol, arah, tahan)
+    assert sum(costs, D(0)) == sum((t.cost for t in trades), D(0))
+
+
+def test_trades_outside_the_price_series_are_excluded() -> None:
+    """Review M2: cache lebih pendek dari periode tidak boleh memalsukan lama tahan."""
+    prices = _series(_zigzag(100))
+    inside = _trade(10, prices, hold=3)
+    before = SigTrade("BTC/USDT", "long", T0 - 5 * H, T0 + 2 * H, D("0.01"), D(0))
+    after = SigTrade("BTC/USDT", "long", T0 + 98 * H, T0 + 140 * H, D("0.01"), D(0))
+
+    sig = significance([inside, before, after], {"BTC/USDT": prices}, runs=100, seed=1)
+
+    assert (sig.trades, sig.excluded) == (1, 2)

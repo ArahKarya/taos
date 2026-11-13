@@ -40,6 +40,9 @@ MIN_EPISODES = 20
 MIN_RUNS = 100
 MAX_RUNS = 10_000
 DEFAULT_RUNS = 1000
+# Batas kerja (runs x trades): Monte Carlo bisa berjalan di proses daemon (evaluasi promosi) di Pi.
+# Di atas batas, runs dikurangi (tidak di bawah MIN_RUNS) dan dicatat; trade tidak dibuang.
+MAX_DRAWS = 2_000_000
 STRONG = Decimal("0.01")
 SUGGESTIVE = Decimal("0.05")
 _ZERO = Decimal(0)
@@ -141,11 +144,15 @@ def significance(
     if not MIN_RUNS <= runs <= MAX_RUNS:
         raise ValueError(f"runs must be between {MIN_RUNS} and {MAX_RUNS}")
     trials = max(1, trials)
-    pools, used = _pools(trades, prices)
+    pools, costs, used = _pools(trades, prices)
+    requested = runs
+    if used and runs * len(used) > MAX_DRAWS:
+        runs = max(MIN_RUNS, MAX_DRAWS // len(used))
     excluded = len(trades) - len(used)
     episodes = count_episodes(used)
     observed = sum((t.ret for t in used), _ZERO)
-    sims = sorted(_simulate(pools, runs, seed)) if used else [_ZERO] * runs
+    total_cost = sum(costs, _ZERO)
+    sims = sorted(s - total_cost for s in _simulate(pools, runs, seed)) if used else [_ZERO] * runs
     p_value = Decimal(1 + sum(1 for s in sims if s >= observed)) / (runs + 1) if used else None
     p_adjusted = sidak(p_value, trials) if p_value is not None else None
     status = _status(episodes, p_adjusted)
@@ -154,24 +161,27 @@ def significance(
         observed_pct=observed * _HUNDRED, random_median_pct=_median(sims) * _HUNDRED,
         random_p95_pct=sims[(95 * runs + 99) // 100 - 1] * _HUNDRED,
         p_value=p_value, trials=trials, p_adjusted=p_adjusted, seed=seed,
-        notes=_notes(status, len(used), excluded, episodes, trials),
+        notes=_notes(status, len(used), excluded, episodes, trials) + _reduced(requested, runs),
     )  # fmt: skip
 
 
-# Satu pool per trade: semua return acak yang mungkin (simbol, arah, lama tahan sama) dikurangi
-# biaya trade itu. Dihitung sekali, jadi tiap simulasi hanya memilih indeks.
+# Review H1: satu tuple return mentah BERSAMA per (simbol, arah, lama tahan); biaya tiap trade
+# disimpan terpisah. Karena biaya tetap per trade, total biaya dikurangkan sekali per simulasi:
+# hasilnya sama dengan menarik dari pool (return - biaya), tetapi memori O(candle), bukan
+# O(trade x candle).
 type _Pool = tuple[Decimal, ...]
 
 
 def _pools(
     trades: Sequence[SigTrade], prices: Mapping[str, PriceSeries]
-) -> tuple[list[_Pool], list[SigTrade]]:
-    cache: dict[tuple[str, Side, int], tuple[Decimal, ...]] = {}
+) -> tuple[list[_Pool], list[Decimal], list[SigTrade]]:
+    cache: dict[tuple[str, Side, int], _Pool] = {}
     pools: list[_Pool] = []
+    costs: list[Decimal] = []
     used: list[SigTrade] = []
     for trade in trades:
         series = prices.get(trade.symbol)
-        if series is None or not series.close:
+        if series is None or not _covers(series, trade):
             continue
         hold = max(1, _index(series, trade.exit_at) - _index(series, trade.entry_at))
         if len(series.close) < hold + 2:
@@ -179,9 +189,19 @@ def _pools(
         key = (trade.symbol, trade.side, hold)
         if key not in cache:
             cache[key] = _raw_returns(series.close, trade.side, hold)
-        pools.append(tuple(r - trade.cost for r in cache[key]))
+        pools.append(cache[key])
+        costs.append(trade.cost)
         used.append(trade)
-    return pools, used
+    return pools, costs, used
+
+
+def _covers(series: PriceSeries, trade: SigTrade) -> bool:
+    """Review M2: trade di luar rentang candle dikeluarkan; menjepit indeks ke tepi deret akan
+    memalsukan lama tahannya (dan pool acaknya)."""
+    opened = series.opened_at
+    if len(opened) < 2 or trade.entry_at < opened[0]:
+        return False
+    return trade.exit_at < opened[-1] + (opened[-1] - opened[-2])
 
 
 def _index(series: PriceSeries, at: datetime) -> int:
@@ -226,6 +246,12 @@ def _notes(status: Status, used: int, excluded: int, episodes: int, trials: int)
     if excluded:
         notes.append(f"{excluded} trades excluded (not enough candles)")
     return tuple(notes)
+
+
+def _reduced(requested: int, runs: int) -> tuple[str, ...]:
+    if runs >= requested:
+        return ()
+    return (f"runs reduced from {requested} to {runs} to bound the work",)
 
 
 def _pct(value: Decimal) -> str:
