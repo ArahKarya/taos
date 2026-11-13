@@ -69,6 +69,11 @@ class Facts:
     turned_off: frozenset[str] = field(default_factory=frozenset[str])
     # Dijeda/diarsip operator sesudah perubahan autopilot terakhir (M4).
     vetoed: frozenset[str] = field(default_factory=frozenset[str])
+    # Hanya ada satu slot job backtest (U3): job yang masih antre/berjalan saat siklus mulai, dan
+    # backtest yang sudah lolos di siklus ini, membuat usulan backtest berikutnya pasti ditolak
+    # eksekutor. Ditolak di sini agar tidak menghabiskan kuota harian.
+    backtest_busy: bool = False
+    cycle_backtests: int = 0
 
     @property
     def active(self) -> frozenset[str]:
@@ -110,7 +115,8 @@ def validate_all(proposals: tuple[Proposal, ...], facts: Facts) -> tuple[Verdict
 def _after(facts: Facts, verdict: Verdict) -> Facts:
     name = verdict.strategy
     if verdict.action == "backtest":
-        return replace(facts, backtests_used=facts.backtests_used + 1)
+        return replace(facts, backtests_used=facts.backtests_used + 1,
+                       cycle_backtests=facts.cycle_backtests + 1)  # fmt: skip
     if verdict.action == "hold" or name is None:
         return facts
     on, off = set(facts.turned_on), set(facts.turned_off)
@@ -294,6 +300,10 @@ def _backtest(proposal: Proposal, facts: Facts) -> Checked:
     if isinstance(days, bool) or not isinstance(days, int) or not MIN_DAYS <= days <= MAX_DAYS:
         raise Rejected("bad_days", f"days must be an integer {MIN_DAYS}..{MAX_DAYS}")
     entries = _grid(grid, mode)
+    if facts.cycle_backtests >= 1:
+        raise Rejected("one_backtest_per_cycle", "only one backtest job can run at a time")
+    if facts.backtest_busy:
+        raise Rejected("backtest_slot_busy", "a backtest job is still queued or running")
     if facts.backtests_used >= facts.config.max_backtests_per_day:
         raise Rejected("backtest_quota", f"{facts.backtests_used} of"
                        f" {facts.config.max_backtests_per_day} backtests used today")  # fmt: skip

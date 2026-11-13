@@ -63,3 +63,36 @@ def test_web_context_keeps_the_operator_actor() -> None:
                   TailnetIdentity("alice", None, None, None, ()), None)  # fmt: skip
 
     assert ctx.actor == "operator:web:alice"
+
+
+def test_a_busy_backtest_slot_is_not_a_counted_attempt(tmp_path: Path) -> None:
+    """Slot backtest penuh bukan percobaan strategi: `rejected`, tidak menghabiskan kuota."""
+
+    def backtest(params: dict[str, object], ctx: Context) -> Outcome:
+        raise Refused("job_running", "a backtest job is already running")
+
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    store = ActionStore(tmp_path / "state.db")
+    executor = AutopilotExecutor("demo", skills, store, {"backtest": backtest})
+    verdict = Verdict("backtest", True, "ok", "", "ema", {"mode": "run", "days": 90}, "why")
+
+    done = executor.run(verdict, "ap-c1-1")
+
+    assert done.verdict == "rejected"
+    assert "job_running" in done.detail
+
+
+def test_only_the_backtest_slot_refusal_is_exempt(tmp_path: Path) -> None:
+    """Penolakan lain (atau teks bebas yang memuat 'job_running') tetap percobaan `failed`."""
+
+    def backtest(params: dict[str, object], ctx: Context) -> Outcome:
+        raise Refused("bad_range", "range: job_running: not really")
+
+    skills = tmp_path / "skills"
+    skills.mkdir()
+    executor = AutopilotExecutor("demo", skills, ActionStore(tmp_path / "state.db"),
+                                 {"backtest": backtest})  # fmt: skip
+    verdict = Verdict("backtest", True, "ok", "", "ema", {"mode": "run", "days": 90}, "why")
+
+    assert executor.run(verdict, "ap-c1-1").verdict == "failed"

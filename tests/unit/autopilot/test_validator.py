@@ -221,3 +221,21 @@ def test_backtest_quota_is_separate() -> None:
 
     assert _code(proposal, backtests_used=6) == "backtest_quota"
     assert _code(proposal, actions_used=99) == "ok"
+
+
+def test_only_one_backtest_per_cycle() -> None:
+    """Hanya ada satu slot job backtest: usulan kedua dalam siklus yang sama pasti gagal di
+    eksekutor dan dulu ikut menghabiskan kuota harian (siklus pertama di Pi, 13 Nov)."""
+    one = _p("backtest", strategy="ema-trend", mode="run", days=90)
+    two = _p("backtest", strategy="ema-trend", mode="walkforward", days=120)
+
+    verdicts = validate_all((one, two), facts(skill("ema-trend")))
+
+    assert [v.code for v in verdicts] == ["ok", "one_backtest_per_cycle"]
+
+
+def test_backtest_refused_while_the_slot_is_busy() -> None:
+    proposal = _p("backtest", strategy="ema-trend", mode="run", days=90)
+
+    assert _code(proposal, backtest_busy=True) == "backtest_slot_busy"
+    assert _code(proposal, backtest_busy=False) == "ok"

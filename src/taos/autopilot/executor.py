@@ -42,6 +42,9 @@ ExecVerdict = Literal["applied", "rejected", "failed"]
 ALLOWED_STEPS = frozenset({"strategy-pause", "strategy-save", "strategy-activate", "backtest",
                            "backtest-cancel", "daemon-restart"})  # fmt: skip
 CHANGED = frozenset({"sha_mismatch", "base_changed"})
+# Penolakan yang bukan percobaan strategi (sumber daya penuh): tetap `rejected`, tidak dihitung
+# kuota/cooldown. Hanya slot job backtest tunggal (U3).
+NOT_ATTEMPTS = frozenset({"job_running"})
 CATALOGUE_STEPS = frozenset({"pause", "activate", "tune", "backtest"})
 
 
@@ -88,6 +91,10 @@ class AutopilotExecutor:
             return Executed("rejected", f"{verdict.action} has no executor", {})
         done = self._run(verdict, key)
         if done.verdict != "rejected":
+            return done
+        if verdict.action == "backtest" and any(
+            done.detail.startswith(f"backtest: {code}:") for code in NOT_ATTEMPTS
+        ):
             return done
         if any(f": {code}:" in done.detail for code in CHANGED):
             return Executed("failed", f"changed_since_review: {done.detail}"[:300], done.result)

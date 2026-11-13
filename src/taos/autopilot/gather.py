@@ -42,6 +42,13 @@ _JOBS = (
     " AND status = 'done' ORDER BY created_at DESC LIMIT 20"
 )
 
+_BUSY = "SELECT 1 FROM backtest_jobs WHERE status IN ('queued', 'running') LIMIT 1"
+
+
+def _backtest_busy(state: sqlite3.Connection) -> bool:
+    return state.execute(_BUSY).fetchone() is not None
+
+
 _OPERATOR_VERSION = (
     "SELECT content FROM strategy_versions WHERE name = ? AND kind != 'staged'"
     " AND (login IS NULL OR login != 'autopilot') ORDER BY id DESC LIMIT 1"
@@ -205,6 +212,7 @@ def gather(
             )  # fmt: skip
         views = {n: with_baseline(state, v) for n, v in views.items()}
         vetoed = operator_vetoes(state, views)
+        busy = _backtest_busy(state)
     venue = trading_venue(config)
     facts = Facts(
         config=config.autopilot, mode=config.mode, real_money=is_real_money(config),
@@ -213,7 +221,7 @@ def gather(
         strategies=views, actions_used=used.actions, backtests_used=used.backtests,
         last_change=store.last_changes(),
         evidence_ok={n: evidence_ok(d, views[n].sha256, now) for n, d in data.items()}, now=now,
-        vetoed=vetoed,
+        vetoed=vetoed, backtest_busy=busy,
     )  # fmt: skip
     return Gathered(facts, data, store.recent(PREVIOUS))
 

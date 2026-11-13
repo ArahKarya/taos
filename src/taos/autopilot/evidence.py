@@ -172,6 +172,7 @@ def build_evidence(
             "max_active": config.max_active, "cooldown_hours": config.cooldown_hours,
             "actions_left_today": max(config.max_actions_per_day - facts.actions_used, 0),
             "backtests_left_today": max(config.max_backtests_per_day - facts.backtests_used, 0),
+            "backtest_slot_free": not facts.backtest_busy,
         },
         "strategies": strategies,
         "previous_decisions": [previous_row(d, frozenset(facts.strategies)) for d in previous],
