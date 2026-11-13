@@ -47,6 +47,7 @@ _FINAL = (
     " AND status IN ('done', 'failed', 'timeout') ORDER BY created_at DESC LIMIT 20"
 )
 _FAILED = frozenset({"failed", "timeout"})
+MODES = ("run", "walkforward")
 
 _BUSY = "SELECT 1 FROM backtest_jobs WHERE status IN ('queued', 'running') LIMIT 1"
 
@@ -146,33 +147,45 @@ def latest_backtests(conn: sqlite3.Connection | None, name: str) -> dict[str, ob
     return found
 
 
-def last_failed(conn: sqlite3.Connection | None, name: str) -> dict[str, datetime | None]:
-    """Per mode: kapan job terakhir gagal/timeout, bila job final TERBARU mode itu gagal.
-    Hanya waktu, tanpa teks error (keluaran anak = teks bebas, tidak masuk prompt)."""
-    out: dict[str, datetime | None] = {"run": None, "walkforward": None}
-    seen: set[str] = set()
+def _final_jobs(conn: sqlite3.Connection | None, name: str) -> dict[str, tuple[bool, object]]:
+    """Per mode: (job final terbaru gagal/timeout?, waktu mentahnya)."""
     rows: list[tuple[object, object, object]] = (
         [] if conn is None else conn.execute(_FINAL, (name,)).fetchall()
     )
+    out: dict[str, tuple[bool, object]] = {}
     for raw_mode, status, finished in rows:
         mode = str(raw_mode)
-        if mode in out and mode not in seen:
-            seen.add(mode)
-            at = _when(finished) if status in _FAILED else None
-            out[mode] = at if at is None or at.tzinfo else at.replace(tzinfo=UTC)
+        if mode in MODES and mode not in out:
+            out[mode] = (status in _FAILED, finished)
     return out
+
+
+def _aware(value: object) -> datetime | None:
+    at = _when(value)
+    return at if at is None or at.tzinfo else at.replace(tzinfo=UTC)
+
+
+def last_failed(conn: sqlite3.Connection | None, name: str) -> dict[str, datetime | None]:
+    """Per mode: kapan job terakhir gagal/timeout, bila job final TERBARU mode itu gagal.
+    Hanya waktu, tanpa teks error (keluaran anak = teks bebas, tidak masuk prompt)."""
+    jobs = _final_jobs(conn, name)
+    return {
+        mode: _aware(jobs[mode][1]) if mode in jobs and jobs[mode][0] else None for mode in MODES
+    }
 
 
 def failed_recently(
     conn: sqlite3.Connection, names: Iterable[str], now: datetime, hours: int
 ) -> frozenset[tuple[str, str]]:
+    """Fail-closed (review M2): waktu yang tak terbaca atau di masa depan dianggap baru gagal."""
     window = timedelta(hours=hours)
-    return frozenset(
-        (name, mode)
-        for name in names
-        for mode, at in last_failed(conn, name).items()
-        if at is not None and timedelta(0) <= now - at <= window
-    )
+    blocked: set[tuple[str, str]] = set()
+    for name in names:
+        for mode, (failed, raw) in _final_jobs(conn, name).items():
+            at = _aware(raw)
+            if failed and (at is None or now - at <= window):
+                blocked.add((name, mode))
+    return frozenset(blocked)
 
 
 def _load(raw: object) -> dict[str, object]:

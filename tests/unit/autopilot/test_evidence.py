@@ -241,3 +241,16 @@ def test_backtests_need_a_paper_venue() -> None:
 
     assert (without.facts.backtest_available, with_paper.facts.backtest_available) == (False, True)
     assert evidence["autopilot"]["backtest_available"] is False  # type: ignore[index]
+
+
+def test_a_failure_with_an_unusable_time_still_blocks_a_retry() -> None:
+    """Review M2 (fail-closed): waktu rusak atau di masa depan tetap dianggap baru gagal."""
+    paths = _profile()
+    _failed_job(paths, "bt-f1", "run", "not-a-time")
+    _failed_job(paths, "bt-f2", "walkforward", (NOW + timedelta(hours=2)).isoformat())
+
+    found = gather(paths, parse_config(CONFIG), AutopilotStore(paths.state_db, "ap",
+                   clock=lambda: NOW), lambda _n: None, NOW)  # fmt: skip
+
+    assert found.facts.backtest_failed == frozenset({("ema-trend", "run"),
+                                                     ("ema-trend", "walkforward")})  # fmt: skip

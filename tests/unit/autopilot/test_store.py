@@ -142,8 +142,16 @@ def _job(
     with closing(db.open_database(state_db, "state")) as conn, conn:
         conn.execute(
             "INSERT INTO backtest_jobs (id, strategy, mode, params, status, requested_by,"
-            " created_at) VALUES (?, 'a', 'walkforward', '{}', ?, ?, ?)",
-            (job, status, requested_by, at.isoformat()),
+            " created_at, started_at, finished_at)"
+            " VALUES (?, 'a', 'walkforward', '{}', ?, ?, ?, ?, ?)",
+            (
+                job,
+                status,
+                requested_by,
+                at.isoformat(),
+                at.isoformat(),
+                (at + timedelta(seconds=6)).isoformat(),
+            ),
         )
 
 
@@ -167,3 +175,21 @@ def test_refunds_never_go_below_zero(state_db: Path) -> None:
     _job(state_db, "bt-1", "failed", NOW)
 
     assert store.usage().backtests == 0
+
+
+def test_only_a_fast_failure_gives_its_quota_back(state_db: Path) -> None:
+    """Review M1: kegagalan sesudah lama berjalan sudah memakai mesin; tetap dihitung."""
+    store = _store(state_db)
+    store.record(Decision("c1", "backtest", "applied", "a"))
+    store.record(Decision("c2", "backtest", "applied", "a"))
+    with closing(db.open_database(state_db, "state")) as conn, conn:
+        for job, seconds in (("bt-fast", 6), ("bt-slow", 600)):
+            conn.execute(
+                "INSERT INTO backtest_jobs (id, strategy, mode, params, status, requested_by,"
+                " created_at, started_at, finished_at) VALUES (?, 'a', 'run', '{}', 'failed',"
+                " 'autopilot', ?, ?, ?)",
+                (job, NOW.isoformat(), NOW.isoformat(),
+                 (NOW + timedelta(seconds=seconds)).isoformat()),
+            )  # fmt: skip
+
+    assert store.usage().backtests == 1
