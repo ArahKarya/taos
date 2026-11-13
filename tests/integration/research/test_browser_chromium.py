@@ -1,15 +1,19 @@
 """B65 §5: integrasi dengan Chromium sungguhan; dilewati bila tidak ada browser.
 
-Halaman disajikan server HTTP lokal di 127.0.0.1. Loopback HANYA bisa dipakai lewat izin test
-eksplisit (`AddressGuard(allow_loopback=True)` + allowlist yang dibangun di kode); penjaga alamat
-privat tanpa izin itu diuji di tests/unit/research/browser. Chromium sendiri dicegah keluar mesin
-dengan `--host-resolver-rules` (penjaga jaringan test hanya menjaga proses Python).
+Halaman disajikan server HTTP lokal di 127.0.0.1 dengan nama `page.test`. Nama itu hanya dikenal
+resolver penjaga TAOS (bukan DNS Chromium: `--host-resolver-rules` membuat semua nama gagal di
+Chromium), jadi halaman yang terbuka membuktikan Chromium tidak me-resolve sendiri dan semua lalu
+lintas lewat proxy egress. Alamat non-publik HANYA bisa dipakai lewat izin test eksplisit untuk
+SATU titik akhir (alamat, port) server halaman; port loopback lain (WebSocket, gambar) tetap
+ditolak. Penjaga alamat privat tanpa izin diuji di tests/unit/research/browser.
 """
 
 import os
+import socket
 import subprocess
 import threading
-from collections.abc import Iterator
+import time
+from collections.abc import Iterable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -17,6 +21,7 @@ import pytest
 
 from taos.research.browser.hosts import AddressGuard, HostAllowlist, UrlPolicy
 from taos.research.browser.launch import BrowserProcess, find_chromium
+from taos.research.browser.proxy import EgressProxy
 from taos.research.browser.runner import Limits, chromium_factory
 from taos.research.browser.session import run_steps
 from taos.research.browser.steps import parse_steps
@@ -49,17 +54,57 @@ ESCAPE = b"""<!doctype html><title>Escape</title><p>escape page</p>
 <script>window.addEventListener('load', () => { location.href = 'https://blocked.example/'; });
 </script>"""
 PAGES = {"/index.html": INDEX, "/next.html": NEXT, "/form.html": FORM, "/escape.html": ESCAPE}
+PROBE = """<!doctype html><title>Probe</title><p id="s">probe page</p>
+<script>
+window.addEventListener('load', () => {{
+  try {{ new WebSocket('ws://127.0.0.1:{ws}/socket'); }} catch (e) {{}}
+  try {{ new WebSocket('ws://10.255.255.1/socket'); }} catch (e) {{}}
+  document.body.insertAdjacentHTML('beforeend',
+    '<img src="http://127.0.0.1:{img}/pixel.png"><img src="http://10.255.255.1/pixel.png">');
+  document.getElementById('s').textContent = 'probes-sent';
+}});
+</script>"""
+
+
+class Sink:
+    """Server TCP yang hanya mencatat koneksi masuk (target WebSocket/gambar yang dilarang)."""
+
+    def __init__(self) -> None:
+        self.hits = 0
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        self.port = int(self.sock.getsockname()[1])
+        self._stop = threading.Event()
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while not self._stop.is_set():
+            try:
+                conn, _peer = self.sock.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                return
+            self.hits += 1
+            conn.close()
+
+    def close(self) -> None:
+        self._stop.set()
+        self.sock.close()
 
 
 class Site:
     def __init__(self) -> None:
         self.requests: list[tuple[str, str]] = []
+        self.pages = dict(PAGES)
         site = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self) -> None:
                 site.requests.append(("GET", self.path))
-                body = PAGES.get(self.path)
+                body = site.pages.get(self.path)
                 self.send_response(200 if body else 404)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.end_headers()
@@ -74,7 +119,8 @@ class Site:
                 del format, args
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.port = int(self.server.server_address[1])
+        self.base = f"http://page.test:{self.port}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
     def close(self) -> None:
@@ -92,19 +138,26 @@ def site() -> Iterator[Site]:
 class Started:
     def __init__(self) -> None:
         self.processes: list[BrowserProcess] = []
+        self.proxies: list[EgressProxy] = []
 
-    def __call__(self, process: BrowserProcess) -> None:
+    def __call__(self, process: BrowserProcess, proxy: EgressProxy) -> None:
         self.processes.append(process)
+        self.proxies.append(proxy)
 
 
-def _policy() -> UrlPolicy:
-    # Izin test eksplisit: loopback + allowlist berisi literal IP (config menolak keduanya).
-    return UrlPolicy(HostAllowlist(frozenset({"127.0.0.1"}), frozenset()),
-                     AddressGuard(allow_loopback=True))  # fmt: skip
+def _policy(site: Site) -> UrlPolicy:
+    # Izin test eksplisit: satu titik akhir non-publik (server halaman) dan nama `page.test`.
+    def resolve(host: str) -> Iterable[str]:
+        if host != "page.test":
+            raise OSError("unknown in test")
+        return ["127.0.0.1"]
+
+    guard = AddressGuard(resolve, allowed_endpoints=frozenset({("127.0.0.1", site.port)}))
+    return UrlPolicy(HostAllowlist(frozenset({"page.test"}), frozenset()), guard)
 
 
-def _run(steps: list[dict[str, object]], started: Started, session_s: float = 45.0):
-    policy = _policy()
+def _run(site: Site, steps: list[dict[str, object]], started: Started, session_s: float = 45.0):
+    policy = _policy(site)
     factory = chromium_factory(CHROMIUM, extra_args=OFFLINE, on_start=started)
     with factory(policy, Limits(20.0, session_s)) as driver:
         return run_steps(parse_steps(steps), driver, policy, text_limit=20_000)
@@ -132,7 +185,7 @@ def test_reads_javascript_text_follows_by_number_and_blocks_writes(site: Site) -
         {"action": "follow", "n": 1},
     ]
 
-    items = _run(steps, started)
+    items = _run(site, steps, started)
 
     first = items[0]
     assert first.title == "Listing board"
@@ -154,7 +207,7 @@ def test_follow_to_blocked_host_is_refused(site: Site) -> None:
     started = Started()
 
     with pytest.raises(ResearchError, match="blocked host"):
-        _run([{"action": "open", "url": f"{site.base}/index.html"},
+        _run(site, [{"action": "open", "url": f"{site.base}/index.html"},
               {"action": "follow", "n": 2}], started)  # fmt: skip
 
     _assert_cleaned_up(started)
@@ -165,7 +218,7 @@ def test_form_post_on_the_page_never_reaches_the_server(site: Site) -> None:
 
     # Halaman yang mencoba mengirim data gagal (read-only), dan request POST tidak keluar.
     with pytest.raises(ResearchError, match="method POST"):
-        _run([{"action": "open", "url": f"{site.base}/form.html"}], started)
+        _run(site, [{"action": "open", "url": f"{site.base}/form.html"}], started)
 
     assert ("GET", "/form.html") in site.requests
     assert [r for r in site.requests if r[0] == "POST"] == []
@@ -176,7 +229,7 @@ def test_page_cannot_navigate_itself_off_the_allowlist(site: Site) -> None:
     started = Started()
 
     with pytest.raises(ResearchError, match="blocked host"):
-        _run([{"action": "open", "url": f"{site.base}/escape.html"}], started)
+        _run(site, [{"action": "open", "url": f"{site.base}/escape.html"}], started)
 
     _assert_cleaned_up(started)
 
@@ -187,7 +240,40 @@ def test_session_timeout_kills_the_browser(site: Site, tmp_path: Path) -> None:
     many: list[dict[str, object]] = [{"action": "open", "url": f"{site.base}/index.html"}] * 6
 
     with pytest.raises(ResearchError) as caught:
-        _run(many, started, session_s=1.5)
+        _run(site, many, started, session_s=1.5)
 
     assert caught.value.code == "timeout"
+    _assert_cleaned_up(started)
+
+
+def test_chromium_never_resolves_names_itself(site: Site) -> None:
+    # `page.test` gagal di resolver Chromium (host-resolver-rules) dan hanya dikenal penjaga:
+    # halaman terbuka = nama tujuan di-resolve proxy, ke alamat yang sudah dicek.
+    started = Started()
+
+    items = _run(site, [{"action": "open", "url": f"{site.base}/next.html"}], started)
+
+    assert items[0].title == "Second"
+    assert ("page.test", "127.0.0.1", site.port) in started.proxies[0].connected
+    _assert_cleaned_up(started)
+
+
+def test_websocket_and_images_to_private_addresses_never_arrive(site: Site) -> None:
+    ws, img = Sink(), Sink()
+    site.pages["/probe.html"] = PROBE.format(ws=ws.port, img=img.port).encode()
+    started = Started()
+    try:
+        items = _run(site, [{"action": "open", "url": f"{site.base}/probe.html"},
+                            {"action": "scroll", "direction": "down"}], started)  # fmt: skip
+        time.sleep(0.5)  # beri waktu koneksi yang (seharusnya tidak) datang
+    finally:
+        ws.close()
+        img.close()
+
+    assert items[0].text is not None
+    assert "probes-sent" in items[0].text
+    assert ws.hits == 0, "WebSocket reached a loopback port outside the allowance"
+    assert img.hits == 0, "image reached a loopback port outside the allowance"
+    refused = " ".join(started.proxies[0].refused)
+    assert "127.0.0.1" in refused  # WebSocket lewat proxy dan ditolak di sana
     _assert_cleaned_up(started)

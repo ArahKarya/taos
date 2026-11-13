@@ -548,6 +548,13 @@ PrivateTmp); sandbox Chromium memakai user namespace, jadi unit tidak boleh dibe
 `RestrictNamespaces=`. Bila `taos` berjalan sebagai root (mis. kontainer), `--no-sandbox`
 dipakai dan dicatat di log.
 
+Semua lalu lintas Chromium (http, https, WebSocket, juga ke `127.0.0.1`) lewat proxy egress
+kecil di dalam proses `taos` (127.0.0.1, port acak per sesi, ditutup di akhir sesi). Proxy yang
+me-resolve DNS dan menolak alamat privat/Tailscale/loopback/metadata serta port selain 80/443;
+Chromium sendiri tidak me-resolve nama tujuan. Halaman yang mencoba membuka WebSocket atau gambar
+ke router, Pi, atau tailnet ditolak di sana. Gladi Linux (`deploy/rehearsal/run.sh`, fase
+`browser`) menjalankan satu sesi di sandbox yang disalin dari unit ini.
+
 ### Strategi buatan agent (F5)
 
 Agent bisa membuat draft strategi (`skill_draft`) tetapi tidak pernah mengaktifkannya. Tinjau dan

@@ -65,16 +65,27 @@ def find_chromium(
     return next((p for p in extra_paths if _executable(p)), None)
 
 
-def chromium_args(profile_dir: Path, *, no_sandbox: bool, extra: Sequence[str] = ()) -> list[str]:
+def chromium_args(
+    profile_dir: Path,
+    *,
+    no_sandbox: bool,
+    proxy_port: int | None = None,
+    extra: Sequence[str] = (),
+) -> list[str]:
     args = [
         "--headless=new", "--remote-debugging-pipe", f"--user-data-dir={profile_dir}",
         "--no-first-run", "--no-default-browser-check", "--disable-gpu", "--disable-extensions",
         "--disable-background-networking", "--disable-sync", "--mute-audio",
         "--disable-component-update", "--disable-default-apps", "--disable-dev-shm-usage",
         "--password-store=basic", "--use-mock-keychain", "--window-size=1280,900",
-        # WebRTC tidak lewat domain Fetch: jangan bocorkan alamat lokal lewat UDP.
-        "--webrtc-ip-handling-policy=disable_non_proxied_udp", "--force-webrtc-ip-handling-policy",
+        # WebRTC tidak lewat domain Fetch maupun proxy HTTP untuk UDP: matikan UDP tanpa proxy.
+        "--webrtc-ip-handling-policy=disable_non_proxied_udp",
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     ]  # fmt: skip
+    if proxy_port is not None:
+        # Semua koneksi (juga ke loopback: `<-loopback>` mencabut bypass bawaan) lewat proxy
+        # egress yang me-resolve dan memeriksa alamat sendiri.
+        args += [f"--proxy-server=http://127.0.0.1:{proxy_port}", "--proxy-bypass-list=<-loopback>"]
     if no_sandbox:
         args.append("--no-sandbox")
     return [*args, *extra]
@@ -105,7 +116,12 @@ class BrowserProcess:
 
     @classmethod
     def start(
-        cls, binary: str, *, extra_args: Sequence[str] = (), nice: bool = True
+        cls,
+        binary: str,
+        *,
+        extra_args: Sequence[str] = (),
+        nice: bool = True,
+        proxy_port: int | None = None,
     ) -> "BrowserProcess":
         if not _executable(binary):
             raise ResearchError("setup_required", "chromium not found or not executable")
@@ -114,8 +130,10 @@ class BrowserProcess:
             _log.warning("chromium sandbox unavailable (running as root): using --no-sandbox")
         profile = Path(tempfile.mkdtemp(prefix="taos-browser-"))
         try:
-            return cls._spawn(binary, profile, chromium_args(profile, no_sandbox=no_sandbox,
-                                                             extra=extra_args), nice)  # fmt: skip
+            args = chromium_args(
+                profile, no_sandbox=no_sandbox, proxy_port=proxy_port, extra=extra_args
+            )
+            return cls._spawn(binary, profile, args, nice)
         except BaseException:
             shutil.rmtree(profile, ignore_errors=True)
             raise

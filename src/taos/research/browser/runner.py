@@ -17,6 +17,7 @@ from taos.research.browser.cdp import CdpClient
 from taos.research.browser.driver import CdpDriver
 from taos.research.browser.hosts import UrlPolicy
 from taos.research.browser.launch import BrowserProcess, browser_slot, find_chromium
+from taos.research.browser.proxy import EgressProxy
 from taos.research.browser.session import Driver
 from taos.research.errors import ResearchError
 
@@ -33,12 +34,15 @@ DriverFactory = Callable[[UrlPolicy, Limits], AbstractContextManager[Driver]]
 Finder = Callable[[str | None], str | None]
 
 
+OnStart = Callable[[BrowserProcess, EgressProxy], None]
+
+
 def chromium_factory(
     chromium_path: str | None,
     *,
     extra_args: Sequence[str] = (),
     finder: Finder = find_chromium,
-    on_start: Callable[[BrowserProcess], None] | None = None,
+    on_start: OnStart | None = None,
 ) -> DriverFactory:
     @contextlib.contextmanager
     def factory(policy: UrlPolicy, limits: Limits) -> Generator[Driver]:
@@ -50,23 +54,37 @@ def chromium_factory(
             )
         with browser_slot():
             end = time.monotonic() + limits.session_s
-            process = BrowserProcess.start(binary, extra_args=extra_args)
-            if on_start is not None:
-                on_start(process)
-            fired = threading.Event()
-            watchdog = threading.Timer(limits.session_s + _WATCHDOG_GRACE_S,
-                                       _kill_group, (process.pid, fired))  # fmt: skip
-            watchdog.daemon = True
-            watchdog.start()
+            # Proxy egress berbagi penjaga (dan cache DNS) dengan lapisan CDP sesi ini.
+            proxy = EgressProxy(policy.guard, idle_timeout_s=limits.action_timeout_s)
             try:
-                yield _ready_driver(process, policy, limits, end)
-            except ResearchError as failure:
-                raise _timed_out(failure, fired) from None
+                port = proxy.start()
+                process = BrowserProcess.start(binary, extra_args=extra_args, proxy_port=port)
+                if on_start is not None:
+                    on_start(process, proxy)
+                with _watched(process, limits) as fired:
+                    try:
+                        yield _ready_driver(process, policy, limits, end)
+                    except ResearchError as failure:
+                        raise _timed_out(failure, fired) from None
             finally:
-                watchdog.cancel()
-                process.stop()
+                proxy.close()
 
     return factory
+
+
+@contextlib.contextmanager
+def _watched(process: BrowserProcess, limits: Limits) -> Generator[threading.Event]:
+    """Pengawas tenggat sesi; browser selalu dihentikan saat keluar."""
+    fired = threading.Event()
+    watchdog = threading.Timer(limits.session_s + _WATCHDOG_GRACE_S,
+                               _kill_group, (process.pid, fired))  # fmt: skip
+    watchdog.daemon = True
+    watchdog.start()
+    try:
+        yield fired
+    finally:
+        watchdog.cancel()
+        process.stop()
 
 
 def _ready_driver(

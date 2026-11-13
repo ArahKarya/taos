@@ -75,6 +75,16 @@ def test_args_use_the_pipe_never_a_tcp_port(tmp_path: Path) -> None:
     assert "--no-sandbox" in chromium_args(tmp_path, no_sandbox=True)
 
 
+def test_all_traffic_goes_through_the_egress_proxy_including_loopback(tmp_path: Path) -> None:
+    args = chromium_args(tmp_path, no_sandbox=False, proxy_port=43210)
+
+    assert "--proxy-server=http://127.0.0.1:43210" in args
+    # Tanpa `<-loopback>` Chromium melewati proxy untuk localhost/127.0.0.1.
+    assert "--proxy-bypass-list=<-loopback>" in args
+    assert "--force-webrtc-ip-handling-policy=disable_non_proxied_udp" in args
+    assert not any(a.startswith("--proxy-pac-url") for a in args)
+
+
 def test_pipe_fds_3_and_4_reach_the_child(tmp_path: Path) -> None:
     # fd 3 = perintah ke browser, fd 4 = balasan dari browser (kontrak §2).
     binary = _script(

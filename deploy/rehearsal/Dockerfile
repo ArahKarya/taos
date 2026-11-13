@@ -19,6 +19,8 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         systemd systemd-sysv dbus python3 python3-venv sudo procps sqlite3 iproute2 curl \
         openssl ca-certificates tar util-linux \
+    # Kanal riset browser (B65): Chromium Debian seperti di Pi (`apt install chromium`).
+        chromium \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
     # Unit bawaan yang tidak berguna/mengganggu di container.

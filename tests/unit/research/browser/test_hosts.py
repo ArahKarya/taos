@@ -132,10 +132,34 @@ def test_unresolvable_host_is_blocked_not_allowed() -> None:
         AddressGuard(PUBLIC).check("nope.example.org")
 
 
-def test_loopback_needs_the_explicit_test_allowance() -> None:
-    AddressGuard(PUBLIC, allow_loopback=True).check("127.0.0.1")
-    with pytest.raises(ResearchError):
-        AddressGuard(PUBLIC, allow_loopback=True).check("10.0.0.1")  # hanya loopback
+def test_non_public_endpoint_needs_the_exact_test_allowance() -> None:
+    guard = AddressGuard(PUBLIC, allowed_endpoints=frozenset({("127.0.0.1", 8080)}))
+
+    assert guard.vet("127.0.0.1", 8080) == "127.0.0.1"
+    for host, port in (("127.0.0.1", 8081), ("127.0.0.1", None), ("10.0.0.1", 8080)):
+        with pytest.raises(ResearchError):
+            guard.vet(host, port)
+
+
+@pytest.mark.parametrize("port", [22, 8080, 8443, 9222, 0])
+def test_only_standard_ports_on_public_hosts(port: int) -> None:
+    with pytest.raises(ResearchError, match="blocked port"):
+        AddressGuard(PUBLIC).vet("www.binance.com", port)
+
+
+def test_vet_returns_the_checked_address_and_never_resolves_twice() -> None:
+    answers = iter([["93.184.216.34"], ["10.0.0.1"]])  # rebinding: publik lalu privat
+    calls: list[str] = []
+
+    def rebinding(host: str) -> Iterable[str]:
+        calls.append(host)
+        return next(answers)
+
+    guard = AddressGuard(rebinding)
+
+    assert guard.vet("rebind.example.net", 443) == "93.184.216.34"
+    assert guard.vet("rebind.example.net", 443) == "93.184.216.34"
+    assert calls == ["rebind.example.net"]
 
 
 # --- kebijakan URL ---------------------------------------------------------------------------
