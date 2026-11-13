@@ -79,8 +79,50 @@ def may(path: Path, who: Principal, want: int, *, stat_fn: StatFn = os.stat) -> 
         return False
 
 
+SHARED_TREES = ("skills", "logs", "pipelines")
+MAX_TREE_ENTRIES = 5000
+type WalkFn = Callable[[Path], list[Path]]
+
+
+def walk_shared(root: Path) -> list[Path]:
+    """Folder dan berkas tidak tersembunyi di pohon yang dibaca dashboard (dibatasi)."""
+    found: list[Path] = []
+    for tree in SHARED_TREES:
+        top = root / tree
+        if not top.is_dir() or top.is_symlink():
+            continue
+        found.append(top)
+        for current, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            base = Path(current)
+            found.extend(base / n for n in (*dirs, *files) if not n.startswith("."))
+            if len(found) >= MAX_TREE_ENTRIES:
+                return found[:MAX_TREE_ENTRIES]
+    return found
+
+
+def _tree_finding(root: Path, who: Principal, entries: list[Path], stat_fn: StatFn) -> Finding:
+    """Pi 14 Nov: berkas yang ditulis ulang di folder tanpa setgid jadi bergrup user daemon dan
+    dashboard gagal membacanya. Folder harus bisa dimasuki, berkas harus terbaca."""
+    blocked: list[str] = []
+    for path in entries:
+        try:
+            is_dir = stat.S_ISDIR(stat_fn(path).st_mode)
+        except OSError:
+            continue
+        need = READ | EXEC if is_dir else READ
+        if not may(path, who, need, stat_fn=stat_fn):
+            blocked.append(str(path.relative_to(root)))
+    shown = ", ".join(blocked[:3]) + (f" (+{len(blocked) - 3} more)" if len(blocked) > 3 else "")
+    if not blocked:
+        return Finding("shared_trees_readable", True, "skills/logs/pipelines readable")
+    detail = (f"not readable by the dashboard user: {shown}; shared folders need setgid 2750"
+              " group taos-ui (files 0640)")  # fmt: skip
+    return Finding("shared_trees_readable", False, detail)
+
+
 def static_findings(
-    paths: ProfilePaths, who: Principal, *, stat_fn: StatFn = os.stat
+    paths: ProfilePaths, who: Principal, *, stat_fn: StatFn = os.stat, walk_fn: WalkFn = walk_shared
 ) -> tuple[Finding, ...]:
     """Evaluasi bit izin untuk user dashboard (doctor). Berkas yang belum ada dilewati."""
     root = paths.root
@@ -115,6 +157,9 @@ def static_findings(
         reachable = may(ui, who, WRITE, stat_fn=stat_fn)
         message = "rpc-ui.sock must be connectable by the dashboard user"
         findings.append(Finding("ui_sock_reachable", reachable, message))
+    entries = walk_fn(root)
+    if entries:
+        findings.append(_tree_finding(root, who, entries, stat_fn))
     return tuple(findings)
 
 

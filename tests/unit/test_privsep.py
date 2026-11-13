@@ -17,7 +17,16 @@ import pytest
 
 from taos.config.profile import ProfilePaths
 from taos.doctor_dashboard import privsep_check
-from taos.privsep import READ, WRITE, Principal, may, probe, separated, static_findings
+from taos.privsep import (
+    READ,
+    WRITE,
+    Finding,
+    Principal,
+    may,
+    probe,
+    separated,
+    static_findings,
+)
 
 DAEMON, DASH, UI = 1000, 1001, 2000
 DASH_USER = Principal("taos-dash", DASH, frozenset({DASH, UI}))
@@ -166,3 +175,39 @@ def test_dashboard_self_check_refuses_same_user(profile: ProfilePaths) -> None:
 
     assert reason is not None
     assert "daemon user" in reason
+
+
+SKILL_DIR, SKILL = ROOT / "skills" / "breakout", ROOT / "skills" / "breakout" / "SKILL.md"
+
+
+def _with_skill(skill_file: os.stat_result) -> dict[Path, os.stat_result]:
+    table = _table()
+    table[ROOT / "skills"] = _dir(0o2750)
+    table[SKILL_DIR] = _dir(0o750)
+    table[SKILL] = skill_file
+    return table
+
+
+def _tree_findings(table: dict[Path, os.stat_result]) -> dict[str, Finding]:
+    paths = ProfilePaths(name="p", root=ROOT)
+    found = static_findings(paths, DASH_USER, stat_fn=_stat_fn(table),
+                            walk_fn=lambda _root: [ROOT / "skills", SKILL_DIR, SKILL])  # fmt: skip
+    return {f.name: f for f in found}
+
+
+def test_a_skill_file_in_the_wrong_group_is_detected() -> None:
+    """Pi 14 Nov: SKILL.md ditulis ulang di folder tanpa setgid jadi bergrup `taos`; layar
+    Strategi dashboard "Permission denied"."""
+    wrong = _tree_findings(_with_skill(_st(0o640, gid=DAEMON)))["shared_trees_readable"]
+    right = _tree_findings(_with_skill(_st(0o640)))["shared_trees_readable"]
+
+    assert wrong.ok is False
+    assert "skills/breakout/SKILL.md" in wrong.detail
+    assert right.ok is True
+
+
+def test_without_shared_trees_there_is_no_tree_finding() -> None:
+    paths = ProfilePaths(name="p", root=ROOT)
+    found = static_findings(paths, DASH_USER, stat_fn=_stat_fn(_table()), walk_fn=lambda _r: [])
+
+    assert "shared_trees_readable" not in {f.name for f in found}
