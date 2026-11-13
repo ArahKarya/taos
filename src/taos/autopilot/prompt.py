@@ -32,6 +32,8 @@ Catalogue (at most {MAX_ACTIONS} actions per cycle):
   evidence.autopilot.backtest_slot_free is false. None at all when
   evidence.autopilot.backtest_available is false. A strategy's backtests.last_failed shows when
   its latest job of that mode failed; do not repeat that backtest within the cooldown.
+  A backtest summary where rejected equals signals (and signals > 0) means the risk engine
+  refused every signal: it says nothing about the strategy's edge.
 - hold {{reason}}: change nothing.
 Per-strategy cooldown and daily quotas apply (see evidence.autopilot). You cannot change risk
 limits, the allowlist, keys, the kill switch, the profile mode, venues or any configuration.
