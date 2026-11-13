@@ -13,7 +13,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import cast
@@ -23,6 +23,7 @@ from taos.autopilot.view import (
     JOB_NAME,
     REQUESTED,
     RUN_NOW,
+    RUN_NOW_GAP,
     RunNow,
     State,
     StateRow,
@@ -31,6 +32,7 @@ from taos.autopilot.view import (
     last_changes,
     read_state,
     run_now_blocked,
+    run_now_gap,
     usage,
 )
 from taos.journal import db
@@ -118,13 +120,13 @@ class AutopilotStore:
         with closing(self._connect()) as conn, transaction(conn):
             return _insert(conn, decision, self._clock())
 
-    def run_now(self, cycle_id: str, by: str) -> RunNow:
+    def run_now(self, cycle_id: str, by: str, *, gap: timedelta = RUN_NOW_GAP) -> RunNow:
         """Operator meminta siklus SEKARANG (A1 §5.3): hanya `next_run_at` job autopilot + satu
         baris `run_now`. Cek dan tulis dalam SATU transaksi (BEGIN IMMEDIATE): dua permintaan
         serentak tidak bisa sama-sama lolos batas 10 menit. State tidak pernah disentuh."""
         now = self._clock()
         with closing(self._connect()) as conn, transaction(conn):
-            refused = run_now_blocked(conn, self._profile, now)
+            refused = run_now_blocked(conn, self._profile, now, gap)
             if refused is not None:
                 return refused
             move_next_run(conn, now)
@@ -218,3 +220,17 @@ def sync_state(store: AutopilotStore, enabled: bool) -> StateRow:
     if row.state != "on" and row.since is not None and store.enable_written_since(row.since):
         return store.set_state("on", ENABLED)
     return row
+
+
+def configured_gap(config_path: Path) -> timedelta:
+    """Jeda run-now dari config.yaml saat permintaan (dev_mode = tanpa jeda). Berkas tak terbaca
+    = jeda biasa (fail-closed)."""
+    from taos.config.autopilot_schema import real_money  # noqa: PLC0415
+    from taos.config.loader import ConfigError, parse_config  # noqa: PLC0415 - hanya jalur ini
+
+    try:
+        config = parse_config(config_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ConfigError):
+        return RUN_NOW_GAP
+    # Berlapis (review H): uang sungguhan tidak pernah tanpa jeda, apa pun isi berkas.
+    return RUN_NOW_GAP if real_money(config) else run_now_gap(config.autopilot)

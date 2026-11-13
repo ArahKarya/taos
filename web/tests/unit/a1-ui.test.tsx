@@ -94,6 +94,20 @@ describe("Autopilot panel on Strategi", () => {
     expect(p.getByTestId("run-now-blocked")).toHaveTextContent(a1.runNow.blocked.autopilot_not_on);
   });
 
+  it("dev mode: no quota meters, says there is no daily limit", async () => {
+    server.use(
+      http.get("*/api/v1/profiles/demo/autopilot", () => {
+        const out = handleMock({ method: "GET", url: "/api/v1/profiles/demo/autopilot", cookie: "taos_auth=tailnet" });
+        const body = out.body as { data: Record<string, unknown> };
+        return HttpResponse.json({ ...body, data: { ...body.data, dev_mode: true } });
+      }),
+    );
+    wrap(<App />, "/strategi/demo");
+    const p = await pane();
+    expect(await p.findByTestId("autopilot-dev-mode")).toHaveTextContent(a1.devMode);
+    expect(within(p.getByTestId("autopilot-quota")).queryByRole("meter")).toBeNull();
+  });
+
   it("OFF: muted chip, no next cycle, no off button", async () => {
     wrap(<App />, "/strategi/spot-live");
     const p = await pane();

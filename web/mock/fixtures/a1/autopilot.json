@@ -16,6 +16,7 @@
       "code": null,
       "available_at": null
     },
+    "dev_mode": false,
     "decisions": [
       {
         "id": 15,

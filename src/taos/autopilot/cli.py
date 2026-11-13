@@ -13,7 +13,7 @@ from typing import Annotated, cast
 
 import typer
 
-from taos.autopilot.store import AutopilotStore, Decision
+from taos.autopilot.store import AutopilotStore, Decision, configured_gap
 from taos.autopilot.view import autopilot_view, zulu
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
@@ -102,7 +102,8 @@ def run_now_command(profile: Profile) -> None:
         )
         raise typer.Exit(1)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
-    found = AutopilotStore(paths.state_db, paths.name).run_now(f"cli-{stamp}", "the CLI")
+    store = AutopilotStore(paths.state_db, paths.name)
+    found = store.run_now(f"cli-{stamp}", "the CLI", gap=configured_gap(paths.config))
     if not found.ok:
         typer.echo(f"Refused ({found.code}): {found.detail}", err=True)
         raise typer.Exit(1)

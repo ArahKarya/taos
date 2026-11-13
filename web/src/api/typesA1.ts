@@ -49,6 +49,8 @@ export interface Autopilot {
   quota: AutopilotQuota;
   /** Whether `autopilot-run-now` would be accepted now; absent on an older daemon (= blocked). */
   run_now?: AutopilotRunNow;
+  /** Development mode (never on a real-money profile): no daily quota, cooldown or run-now gap. */
+  dev_mode?: boolean;
   /** Newest first, at most 50. */
   decisions: AutopilotDecision[];
 }

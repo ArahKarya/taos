@@ -134,6 +134,7 @@ FIELDS: tuple[FieldSpec, ...] = (
        _HL, bounds=_PCT),
     _f("autopilot.stop_on_drawdown_pct", _AP, "Autopilot stops at drawdown", "decimal", "pct", _HL,
        bounds=_PCT),
+    _f("autopilot.dev_mode", _AP, "Autopilot dev mode (no quotas)", "bool", None, "true_loosens"),
 )  # fmt: skip
 BY_PATH: dict[str, FieldSpec] = {f.path: f for f in FIELDS}
 

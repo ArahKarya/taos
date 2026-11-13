@@ -261,3 +261,48 @@ def test_a_naive_ledger_time_does_not_break_the_view(state_db: Path) -> None:
 
     assert found == {"allowed": False, "code": "too_soon", "available_at": "2026-11-13T06:05:00Z"}
     assert store.run_now("cli-1", "the CLI").code == "too_soon"
+
+
+def test_dev_mode_has_no_gap_but_never_overlaps_a_running_cycle(state_db: Path) -> None:
+    store = _on(state_db)
+    assert store.run_now("cli-1", "the CLI", gap=timedelta(0)).ok
+    assert store.run_now("cli-2", "the CLI", gap=timedelta(0)).ok
+
+    _ran(state_db, NOW, "running")
+    assert store.run_now("cli-3", "the CLI", gap=timedelta(0)).code == "cycle_running"
+
+
+def test_the_view_uses_the_dev_mode_gap(state_db: Path) -> None:
+    store = _on(state_db)
+    store.run_now("cli-1", "the CLI")
+    dev = AutopilotConfig(enabled=True, dev_mode=True)
+    with closing(_conn(state_db)) as conn:
+        found = autopilot_view(conn, "demo", dev, NOW + timedelta(seconds=1))
+
+    assert found["run_now"] == {"allowed": True, "code": None, "available_at": None}
+    assert found["dev_mode"] is True
+
+
+def test_the_gap_comes_from_config_yaml_and_fails_closed(tmp_path: Path) -> None:
+    from taos.autopilot.store import configured_gap  # noqa: PLC0415
+
+    dev, plain, broken = tmp_path / "dev.yaml", tmp_path / "plain.yaml", tmp_path / "bad.yaml"
+    dev.write_text("autopilot:\n  dev_mode: true\n", encoding="utf-8")
+    plain.write_text("autopilot:\n  enabled: false\n", encoding="utf-8")
+    broken.write_text("autopilot: [\n", encoding="utf-8")
+
+    assert configured_gap(dev) == timedelta(0)
+    assert configured_gap(plain) == RUN_NOW_GAP
+    assert configured_gap(broken) == RUN_NOW_GAP
+    assert configured_gap(tmp_path / "missing.yaml") == RUN_NOW_GAP
+
+
+def test_a_real_money_dev_mode_file_never_drops_the_gap(tmp_path: Path) -> None:
+    from taos.autopilot.store import configured_gap  # noqa: PLC0415
+
+    real = tmp_path / "real.yaml"
+    text = ("mode: live\nvenues:\n  b: {type: ccxt, exchange: binance, testnet: false}\n"
+            "autopilot:\n  enabled: false\n  dev_mode: true\n")  # fmt: skip
+    real.write_text(text, encoding="utf-8")
+
+    assert configured_gap(real) == RUN_NOW_GAP

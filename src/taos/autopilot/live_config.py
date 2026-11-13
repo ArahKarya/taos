@@ -20,4 +20,5 @@ def tighter(running: AutopilotConfig, found: AutopilotConfig | None) -> Autopilo
         cooldown_hours=max(running.cooldown_hours, found.cooldown_hours),
         stop_on_daily_loss_pct=min(running.stop_on_daily_loss_pct, found.stop_on_daily_loss_pct),
         stop_on_drawdown_pct=min(running.stop_on_drawdown_pct, found.stop_on_drawdown_pct),
+        dev_mode=running.dev_mode and found.dev_mode,
     )

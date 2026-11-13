@@ -196,7 +196,15 @@ def _not_vetoed(facts: Facts, name: str) -> None:
                        " re-enables it")  # fmt: skip
 
 
+def dev_unlimited(facts: Facts) -> bool:
+    """Mode pengembangan (operator 13 Nov): tanpa kuota/cooldown, TIDAK PERNAH di uang
+    sungguhan (loader sudah menolak; ini pertahanan berlapis)."""
+    return facts.config.dev_mode and not facts.real_money
+
+
 def _cooldown(facts: Facts, name: str) -> None:
+    if dev_unlimited(facts):
+        return
     last = facts.last_change.get(name)
     wait = timedelta(hours=facts.config.cooldown_hours)
     if last is not None and facts.now - last < wait:
@@ -204,6 +212,8 @@ def _cooldown(facts: Facts, name: str) -> None:
 
 
 def _quota(facts: Facts) -> None:
+    if dev_unlimited(facts):
+        return
     if facts.actions_used >= facts.config.max_actions_per_day:
         raise Rejected("quota", f"{facts.actions_used} of {facts.config.max_actions_per_day}"
                        " changing actions used today")  # fmt: skip
@@ -307,14 +317,15 @@ def _backtest(proposal: Proposal, facts: Facts) -> Checked:
     entries = _grid(grid, mode)
     if not facts.backtest_available:
         raise Rejected("backtest_unavailable", "the profile has no paper venue for backtests")
-    if (proposal.get("strategy"), mode) in facts.backtest_failed:
+    dev = dev_unlimited(facts)
+    if not dev and (proposal.get("strategy"), mode) in facts.backtest_failed:
         raise Rejected("backtest_failed_recently", f"the last {mode} job of this strategy failed"
                        " within the cooldown")  # fmt: skip
     if facts.cycle_backtests >= 1:
         raise Rejected("one_backtest_per_cycle", "only one backtest job can run at a time")
     if facts.backtest_busy:
         raise Rejected("backtest_slot_busy", "a backtest job is still queued or running")
-    if facts.backtests_used >= facts.config.max_backtests_per_day:
+    if not dev and facts.backtests_used >= facts.config.max_backtests_per_day:
         raise Rejected("backtest_quota", f"{facts.backtests_used} of"
                        f" {facts.config.max_backtests_per_day} backtests used today")  # fmt: skip
     params: dict[str, object] = {"mode": mode, "days": days}

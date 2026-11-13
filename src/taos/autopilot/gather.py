@@ -26,11 +26,11 @@ from taos.autopilot.evidence import (
 )
 from taos.autopilot.store import AutopilotStore
 from taos.autopilot.validator import Facts, StrategyView
+from taos.config.autopilot_schema import real_money
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig, trading_venue
 from taos.skills.loader import load_strategies
 
-REAL_MONEY_MODES = frozenset({"live_micro", "live"})
 WINDOWS = (30, 180)
 PREVIOUS = 20
 _CLOSED = (
@@ -79,10 +79,7 @@ class Gathered:
 
 def is_real_money(config: TaosConfig) -> bool:
     """Uang sungguhan: live_micro/live di venue yang BUKAN testnet (testnet = bukan uang)."""
-    if config.mode not in REAL_MONEY_MODES:
-        return False
-    venue = trading_venue(config)
-    return venue is None or not venue[1].testnet
+    return real_money(config)
 
 
 def has_paper_venue(config: TaosConfig) -> bool:

@@ -27,6 +27,7 @@ export const a1 = {
   next: "siklus berikutnya",
   nextNone: "-",
   quota: "kuota hari ini (WIB)",
+  devMode: "mode pengembangan: tanpa kuota harian, cooldown, dan jeda (bukan uang sungguhan)",
   actions: "aksi pengubah",
   backtests: "backtest",
   used: "{used} / {max}",

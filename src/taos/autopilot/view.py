@@ -213,7 +213,8 @@ def autopilot_view(
         "since": None if found.since is None else _iso(found.since),
         "next_cycle_at": next_cycle(conn) if found.state == "on" else None,
         "quota": _quota(used, config),
-        "run_now": run_now_view(conn, profile, now),
+        "run_now": run_now_view(conn, profile, now, run_now_gap(config)),
+        "dev_mode": config.dev_mode,
         "decisions": decisions(conn),
     }
 
@@ -251,7 +252,15 @@ class RunNow:
         return self.code == REQUESTED
 
 
-def run_now_blocked(conn: sqlite3.Connection, profile: str, now: datetime) -> RunNow | None:
+def run_now_gap(config: AutopilotConfig) -> timedelta:
+    """dev_mode (hanya bukan uang sungguhan, dijaga loader): tanpa jeda; siklus yang sedang
+    berjalan tetap tidak pernah ditumpuk."""
+    return timedelta(0) if config.dev_mode else RUN_NOW_GAP
+
+
+def run_now_blocked(
+    conn: sqlite3.Connection, profile: str, now: datetime, gap: timedelta = RUN_NOW_GAP
+) -> RunNow | None:
     """Alasan menolak permintaan siklus sekarang, atau None (boleh)."""
     found = read_state(conn, profile)
     if found is None or found.state != "on":
@@ -262,8 +271,8 @@ def run_now_blocked(conn: sqlite3.Connection, profile: str, now: datetime) -> Ru
     if _running_since(conn, now - RUNNING_MAX):
         return RunNow("cycle_running", "an autopilot cycle is running now")
     last = _last_start(conn)
-    if last is not None and now - last < RUN_NOW_GAP:
-        until = last + RUN_NOW_GAP
+    if last is not None and now - last < gap:
+        until = last + gap
         return RunNow("too_soon", f"a cycle ran or was requested at {zulu(last)}; next request"
                       f" allowed from {zulu(until)}", until)  # fmt: skip
     return None
@@ -297,9 +306,11 @@ def _moment(raw: object) -> datetime:
     return found if found.tzinfo else found.replace(tzinfo=UTC)
 
 
-def run_now_view(conn: sqlite3.Connection, profile: str, now: datetime) -> dict[str, object]:
+def run_now_view(
+    conn: sqlite3.Connection, profile: str, now: datetime, gap: timedelta = RUN_NOW_GAP
+) -> dict[str, object]:
     """Bagian `run_now` dari `GET autopilot`: tombol dashboard dinonaktifkan dengan kode ini."""
-    found = run_now_blocked(conn, profile, now)
+    found = run_now_blocked(conn, profile, now, gap)
     if found is None:
         return {"allowed": True, "code": None, "available_at": None}
     at = None if found.at is None else zulu(found.at)
