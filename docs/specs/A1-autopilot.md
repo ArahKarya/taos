@@ -121,10 +121,12 @@ Append-only; dashboard membaca `mode=ro`.
   pagar; mengikuti alur setelan U4a (staged untuk pelonggaran).
 - Panel **Autopilot** (di layar Strategi atau Sistem): status (off/on/halted + alasan), siklus
   berikutnya, kuota hari ini, tabel keputusan (terbaru dulu), tombol **Matikan** (langsung,
-  konfirmasi ketik), tidak ada tombol "jalankan semua".
+  konfirmasi ketik), tombol **Jalankan siklus sekarang** (§5.3; nonaktif + alasan bila tidak
+  boleh), tidak ada tombol "jalankan semua" dan tidak ada tombol menyalakan.
 - API baca: `GET /api/v1/profiles/{p}/autopilot` → `{state, reason, since, next_cycle_at,
-  quota: {actions_used, actions_max, backtests_used, backtests_max}, decisions: [...≤50]}`;
-  aksi `autopilot-off` lewat `ui.action` (U3).
+  quota: {actions_used, actions_max, backtests_used, backtests_max}, run_now: {allowed, code,
+  available_at}, decisions: [...≤50]}`; aksi `autopilot-off` dan `autopilot-run-now` lewat
+  `ui.action` (U3).
 
 ### 5.1 Bentuk (implementasi backend, fixture `tests/fixtures/ui_api/a1/`)
 
@@ -140,7 +142,7 @@ Append-only; dashboard membaca `mode=ro`.
 - `decisions` (≤ 50, terbaru dulu): `{id: int, cycle_id, at, action, strategy|null,
   params|null, reason|null, verdict, detail|null}`. `action` = aksi katalog, atau baris sistem
   `skip` (siklus dilewati), `halt`, `off`, `invalid_output` (JSON model ditolak), `restart`
-(restart daemon terkendali, lihat §5.2). `params`:
+(restart daemon terkendali, lihat §5.2), `run_now` (operator meminta siklus, §5.3). `params`:
   tune = `{"<jalur>": angka}` (desimal sebagai teks, int sebagai angka), backtest =
   `{mode, days, grid?}`, lainnya `{}`/`null`. `verdict`: `applied` | `rejected` | `skipped` |
   `failed`. `reason` = alasan dari model (disensor); `detail` = `kode: penjelasan` dari validator
@@ -168,6 +170,25 @@ web: `taos run` merakit eksekutor `daemon-restart` yang sama untuk autopilot. Ri
 siklus menyebut restart. Laporan 07:00 memuat baris `Autopilot: <state> · last 24 h: N applied,
 N rejected, N failed, N invalid model output, N daemon restart` (tanpa baris bila autopilot tak
 pernah dipakai dan `off`).
+
+### 5.3 Siklus sekarang (operator)
+
+Aksi web `autopilot-run-now` (`ui.action`, kelas `control`, body `{idempotency_key, confirm:
+<profil>}`, tanpa parameter lain; hanya operator, audit `ui_actions` seperti `autopilot-off`) dan
+CLI `taos autopilot run-now --profile P`. Satu-satunya tulisan: `scheduler_jobs.next_run_at` job
+`autopilot` = sekarang (`schedule` tetap) + baris sistem `run_now` `applied` (`cycle_id`
+`web-<action_id>` / `cli-<waktu>`), cek dan tulis dalam satu transaksi. Tidak memanggil LLM dan
+tidak mengeksekusi apa pun: penjadwal daemon menjalankan siklus pada tick berikutnya dengan SEMUA
+pagar §2 (state dibaca ulang, pra-syarat, kuota, cooldown, satu backtest per siklus, halt), lalu
+memajukan jadwal ke slot interval biasa. Tidak menyentuh state, config, atau batas apa pun, jadi
+`off`/`halted` tidak pernah dinyalakan ulang; baris `run_now` tidak memakai kuota/cooldown, dan
+di prompt tampil sebagai `other` (daftar-putih §2). Eksekutor autopilot tidak memegang aksi ini.
+Ditolak (409 `refused`, CLI exit 1) dengan `result_code`: `autopilot_not_on` (state bukan `on`),
+`not_scheduled` (daemon belum menjadwalkan job), `cycle_running` (baris `scheduler_runs`
+`running` < 1 jam), `too_soon` (siklus dimulai atau `run_now` diterima < `RUN_NOW_GAP` = 10 menit
+lalu). Hasil: `result_code` `requested`, `result: {next_cycle_at}`. `GET autopilot` memuat
+`run_now: {allowed, code|null, available_at|null}` dari pagar yang sama (dashboard menonaktifkan
+tombol dengan alasan itu).
 
 ## 6. Test wajib
 

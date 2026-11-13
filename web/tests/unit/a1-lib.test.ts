@@ -1,6 +1,6 @@
 /** A1 autopilot pure helpers + text: chips, verdicts, quota, params, enabling detection, codes. */
 import { describe, expect, it } from "vitest";
-import { a1, actionWord, quotaText, stateWord, verdictWord } from "../../src/i18n/a1";
+import { a1, actionWord, quotaText, runNowBlock, stateWord, verdictWord } from "../../src/i18n/a1";
 import { fieldLabel, sectionTitle, unitText } from "../../src/i18n/u4settings";
 import { errorText, outcomeText } from "../../src/i18n/u3";
 import { ACTION_POLICY } from "../../src/lib/confirm";
@@ -118,5 +118,22 @@ describe("autopilot-off action", () => {
     expect(outcomeText("autopilot-off", "zzz")).toContain("zzz");
     expect(outcomeText("autopilot-off", "already_off")).toContain("sudah mati");
     expect(errorText("refused", "unavailable")).toContain("belum tersedia");
+  });
+});
+
+describe("autopilot-run-now action", () => {
+  it("is typed (the LLM may act right after); outcome and refusal codes are translated", () => {
+    expect(ACTION_POLICY["autopilot-run-now"]).toEqual({ risk: "neutral", typed: true, reason: false });
+    expect(outcomeText("autopilot-run-now", "requested")).toContain("Siklus diminta");
+    for (const code of ["autopilot_not_on", "not_scheduled", "cycle_running", "too_soon"]) expect(errorText("refused", code)).not.toContain(code);
+  });
+
+  it("the button is blocked with a reason unless the server allows it; a missing field blocks too", () => {
+    expect(runNowBlock({ state: "on", run_now: { allowed: true, code: null, available_at: null } })).toBeNull();
+    expect(runNowBlock({ state: "on", run_now: { allowed: false, code: "cycle_running", available_at: null } })).toBe(a1.runNow.blocked.cycle_running);
+    expect(runNowBlock({ state: "on", run_now: { allowed: false, code: "too_soon", available_at: "2026-11-13T06:10:00Z" } })).toContain("13:10");
+    expect(runNowBlock({ state: "on", run_now: { allowed: false, code: "zzz", available_at: null } })).toContain("zzz");
+    expect(runNowBlock({ state: "halted" })).toBe(a1.runNow.blocked.autopilot_not_on);
+    expect(runNowBlock({ state: "on" })).toBe(a1.runNow.blocked.unknown);
   });
 });

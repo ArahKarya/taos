@@ -16,6 +16,7 @@ from taos.runtime import TradingRuntime
 from taos.settings.fields import DELAY_MODES
 from taos.settings.store import SettingsStore
 from taos.webactions.autopilot_off import AutopilotOffActions
+from taos.webactions.autopilot_run_now import AutopilotRunNowActions
 from taos.webactions.backtests import BacktestJobs, Spawn, spawn_child
 from taos.webactions.board_memory import BoardMemoryActions
 from taos.webactions.chat import ChatActions, Desk, WebChannel, web_toolsets
@@ -141,6 +142,7 @@ def build_web_actions(
         **chat.executors(),
         **promotion.executors(),
         **AutopilotOffActions(paths).executors(),
+        **AutopilotRunNowActions(paths).executors(),
     }
     service = ActionService(paths.name, config, store, executors)
     return WebActions(service, jobs, chat, settings, ops, promotion, executors, store)

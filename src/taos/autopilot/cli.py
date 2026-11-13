@@ -1,4 +1,4 @@
-"""`taos autopilot status|off --profile P` (A1, B66). `status` hanya baca; `off` seketika.
+"""`taos autopilot status|off|run-now --profile P` (A1). `status` hanya baca; `off` seketika.
 
 `off` menulis `autopilot_state = off` di state.db (daemon membaca ulang sebelum setiap aksi), jadi
 bekerja juga saat dashboard mati. Menyalakan lagi tidak ada di sini: operator menulis
@@ -14,12 +14,14 @@ from typing import Annotated, cast
 import typer
 
 from taos.autopilot.store import AutopilotStore, Decision
-from taos.autopilot.view import autopilot_view
+from taos.autopilot.view import autopilot_view, zulu
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.journal import db
 
-autopilot_app = typer.Typer(help="Autopilot strategi (A1): lihat status, matikan seketika.")
+autopilot_app = typer.Typer(
+    help="Autopilot strategi (A1): lihat status, matikan, minta siklus sekarang."
+)
 Profile = Annotated[str, typer.Option("--profile", "-p", help="Nama profil.")]
 
 
@@ -84,3 +86,26 @@ def off_command(profile: Profile) -> None:
     store.record(Decision(f"cli-{stamp}", "off", "applied", detail=f"{previous} -> off: {reason}"))
     typer.echo(f"autopilot off (was {previous}). Turn it on again by writing autopilot.enabled"
                " (web settings or config.yaml) and restarting taos run.")  # fmt: skip
+
+
+@autopilot_app.command("run-now")
+def run_now_command(profile: Profile) -> None:
+    """Minta satu siklus SEKARANG: hanya jadwal job `autopilot` yang dimajukan (A1 §5.3).
+
+    Daemon `taos run` menjalankan siklus pada tick berikutnya dengan semua pagarnya. Ditolak bila
+    autopilot bukan `on`, siklus sedang berjalan, atau siklus jalan/diminta < 10 menit lalu.
+    """
+    paths = _paths(profile)
+    if not paths.state_db.is_file():  # belum pernah jalan: jangan membuat state.db dari sini
+        typer.echo(
+            "Refused (autopilot_not_on): autopilot has not run on this profile yet", err=True
+        )
+        raise typer.Exit(1)
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S")
+    found = AutopilotStore(paths.state_db, paths.name).run_now(f"cli-{stamp}", "the CLI")
+    if not found.ok:
+        typer.echo(f"Refused ({found.code}): {found.detail}", err=True)
+        raise typer.Exit(1)
+    at = zulu(found.at) if found.at is not None else "-"
+    typer.echo(f"autopilot cycle requested for {at}; taos run starts it within seconds"
+               " (all cycle guardrails still apply). Watch: taos autopilot status.")  # fmt: skip

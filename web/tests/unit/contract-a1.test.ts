@@ -23,6 +23,8 @@ const key = () => `a1-test-key-${String((n += 1)).padStart(8, "0")}`;
 const get = (url: string, cookie = COOKIE) => handleMock({ method: "GET", url: `/api/v1${url}`, cookie });
 const off = (profile: string, body: Record<string, unknown> = { confirm: profile }, cookie = COOKIE): MockResponse =>
   handleMock({ method: "POST", url: `/api/v1/profiles/${profile}/actions/autopilot-off`, cookie, body: JSON.stringify({ idempotency_key: key(), ...body }), contentType: "application/json", headers: H });
+const runNow = (profile: string, body: Record<string, unknown> = { confirm: profile }, cookie = COOKIE): MockResponse =>
+  handleMock({ method: "POST", url: `/api/v1/profiles/${profile}/actions/autopilot-run-now`, cookie, body: JSON.stringify({ idempotency_key: key(), ...body }), contentType: "application/json", headers: H });
 const data = <T,>(r: MockResponse) => (r.body as { data: T }).data;
 const errorOf = (r: MockResponse) => (r.body as { error: { code: string; result_code?: string } }).error;
 const group = (profile: string) => data<Settings>(get(`/profiles/${profile}/settings`)).sections.find((x) => x.key === "autopilot");
@@ -32,6 +34,7 @@ beforeEach(() => resetMock());
 const FIXTURE_REQUESTS: Record<string, () => MockResponse> = {
   autopilot: () => get("/profiles/demo/autopilot"),
   autopilot_off: () => off("demo"),
+  autopilot_run_now: () => runNow("demo"),
 };
 
 describe("A1 fixtures", () => {
@@ -136,6 +139,39 @@ describe("A1 mock behaviour", () => {
   it("autopilot-off uses the backend rate class `control` (20 per 60 s)", () => {
     const actions = data<{ actions: { name: string; rate_limit: { limit: number; window_s: number } }[] }>(get("/profiles/demo/actions")).actions;
     expect(actions.find((a) => a.name === "autopilot-off")?.rate_limit).toEqual({ limit: 20, window_s: 60 });
+  });
+
+  it("autopilot-run-now: typed, no extra keys; requested, then too_soon; a run_now row; state unchanged", () => {
+    expect(errorOf(runNow("demo", {})).code).toBe("confirm_mismatch");
+    expect(errorOf(runNow("demo", { confirm: "demo", interval_minutes: 60 })).code).toBe("bad_request");
+    expect(data<Autopilot>(get("/profiles/demo/autopilot")).run_now).toEqual({ allowed: true, code: null, available_at: null });
+    const first = runNow("demo");
+    expect(first.status).toBe(200);
+    expect(data<{ result_code: string; result: { next_cycle_at: string } }>(first).result_code).toBe("requested");
+    const after = data<Autopilot>(get("/profiles/demo/autopilot"));
+    expect(after.state).toBe("on");
+    expect(after.decisions[0]).toMatchObject({ action: "run_now", verdict: "applied" });
+    expect(after.run_now).toMatchObject({ allowed: false, code: "too_soon" });
+    const again = runNow("demo");
+    expect(again.status).toBe(409);
+    expect(errorOf(again)).toMatchObject({ code: "refused", result_code: "too_soon" });
+  });
+
+  it("autopilot-run-now never re-arms: halted/off answer 409 autopilot_not_on and stay as they were", () => {
+    for (const forced of ["halted", "off"]) {
+      const cookie = `${COOKIE}; taos_mock_autopilot=${forced}`;
+      const before = data<Autopilot>(get("/profiles/demo/autopilot", cookie));
+      expect(before.run_now).toMatchObject({ allowed: false, code: "autopilot_not_on" });
+      const r = runNow("demo", { confirm: "demo" }, cookie);
+      expect(r.status).toBe(409);
+      expect(errorOf(r).result_code).toBe("autopilot_not_on");
+      expect(data<Autopilot>(get("/profiles/demo/autopilot", cookie))).toEqual(before);
+    }
+  });
+
+  it("autopilot-run-now uses the backend rate class `control` (20 per 60 s)", () => {
+    const actions = data<{ actions: { name: string; rate_limit: { limit: number; window_s: number } }[] }>(get("/profiles/demo/actions")).actions;
+    expect(actions.find((a) => a.name === "autopilot-run-now")?.rate_limit).toEqual({ limit: 20, window_s: 60 });
   });
 
   it("there is no action to turn the autopilot on", () => {

@@ -7,8 +7,11 @@
  * Cookie `taos_mock_autopilot=on|off|halted|na` forces one state on every profile.
  * Action `autopilot-off` (class `control`): on/halted → off (`turned_off`), off → `already_off`;
  * both `200 done` with `{state, previous, since, reason}` and an `off` system row.
+ * Action `autopilot-run-now` (class `control`): only while on and not within 10 minutes of the
+ * last cycle/request (`409 refused` `autopilot_not_on` | `too_soon`); `200 done` `requested` with
+ * `{next_cycle_at}` and a `run_now` system row. The state never changes.
  */
-import type { Autopilot, AutopilotDecision, AutopilotState } from "../src/api/typesA1";
+import type { Autopilot, AutopilotDecision, AutopilotRunNow, AutopilotState } from "../src/api/typesA1";
 import type { FieldValue, SettingsField } from "../src/api/typesU4";
 import type { ProfileDef } from "./profiles";
 import { iso } from "./rand";
@@ -26,6 +29,8 @@ interface State {
   reason: string | null;
   since: number | null;
   decisions: AutopilotDecision[];
+  /** Last accepted `autopilot-run-now` (ms); the mock's cycles all ran >= 40 minutes ago. */
+  runNowAt: number | null;
 }
 
 const store = new Map<string, State>();
@@ -69,12 +74,12 @@ function initial(def: ProfileDef, now: number, forced: Forced | null): State | n
   const st = forced ?? INITIAL[def.name] ?? "off";
   if (st === "na") return null;
   const all = decisionsFor(def, now);
-  if (st === "on") return { state: "on", reason: ENABLED, since: now - 2 * 24 * HOUR, decisions: all };
+  if (st === "on") return { state: "on", reason: ENABLED, since: now - 2 * 24 * HOUR, decisions: all, runNowAt: null };
   if (st === "halted") {
     const halt = dec(53, now - 25 * MIN, { action: "halt", verdict: "applied", detail: HALTED });
-    return { state: "halted", reason: HALTED, since: now - 25 * MIN, decisions: [halt, ...all.slice(1, 6)] };
+    return { state: "halted", reason: HALTED, since: now - 25 * MIN, decisions: [halt, ...all.slice(1, 6)], runNowAt: null };
   }
-  return { state: "off", reason: DISABLED, since: now - 9 * 24 * HOUR, decisions: all.slice(6) };
+  return { state: "off", reason: DISABLED, since: now - 9 * 24 * HOUR, decisions: all.slice(6), runNowAt: null };
 }
 
 function forcedOf(cookies: Record<string, string>): Forced | null {
@@ -97,6 +102,15 @@ const INTERVAL_MIN = 360;
 const CHANGING = new Set(["activate", "pause", "tune"]);
 const COUNTED = new Set(["applied", "failed"]);
 
+const RUN_NOW_GAP = 10 * MIN;
+
+/** Same order as the backend check (`taos.autopilot.view.run_now_blocked`). */
+function runNowOf(st: Pick<State, "state" | "runNowAt">, now: number): AutopilotRunNow {
+  if (st.state !== "on") return { allowed: false, code: "autopilot_not_on", available_at: null };
+  if (st.runNowAt !== null && now - st.runNowAt < RUN_NOW_GAP) return { allowed: false, code: "too_soon", available_at: iso(st.runNowAt + RUN_NOW_GAP) };
+  return { allowed: true, code: null, available_at: null };
+}
+
 /** Start of the WIB day holding `now` (the backend counts quota per WIB day). */
 const dayStart = (now: number): number => now - ((now + WIB) % (24 * HOUR));
 
@@ -113,6 +127,7 @@ function view(st: State, now: number): Autopilot {
       backtests_used: today.filter((d) => d.action === "backtest").length,
       backtests_max: 6,
     },
+    run_now: runNowOf(st, now),
     decisions: st.decisions.slice(0, 50),
   };
 }
@@ -123,15 +138,36 @@ export function read(def: ProfileDef, rest: string, cookies: Record<string, stri
   const st = stateOf(def, cookies);
   if (!st) return fail(404, "not_found", "not found");
   const now = Date.now();
-  if (empty) return ok({ ...view(st, now), state: "off", reason: DISABLED, since: null, next_cycle_at: null, decisions: [] });
+  if (empty) return ok({ ...view(st, now), state: "off", reason: DISABLED, since: null, next_cycle_at: null, run_now: runNowOf({ state: "off", runNowAt: null }, now), decisions: [] });
   return ok(view(st, now));
 }
 
-/** `autopilot-off` after the U3 checks (identity, keys, typed name, idempotency). */
+const REFUSED_TEXT: Record<string, string> = {
+  autopilot_not_on: "autopilot is not on; run-now never turns it on",
+  too_soon: "a cycle ran or was requested less than 10 minutes ago",
+};
+
+/** `autopilot-run-now`: only the next cycle moves to now (plus a `run_now` row); never the state. */
+function runNow(st: State, actionId: string): ActionOut {
+  const now = Date.now();
+  const check = runNowOf(st, now);
+  if (!check.allowed) {
+    const code = check.code ?? "refused";
+    return { status: 409, error: { code: "refused", message: REFUSED_TEXT[code] ?? code, action_id: actionId, result_code: code } };
+  }
+  const id = Math.max(0, ...st.decisions.map((d) => d.id)) + 1;
+  st.runNowAt = now;
+  const row: AutopilotDecision = { id, cycle_id: `web-${actionId}`, at: iso(now), action: "run_now", strategy: null, params: null, reason: null, verdict: "applied", detail: "run_now: cycle requested from the web by alice@example.com" };
+  st.decisions = [row, ...st.decisions];
+  return { status: 200, data: { action_id: actionId, status: "done", result_code: "requested", replayed: false, result: { next_cycle_at: iso(now) } } };
+}
+
+/** `autopilot-off` / `autopilot-run-now` after the U3 checks (identity, keys, typed name, idempotency). */
 export function run(req: ActionReq, def: ProfileDef, actionId: string): ActionOut | null {
-  if (req.name !== "autopilot-off") return null;
+  if (req.name !== "autopilot-off" && req.name !== "autopilot-run-now") return null;
   const st = stateOf(def, req.cookies);
   if (!st) return { status: 404, error: { code: "not_found", message: "not found" } };
+  if (req.name === "autopilot-run-now") return runNow(st, actionId);
   const previous = st.state;
   const now = Date.now();
   const reason = "turned off from the web by alice@example.com";

@@ -42,7 +42,7 @@ afterEach(() => server.events.removeAllListeners());
 const pane = async () => within(await screen.findByRole("region", { name: /^Autopilot/ }));
 
 describe("Autopilot panel on Strategi", () => {
-  it("ON: amber chip, next cycle, quota meters, decisions with every verdict, one off button, no run/turn-on button", async () => {
+  it("ON: amber chip, next cycle, quota meters, decisions with every verdict, one off and one run-now button, no turn-on button", async () => {
     wrap(<App />, "/strategi/demo");
     const p = await pane();
     const chip = await p.findByTestId("autopilot-state");
@@ -60,7 +60,9 @@ describe("Autopilot panel on Strategi", () => {
     expect(rows.find((r) => /restart daemon/.test(r.textContent ?? ""))).toHaveTextContent("apply tune");
     const buttons = p.getAllByRole("button").map((b) => b.textContent ?? "");
     expect(buttons.filter((t) => /Matikan autopilot/.test(t))).toHaveLength(1);
-    expect(buttons.some((t) => /jalankan|nyalakan|aktifkan autopilot/i.test(t))).toBe(false);
+    expect(buttons.filter((t) => /Jalankan siklus sekarang/.test(t))).toHaveLength(1);
+    expect(p.getByRole("button", { name: /Jalankan siklus sekarang/ })).toBeEnabled();
+    expect(buttons.some((t) => /nyalakan|aktifkan autopilot/i.test(t))).toBe(false);
   });
 
   it("a decision opens in place from the keyboard: params and validator detail", async () => {
@@ -88,6 +90,8 @@ describe("Autopilot panel on Strategi", () => {
     expect(chip).toHaveClass("tag-danger");
     expect(p.getByTestId("autopilot-reason")).toHaveTextContent("daily_loss: daily loss 2.14%");
     expect(p.queryByRole("button", { name: /Matikan autopilot/ })).toBeNull();
+    expect(p.getByRole("button", { name: /Jalankan siklus sekarang/ })).toBeDisabled();
+    expect(p.getByTestId("run-now-blocked")).toHaveTextContent(a1.runNow.blocked.autopilot_not_on);
   });
 
   it("OFF: muted chip, no next cycle, no off button", async () => {
@@ -143,6 +147,41 @@ describe("Autopilot panel on Strategi", () => {
     wrap(<App />, "/strategi/demo");
     const p = await pane();
     expect(await p.findByRole("button", { name: /Matikan autopilot/ })).toBeDisabled();
+    expect(p.getByRole("button", { name: /Jalankan siklus sekarang/ })).toBeDisabled();
+  });
+
+  it("Jalankan siklus sekarang: typed profile name, one POST with confirm + key only, then disabled (too soon)", async () => {
+    const user = userEvent.setup();
+    wrap(<App />, "/strategi/demo");
+    const p = await pane();
+    expect(p.queryByTestId("run-now-blocked")).toBeNull();
+    await user.click(await p.findByRole("button", { name: /Jalankan siklus sekarang/ }));
+    const d = within(await screen.findByRole("dialog", { name: /JALANKAN SIKLUS AUTOPILOT/ }));
+    expect(d.getByText(/semua pagar siklus tetap berlaku/)).toBeInTheDocument();
+    const confirm = d.getByRole("button", { name: a1.runNow.confirm });
+    expect(confirm).toBeDisabled();
+    await user.type(d.getByLabelText(/ketik nama profil/), "demo{Enter}");
+    expect(await d.findByTestId("outcome")).toHaveTextContent(outcomeText("autopilot-run-now", "requested"));
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.path).toBe("/api/v1/profiles/demo/actions/autopilot-run-now");
+    expect(Object.keys(posts[0]?.body ?? {}).sort()).toEqual(["confirm", "idempotency_key"]);
+    await waitFor(() => expect(screen.getByTestId("run-now-blocked")).toHaveTextContent(/Siklus terakhir/));
+    expect(screen.getByTestId("autopilot-state")).toHaveTextContent("ON");
+  });
+
+  it("a refusal from the daemon is shown in the dialog in Indonesian", async () => {
+    server.use(
+      http.post("*/api/v1/profiles/demo/actions/autopilot-run-now", () =>
+        HttpResponse.json({ ok: false, error: { code: "refused", message: "an autopilot cycle is running now", action_id: "a-1", result_code: "cycle_running" } }, { status: 409 }),
+      ),
+    );
+    const user = userEvent.setup();
+    wrap(<App />, "/strategi/demo");
+    const p = await pane();
+    await user.click(await p.findByRole("button", { name: /Jalankan siklus sekarang/ }));
+    const d = within(await screen.findByRole("dialog", { name: /JALANKAN SIKLUS AUTOPILOT/ }));
+    await user.type(d.getByLabelText(/ketik nama profil/), "demo{Enter}");
+    expect(await d.findByText(new RegExp(a1.runNow.refused.cycle_running.slice(0, 20)))).toBeInTheDocument();
   });
 });
 

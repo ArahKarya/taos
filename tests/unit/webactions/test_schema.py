@@ -43,6 +43,8 @@ def test_every_dangerous_action_needs_typed_confirmation() -> None:
         "promote", "promote-commit", "demote",
         # A1 (B66): mematikan autopilot (hanya state.db; config tidak disentuh).
         "autopilot-off",
+        # A1: siklus sekarang (hanya `next_run_at` job autopilot; LLM bisa bertindak).
+        "autopilot-run-now",
     }  # fmt: skip
     for name in dangerous:
         assert _code(name, {"idempotency_key": KEY, "confirm": "DEMO"}) == "confirm_mismatch"
@@ -63,6 +65,8 @@ def test_only_the_u4a_operator_actions_touch_config_or_keys() -> None:
         "promote", "promote-commit", "promote-cancel", "demote",
         # A1 (B66): hanya `autopilot_state` di state.db; menyalakan = settings-apply (U4a).
         "autopilot-off",
+        # A1: hanya `scheduler_jobs.next_run_at` job `autopilot`; tanpa parameter apa pun.
+        "autopilot-run-now",
     }  # fmt: skip
 
 

@@ -1,4 +1,5 @@
-"""Penulis `autopilot_state` + `autopilot_decisions` (state.db, A1 §4). Daemon dan CLI `off` saja.
+"""Penulis `autopilot_state` + `autopilot_decisions` (state.db, A1 §4). Daemon dan CLI `off` saja;
+`run_now` (operator, A1 §5.3) hanya memajukan `scheduler_jobs.next_run_at` job autopilot.
 
 Menyala lagi setelah `halted`/`off` hanya oleh operator (A1 §2): `sync_state` di start daemon
 menyalakan autopilot bila config `enabled: true` DAN (state belum ada, state terakhir `off` karena
@@ -19,12 +20,17 @@ from typing import cast
 
 from taos.autopilot.view import (
     DISABLED,
+    JOB_NAME,
+    REQUESTED,
+    RUN_NOW,
+    RunNow,
     State,
     StateRow,
     Usage,
     decisions,
     last_changes,
     read_state,
+    run_now_blocked,
     usage,
 )
 from taos.journal import db
@@ -109,17 +115,22 @@ class AutopilotStore:
         return StateRow(state, _clip(reason), since)
 
     def record(self, decision: Decision) -> int:
-        params = None if decision.params is None else _json(dict(decision.params))
         with closing(self._connect()) as conn, transaction(conn):
-            cursor = conn.execute(
-                "INSERT INTO autopilot_decisions (cycle_id, at, action, strategy, params_json,"
-                " reason, verdict, detail, llm_model, prompt_sha)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (decision.cycle_id, self._clock().isoformat(), decision.action[:32],
-                 decision.strategy, params, _clip(decision.reason), decision.verdict,
-                 _clip(decision.detail), decision.llm_model, decision.prompt_sha),
-            )  # fmt: skip
-            return int(cursor.lastrowid or 0)
+            return _insert(conn, decision, self._clock())
+
+    def run_now(self, cycle_id: str, by: str) -> RunNow:
+        """Operator meminta siklus SEKARANG (A1 §5.3): hanya `next_run_at` job autopilot + satu
+        baris `run_now`. Cek dan tulis dalam SATU transaksi (BEGIN IMMEDIATE): dua permintaan
+        serentak tidak bisa sama-sama lolos batas 10 menit. State tidak pernah disentuh."""
+        now = self._clock()
+        with closing(self._connect()) as conn, transaction(conn):
+            refused = run_now_blocked(conn, self._profile, now)
+            if refused is not None:
+                return refused
+            move_next_run(conn, now)
+            _insert(conn, Decision(cycle_id, RUN_NOW, "applied",
+                                   detail=f"run_now: cycle requested from {by}"), now)  # fmt: skip
+        return RunNow(REQUESTED, "the scheduler starts the cycle within seconds", now)
 
     def usage(self) -> Usage:
         with closing(self._connect()) as conn:
@@ -161,6 +172,28 @@ class AutopilotStore:
                 (since,),
             ).fetchall()
         return any(ENABLE_PATH in _paths(r[0]) for r in rows)
+
+
+def _insert(conn: sqlite3.Connection, decision: Decision, at: datetime) -> int:
+    params = None if decision.params is None else _json(dict(decision.params))
+    cursor = conn.execute(
+        "INSERT INTO autopilot_decisions (cycle_id, at, action, strategy, params_json,"
+        " reason, verdict, detail, llm_model, prompt_sha)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (decision.cycle_id, at.isoformat(), decision.action[:32], decision.strategy, params,
+         _clip(decision.reason), decision.verdict, _clip(decision.detail), decision.llm_model,
+         decision.prompt_sha),
+    )  # fmt: skip
+    return int(cursor.lastrowid or 0)
+
+
+def move_next_run(conn: sqlite3.Connection, now: datetime) -> None:
+    """Satu-satunya tulisan run-now ke jadwal: `next_run_at` job autopilot. `schedule` tetap
+    (tanpa perencanaan ulang); penjadwal memajukannya lagi satu interval saat slot ini di-claim."""
+    conn.execute(
+        "UPDATE scheduler_jobs SET next_run_at = ?, updated_at = ? WHERE name = ?",
+        (now.isoformat(), now.isoformat(), JOB_NAME),
+    )
 
 
 def _paths(raw: object) -> list[str]:

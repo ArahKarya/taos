@@ -1,9 +1,11 @@
 /**
  * UI text of A1 autopilot (Indonesian): the panel on Strategi, the `autopilot` settings group
- * with its BERBAHAYA warning, and the `autopilot-off` action. Codes from the server (state,
+ * with its BERBAHAYA warning, and the `autopilot-off` / `autopilot-run-now` actions. Codes from the server (state,
  * action, verdict, result_code) are translated here with a fallback that shows the code.
  */
+import type { Autopilot } from "../api/typesA1";
 import { lookup } from "../lib/autopilot";
+import { fmtDateTime } from "../lib/time";
 import { fmt } from "./index";
 
 export const a1 = {
@@ -51,6 +53,7 @@ export const a1 = {
     off: "dimatikan",
     invalid_output: "output model ditolak",
     restart: "restart daemon",
+    run_now: "siklus diminta",
   } as Record<string, string>,
   verdicts: {
     applied: "DITERAPKAN",
@@ -58,7 +61,7 @@ export const a1 = {
     skipped: "DILEWATI",
     failed: "GAGAL",
   } as Record<string, string>,
-  guardNote: "Tidak pernah bisa: batas risiko, allowlist, kunci, kill switch, mode profil. Mematikan di sini langsung; menyalakan hanya lewat Pengaturan.",
+  guardNote: "Tidak pernah bisa: batas risiko, allowlist, kunci, kill switch, mode profil. Mematikan di sini langsung; siklus sekarang hanya memajukan jadwal (pagar siklus tetap); menyalakan hanya lewat Pengaturan.",
   settingsLink: "ke Pengaturan autopilot",
   off: {
     button: "Matikan autopilot",
@@ -67,6 +70,28 @@ export const a1 = {
     confirm: "Matikan autopilot",
     stateFact: "status autopilot",
     stateUnknown: "TIDAK TERBACA (mematikan tetap bisa)",
+  },
+  runNow: {
+    button: "Jalankan siklus sekarang",
+    title: "JALANKAN SIKLUS AUTOPILOT",
+    effect: "Hanya jadwal siklus berikutnya yang dimajukan ke SEKARANG; daemon memulainya dalam beberapa detik. LLM lalu boleh mengaktifkan/menjeda/men-tune/mem-backtest strategi seperti siklus biasa: semua pagar siklus tetap berlaku (pra-syarat, kuota harian, cooldown, satu backtest per siklus, berhenti sendiri). Batas risiko, config, dan status autopilot tidak berubah.",
+    confirm: "Jalankan siklus",
+    nextFact: "siklus terjadwal",
+    blocked: {
+      autopilot_not_on: "Hanya bisa saat autopilot ON. Tombol ini tidak pernah menyalakan autopilot.",
+      not_scheduled: "Daemon belum menjadwalkan job autopilot (taos run belum berjalan atau autopilot belum dirakit).",
+      cycle_running: "Siklus autopilot sedang berjalan.",
+      too_soon: "Siklus terakhir jalan atau diminta kurang dari 10 menit lalu.",
+      too_soon_at: "Siklus terakhir jalan atau diminta kurang dari 10 menit lalu; bisa lagi mulai {at} WIB.",
+      unknown: "Daemon/dashboard ini belum mendukung siklus sekarang (versi lama).",
+      other: "Belum bisa sekarang ({code}).",
+    },
+    refused: {
+      autopilot_not_on: "Autopilot tidak ON; siklus tidak diminta dan status autopilot tidak diubah.",
+      not_scheduled: "Daemon belum menjadwalkan job autopilot; siklus tidak diminta.",
+      cycle_running: "Siklus autopilot sedang berjalan; tunggu sampai selesai.",
+      too_soon: "Siklus terakhir jalan atau diminta kurang dari 10 menit lalu; coba lagi nanti.",
+    },
   },
   /** The settings group (`autopilot.*` paths). */
   settings: {
@@ -109,11 +134,16 @@ export const a1 = {
 export const OUTCOMES_A1: Record<string, string> = {
   "autopilot-off:turned_off": "Autopilot dimatikan. Tidak ada siklus keputusan baru.",
   "autopilot-off:already_off": "Autopilot memang sudah mati; tidak ada yang berubah.",
+  "autopilot-run-now:requested": "Siklus diminta: daemon memulainya dalam beberapa detik dengan semua pagar siklus. Hasilnya muncul di daftar keputusan.",
 };
 
-/** `result_code` of a `409 refused` for `autopilot-off` (no executor on an older daemon). */
+/**
+ * `result_code` of a `409 refused` for `autopilot-off` (no executor on an older daemon) and
+ * `autopilot-run-now` (not on, not scheduled, a cycle running, or one < 10 minutes ago).
+ */
 export const REFUSED_A1: Record<string, string> = {
   unavailable: "Autopilot belum tersedia di daemon ini.",
+  ...a1.runNow.refused,
 };
 
 const word = (table: Record<string, string>, code: unknown): string | undefined => lookup(table, code);
@@ -123,3 +153,17 @@ export const stateText = (state: string): string => word(a1.stateText, state) ??
 export const actionWord = (action: string): string => word(a1.actionNames, action) ?? String(action);
 export const verdictWord = (verdict: string): string => word(a1.verdicts, verdict) ?? String(verdict).toUpperCase();
 export const quotaText = (used: number, max: number): string => fmt(a1.used, { used, max });
+
+/**
+ * Why "run cycle now" is disabled, or null when the server allows it. Only `on` can run; an older
+ * daemon without the `run_now` field is blocked, never assumed allowed.
+ */
+export function runNowBlock(ap: Pick<Autopilot, "state" | "run_now">): string | null {
+  const b = a1.runNow.blocked;
+  if (ap.state !== "on") return b.autopilot_not_on;
+  const rn = ap.run_now;
+  if (!rn) return b.unknown;
+  if (rn.allowed) return null;
+  if (rn.code === "too_soon" && rn.available_at) return fmt(b.too_soon_at, { at: fmtDateTime(rn.available_at) });
+  return lookup(b, rn.code) ?? fmt(b.other, { code: String(rn.code) });
+}
