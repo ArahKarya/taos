@@ -14,6 +14,7 @@ import { Empty } from "../../ui/States";
 import { Tag } from "../../ui/Tag";
 import { Checklist } from "./Checklist";
 import { demoteSpec, promoteSpec, type PromoteOptions } from "./specs";
+import { promotionWarningText } from "../../i18n/q1";
 
 const asMode = (m: string | null | undefined) => (m ?? null) as Mode | null;
 
@@ -148,7 +149,7 @@ export function WarningsPane({ warnings }: { warnings: readonly string[] }) {
       <ul className="m-0 list-none p-0">
         {warnings.map((w) => (
           <li key={w} className="[overflow-wrap:anywhere]">
-            <span className="tag tag-warn">[WARN]</span> {w}
+            <span className="tag tag-warn">[WARN]</span> {promotionWarningText(w)}
           </li>
         ))}
       </ul>

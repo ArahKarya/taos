@@ -63,7 +63,8 @@ def _playbook(raw: str) -> Json:
     return {"markdown": markdown, "bytes": size, "truncated": cut}
 
 
-def _find(ctx: ProfileContext, name: str) -> Strategy:
+def find_strategy(ctx: ProfileContext, name: str) -> Strategy:
+    """Strategi profil ini; nama tidak sah atau tidak ada = 404 `not_found` yang sama."""
     if not _NAME.fullmatch(name):
         raise NOT_FOUND
     report = load_strategies(ctx.paths.skills)
@@ -100,7 +101,7 @@ def _state_parts(ctx: ProfileContext, strategy: Strategy) -> tuple[Json | None, 
 
 
 def detail(ctx: ProfileContext, name: str) -> Result:
-    strategy = _find(ctx, name)
+    strategy = find_strategy(ctx, name)
     spec = strategy.spec
     review, curation = _state_parts(ctx, strategy)
     data: Json = {

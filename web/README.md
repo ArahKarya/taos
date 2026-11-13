@@ -179,6 +179,24 @@ Mock: profile `hl-shadow` (shadow) for the promotion flow; cookies `taos_mock_co
 real dashboard answers `act_reason: local_peer` (every request is loopback): run the real suites
 with `TAOS_REAL_U3_REASON=local_peer`.
 
+## Q1: edge vs acak
+
+Contract: `docs/specs/Q1-significance.md` §4. Code: `src/views/q1/Significance.tsx`,
+`src/lib/significance.ts` (parsing the untyped result block, status → tag, §3.4 rule),
+`src/api/*Q1.ts`, `src/i18n/q1.ts`; mock `mock/q1.ts`.
+
+- **Backtest jobs**: a finished job has an "Edge vs acak" disclosure; the newest finished one is
+  open. It reads `result.significance` / `result.trial` from `GET backtests/<id>` (the list only
+  carries the summary). Older jobs and sweep say "no test", never crash.
+- **Strategi detail**: card for `GET strategies/<name>/significance` (all + last 30 trades) and,
+  when `recent` is random-like with ≥ 20 episodes, an advisory `[PERTIMBANGKAN JEDA]` banner that
+  only points at the existing pause action (no button in it, nothing pauses by itself).
+- **Promosi**: the evaluator's warning is translated (other warnings stay as sent); an optional
+  per-strategy `significance` adds a chip column.
+- Chip: `[KUAT]` green, `[INDIKATIF]` amber, `[MIRIP ACAK]` red, `[DATA KURANG]` muted; with
+  insufficient data p is shown as "data kurang". Mock: `demo/momentum` shows the banner,
+  `demo/mean-revert` insufficient data.
+
 ## CSP and hosting
 
 The page runs under `default-src 'self'; style-src 'self'` with no inline scripts or styles.

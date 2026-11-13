@@ -106,9 +106,14 @@ def _job_json(row: Row) -> Json:
         "status": str(status), "params": _loads(params) or {}, "requested_by": text(by),
         "node": text(node), "created_at": iso(str(created)), "started_at": iso(text(started)),
         "finished_at": iso(text(finished)), "elapsed_s": _elapsed(started, finished),
-        "summary": {k: str(v) for k, v in found.items()} if found else None,
+        "summary": {k: _summary_text(v) for k, v in found.items()} if found else None,
         "error": safe_text(error),
     }  # fmt: skip
+
+
+def _summary_text(value: object) -> str:
+    """Ringkasan = teks; boolean JSON (`trial_recorded`, review L2) ditulis seperti di JSON."""
+    return ("true" if value else "false") if isinstance(value, bool) else str(value)
 
 
 def backtests(ctx: ProfileContext) -> Result:

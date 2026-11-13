@@ -15,6 +15,7 @@ import { defaultRange, fmtDuration, formProblem, type BacktestForm } from "../..
 import { fmtNum, fmtPct, signOf } from "../../lib/decimal";
 import { fmtDateTime } from "../../lib/time";
 import { Pane } from "../../ui/Pane";
+import { BacktestEdge } from "../q1/Significance";
 import { Empty, ErrorState, NotAvailable, Skeleton } from "../../ui/States";
 import { Tag, type TagKind } from "../../ui/Tag";
 import { useNow } from "../../ui/useNow";
@@ -32,8 +33,11 @@ function summaryValue(key: string, v: string): { text: string; cls: string } {
   return { text: fmtNum(v), cls: "text-bright" };
 }
 
+/** Bookkeeping flags in the job summary that are not results (review L2: `trial_recorded`). */
+const SUMMARY_HIDDEN = new Set(["trial_recorded"]);
+
 export function Summary({ s }: { s: Record<string, string> }) {
-  const keys = [...SUMMARY_ORDER.filter((k) => k in s), ...Object.keys(s).filter((k) => !SUMMARY_ORDER.includes(k))];
+  const keys = [...SUMMARY_ORDER.filter((k) => k in s), ...Object.keys(s).filter((k) => !SUMMARY_ORDER.includes(k) && !SUMMARY_HIDDEN.has(k))];
   return (
     <dl className="result-grid m-0">
       {keys.map((k) => {
@@ -55,7 +59,7 @@ function paramsText(p: Record<string, unknown>): string {
   return [range, ...extra].join(" · ");
 }
 
-function Job({ job, onCancel, canAct, now }: { job: BacktestJob; onCancel: (j: BacktestJob) => void; canAct: boolean; now: number }) {
+function Job({ profile, job, onCancel, canAct, now, edgeOpen }: { profile: string; job: BacktestJob; onCancel: (j: BacktestJob) => void; canAct: boolean; now: number; edgeOpen: boolean }) {
   const running = job.status === "running" && job.started_at ? (now - Date.parse(job.started_at)) / 1000 : null;
   return (
     <li className="border-b border-dashed border-line py-[0.25lh] last:border-b-0" data-testid="backtest-job">
@@ -86,6 +90,7 @@ function Job({ job, onCancel, canAct, now }: { job: BacktestJob; onCancel: (j: B
       </div>
       {job.error ? <p className="m-0 text-loss [overflow-wrap:anywhere]">{job.error}</p> : null}
       {job.summary ? <Summary s={job.summary} /> : null}
+      <BacktestEdge profile={profile} job={job} defaultOpen={edgeOpen} />
     </li>
   );
 }
@@ -160,6 +165,7 @@ export function BacktestPane({ profile, name, mode, versionId = null }: { profil
   const all = useBacktests(profile, "");
   const items = jobs.data?.items ?? [];
   const busy = (all.data?.items ?? items).some(isActive);
+  const newestDone = items.find((j) => j.status === "done")?.id ?? null;
   const na = jobs.error instanceof ApiError && jobs.error.status === 503;
   const invalidate = [["u3", "backtests", profile], ["u2", "strategy", profile, name], ["u2", "audit", profile]] as const;
 
@@ -227,7 +233,7 @@ export function BacktestPane({ profile, name, mode, versionId = null }: { profil
           {items.length > 0 ? (
             <ul className="m-0 list-none p-0">
               {items.map((j) => (
-                <Job key={j.id} job={j} onCancel={cancel} canAct={actor.canAct} now={now} />
+                <Job key={j.id} profile={profile} job={j} onCancel={cancel} canAct={actor.canAct} now={now} edgeOpen={j.id === newestDone} />
               ))}
             </ul>
           ) : null}

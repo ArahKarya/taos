@@ -58,6 +58,9 @@ FINANCE_MODULES = (
     "src/taos/oms/pnl.py",
     "src/taos/report.py",
     "src/taos/promote_eval.py",
+    "src/taos/eval/significance.py",  # Q1 (review L6)
+    "src/taos/eval/trials.py",
+    "src/taos/backtest/edge.py",
     "src/taos/browse/query.py",
     "src/taos/browse/export.py",
     "src/taos/cost_tracking.py",
@@ -76,6 +79,9 @@ FINANCE_MODULES = (
     "src/taos/venues/solana_fills.py",
     "src/taos/venues/solana_confirm.py",
     "src/taos/marketdata/stream_codecs.py",
+    "src/taos/eval/live_significance.py",
+    "src/taos/eval/live_prices.py",
+    "src/taos/dashboard/api_significance.py",
 )
 
 

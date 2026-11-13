@@ -1,0 +1,48 @@
+{
+  "ok": true,
+  "data": {
+    "all": {
+      "status": "random_like",
+      "trades": 34,
+      "excluded": 2,
+      "episodes": 22,
+      "runs": 1000,
+      "observed_pct": "3.10",
+      "random_median_pct": "2.45",
+      "random_p95_pct": "9.80",
+      "p_value": "0.3127",
+      "trials": 7,
+      "p_adjusted": "0.9277",
+      "seed": "8054422102744850090",
+      "notes": [
+        "p adjusted for 7 configurations tried for this strategy",
+        "2 trades excluded (not enough candles)",
+        "1 trades use the assumed fee (10 bps per fill); their own fees could not be valued"
+      ]
+    },
+    "recent": {
+      "status": "insufficient",
+      "trades": 30,
+      "excluded": 0,
+      "episodes": 18,
+      "runs": 1000,
+      "observed_pct": "2.20",
+      "random_median_pct": "2.05",
+      "random_p95_pct": "8.90",
+      "p_value": "0.4416",
+      "trials": 7,
+      "p_adjusted": "0.9832",
+      "seed": "1187214493821106441",
+      "notes": [
+        "fewer than 20 independent episodes; the result is not evidence either way",
+        "p adjusted for 7 configurations tried for this strategy"
+      ]
+    },
+    "trials": 7,
+    "computed_at": "2026-11-11T05:00:00Z"
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

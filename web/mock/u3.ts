@@ -16,6 +16,7 @@ import { iso } from "./rand";
 import { mockSha } from "./respond";
 import { LIMITS_U45, runU45, SPECS_U45 } from "./u45";
 import { defWithCreated, hasVersion, pauseU4, statusOf as statusU4, unpauseU4 } from "./u4strategy";
+import { backtestQ1, SIG_RANDOM } from "./q1";
 
 export const MOCK_IDENTITY: Identity = { login: "operator@example.com", display_name: "Operator", node: "mock-laptop", node_id: "nMOCK1CNTRL", tags: [], source: "tailscale_whois" };
 
@@ -97,7 +98,7 @@ function initial(def: ProfileDef, now: number): ProfileState {
     elapsed_s: 190,
     summary: { net_return_pct: "3.42", max_drawdown_pct: "4.1", sharpe: "1.18", trades: "18", win_rate_pct: "55.6" },
     error: null,
-    result: { mode: "walkforward", windows: [], oos: { net_return_pct: "3.42" } },
+    result: { mode: "walkforward", windows: [], oos: { net_return_pct: "3.42" }, trial: { spec_sha: "3f9a5c0e1b7d2a4c", grid_key: "", configs: 1, kind: "walkforward" }, significance: SIG_RANDOM(7) },
     doneAt: 0,
   };
   return {
@@ -192,7 +193,7 @@ export function backtestsOf(profile: string, now = Date.now()): BacktestDetail[]
       finished_at: iso(doneAt),
       elapsed_s: Math.round((doneAt - t0 - SEC) / SEC),
       summary: { net_return_pct: seq % 2 ? "-1.82" : "6.41", max_drawdown_pct: "3.95", sharpe: "1.27", trades: "42", win_rate_pct: "54.8" },
-      result: { mode: job.mode, metrics: { net_return_pct: "6.41" } },
+      result: { mode: job.mode, metrics: { net_return_pct: seq % 2 ? "-1.82" : "6.41" }, ...backtestQ1(job.mode, seq % 2 === 1) },
     };
   });
 }

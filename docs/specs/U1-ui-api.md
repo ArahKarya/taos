@@ -442,9 +442,11 @@ only, 600) using only these read-only methods (enforced by an allowlist in
 
 - `market` → `{"venue", "transport": {"agent", "guardian"}, "quotes": [{"symbol", "bid", "ask",
   "last", "source_ts", "received_ts"}]}` (latest quotes held by the daemon's feeds; no I/O).
-- `candles` (params `symbol`, `timeframe`, `limit` ≤ 1000, optional `venue`) →
+- `candles` (params `symbol`, `timeframe`, `limit` ≤ 1000, optional `venue`, optional `end`) →
   `{"venue", "symbol", "timeframe", "candles": [{"open_time", "open", "high", "low", "close",
-  "volume"}]}` read from the daemon's candle cache only (no exchange request).
+  "volume"}]}` read from the daemon's candle cache only (no exchange request). `end` (Q1, B64:
+  ISO time with timezone, capped at now) returns the `limit` closed candles before it, so the
+  live-significance endpoint can page back through the cache.
 
 At most one RPC call per profile is in flight from the dashboard at a time and results are cached,
 so the dashboard never occupies more than one of the daemon's RPC slots (`taos kill` stays

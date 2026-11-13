@@ -68,7 +68,7 @@ promotion` to 30 per 60 s **per peer** (`429 rate_limited` with `Retry-After`). 
 | `checklist` | object[] | §2.1 |
 | `comparison` | object or null | shadow vs paper: `{paper_profile, matched, agree, agreement_pct (decimal string or null), disagreements, only_profile, only_paper}` (ints) |
 | `evaluation` | object or null | FR-EVAL-04 per strategy, information only (§2.2) |
-| `warnings` | string[] | evaluation warnings ("does not beat its script version ..."), doctor `warn` items, "live checks (`taos doctor --live`) are not run from the web" |
+| `warnings` | string[] | evaluation warnings ("does not beat its script version ...", Q1 "indistinguishable from random entries ..."), doctor `warn` items, "live checks (`taos doctor --live`) are not run from the web" |
 | `guidance` | string or null | the CLI guidance text |
 | `stage` | object or null | the active staged promotion: `{id, from_mode, to_mode, staged_by, created_at, not_before, expires_at, state ("cooling_off"\|"ready"\|"expired"), remaining_s (int)}` |
 | `evaluated_at` | string or null | ISO time of the evaluation |
@@ -109,8 +109,17 @@ English text for display (translate by id).
 `{since, until, baselines (bool), notes (string[]), strategies: [{name, decision_mode (string or
 null), net_return_pct, max_drawdown_pct, sharpe, expectancy, win_rate_pct, trades (int),
 llm_cost, buy_and_hold_pct, script (object or null: the same metric keys of the side-by-side
-script run), script_note, warning (string or null)}]}`. Numbers are decimal strings or null.
+script run), script_note, warning (string or null), significance (object or null),
+significance_warning (string or null)}]}`. Numbers are decimal strings or null.
 Warnings never change `ready` (FR-EVAL-04), exactly like the CLI.
+
+Q1 (B64): `significance` is the live edge-vs-random block of `docs/specs/Q1-significance.md` §3.3
+(`{all, recent, trials, computed_at}`, each window a §1.4 object or null), computed over the Q1
+default window (180 days / last 30 trades), not the metric period above.
+`significance_warning` is "<name>: results so far are indistinguishable from random entries
+(p_adj=…); consider more paper time before promoting." when `all` is `random_like` with
+`episodes >= 20`, else null; it is also listed in the top-level `warnings`. `warning` keeps only
+the script-baseline warning, so existing readers see the same text as before.
 
 ## 3. Actions
 

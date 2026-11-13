@@ -2,6 +2,9 @@ import { useId, useState } from "react";
 import type { Promotion, StrategyEval } from "../../api/typesU5";
 import { fmt } from "../../i18n";
 import { u5 } from "../../i18n/u5";
+import { promotionWarningText, q1 } from "../../i18n/q1";
+import { parseSignificance } from "../../lib/significance";
+import { SigChip } from "../q1/Significance";
 import { fmtNum } from "../../lib/decimal";
 import { profileNameOk } from "../../lib/promotion";
 import { fmtDateTime } from "../../lib/time";
@@ -82,6 +85,30 @@ export function ComparisonPane({ c }: { c: Promotion["comparison"] }) {
 const pct = (v: string | null | undefined) => (v === null || v === undefined ? "-" : `${fmtNum(v)}%`);
 const cols = u5.evaluation.cols;
 
+/** The server sends the journal windows `{all, recent, ...}`; older shapes sent one test. */
+export function evalSignificance(x: StrategyEval) {
+  const raw = x.significance;
+  if (raw && typeof raw === "object" && "all" in raw) return parseSignificance(raw.all);
+  return parseSignificance(raw);
+}
+
+function EdgeCell({ x }: { x: StrategyEval }) {
+  const sig = evalSignificance(x);
+  return sig ? (
+    <span title={`${q1.keys.pAdj} ${sig.p_adjusted ?? "-"} · ${sig.episodes} episode`}>
+      <SigChip status={sig.status} />
+    </span>
+  ) : (
+    "-"
+  );
+}
+
+/** `warning` (one string) plus `warnings` (newer servers), each shown once. */
+export function strategyWarnings(x: StrategyEval): string[] {
+  const all = [x.warning, x.significance_warning, ...(Array.isArray(x.warnings) ? x.warnings : [])].filter((w): w is string => typeof w === "string" && w.trim() !== "");
+  return [...new Set(all)];
+}
+
 const columns: Column<StrategyEval>[] = [
   { key: "name", label: cols.name, primary: true, render: (x) => <span className="text-bright">{x.name}</span> },
   { key: "ret", label: cols.ret, num: true, render: (x) => pct(x.net_return_pct) },
@@ -90,6 +117,7 @@ const columns: Column<StrategyEval>[] = [
   { key: "dd", label: cols.dd, num: true, render: (x) => pct(x.max_drawdown_pct) },
   { key: "sharpe", label: cols.sharpe, num: true, render: (x) => (x.sharpe === null ? "-" : fmtNum(x.sharpe)) },
   { key: "trades", label: cols.trades, num: true, render: (x) => x.trades ?? "-" },
+  { key: "edge", label: q1.promoCol, empty: (x) => evalSignificance(x) === null, render: (x) => <EdgeCell x={x} /> },
   { key: "cost", label: cols.cost, num: true, render: (x) => (x.llm_cost === null ? "-" : `${fmtNum(x.llm_cost)} USD`) },
 ];
 
@@ -101,9 +129,9 @@ export function EvaluationPane({ ev }: { ev: Promotion["evaluation"] }) {
       ) : (
         <>
           <Table caption={u5.pane.evaluation} columns={columns} rows={ev.strategies} rowKey={(x) => x.name} />
-          {ev.strategies.flatMap((x) => (x.warning ? [x] : [])).map((x) => (
-            <p key={x.name} className="m-0 text-warn [overflow-wrap:anywhere]">
-              <span className="tag tag-warn">[WARN]</span> {x.warning}
+          {ev.strategies.flatMap((x) => strategyWarnings(x).map((w) => ({ name: x.name, w }))).map(({ name, w }) => (
+            <p key={`${name}:${w}`} className="m-0 text-warn [overflow-wrap:anywhere]" data-testid="strategy-warning">
+              <span className="tag tag-warn">[WARN]</span> {promotionWarningText(w)}
             </p>
           ))}
           {ev.notes.map((n) => (

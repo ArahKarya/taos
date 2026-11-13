@@ -9,19 +9,38 @@ aktif di periode evaluasi, di samping dua baseline (FR-EVAL-01):
   Tanpa itu baseline ditulis "no script baseline recorded"; backtest versi script dari `taos
   report` hanya ditampilkan sebagai perkiraan dan tidak dipakai untuk peringatan.
 
+Q1 (B64): tiap strategi juga membawa signifikansi live (edge vs entry acak, jendela `all` 180
+hari dan `recent` 30 trade). Peringatan "mirip acak" memakai jendela `all`: promosi menilai
+seluruh rekam jejak, sampelnya terbesar, dan `recent` sudah dipakai untuk saran jeda di tampilan
+strategi (§3.4). Jendelanya bawaan Q1 (180 hari), bukan periode metrik FR-EVAL-02: periode shadow
+7 hari hampir tidak pernah mencapai 20 episode sehingga peringatannya tidak akan pernah muncul.
+
 Peringatan hanya peringatan: syarat naik mode di `promote.py` tidak berubah (PRD FR-EVAL-04).
 """
 
 import sqlite3
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
 from taos.backtest.command import BacktestSource
 from taos.config.profile import ProfileError, profile_paths
 from taos.eval import journal as ej
+from taos.eval import live_significance as ls
+from taos.eval.live_significance import LiveSignificance
 from taos.eval.metrics import Metrics
-from taos.report import Report, ReportError, ReportRequest, build_report, fmt_num, fmt_pct
+from taos.eval.significance import MIN_EPISODES
+from taos.eval.significance_cache import ResultCache
+from taos.report import (
+    Report,
+    ReportError,
+    ReportRequest,
+    build_report,
+    edge_lines,
+    fmt_num,
+    fmt_pct,
+)
 from taos.skills.loader import load_strategies
 
 LLM_MODES = frozenset({"llm_filter", "llm_full"})
@@ -44,7 +63,13 @@ class StrategyEval:
     report: Report
     script: Metrics | None  # run script berdampingan yang tercatat, bila ada
     script_note: str
-    warning: str | None
+    warning: str | None  # baseline script (FR-EVAL-04)
+    significance: LiveSignificance | None = None  # Q1: None = tidak bisa dihitung
+    significance_warning: str | None = None
+
+    @property
+    def warnings(self) -> tuple[str, ...]:
+        return tuple(w for w in (self.warning, self.significance_warning) if w)
 
 
 @dataclass(frozen=True)
@@ -87,14 +112,61 @@ def _one(
 ) -> StrategyEval:
     report = build_report(
         ReportRequest(request.profile, strategy=name, since=request.since,
-                      baselines=request.baselines),
+                      baselines=request.baselines, significance=False),
         source=source, now=request.until,
     )  # fmt: skip
+    live, note = _significance(request, name)
+    if note is not None:
+        report = replace(report, notes=(*report.notes, note))
+    edge = _significance_warning(name, live)
     if mode == "script":
         return StrategyEval(name, mode, report, report.metrics, "the strategy is its own script"
-                            " version (decision_mode: script)", None)  # fmt: skip
+                            " version (decision_mode: script)", None, live, edge)  # fmt: skip
     script, note = _recorded_script(request, name)
-    return StrategyEval(name, mode, report, script, note, _warning(name, mode, report, script))
+    warning = _warning(name, mode, report, script)
+    return StrategyEval(name, mode, report, script, note, warning, live, edge)
+
+
+# Review H1: `ui.promotion` dan aksi promosi menilai di proses daemon; Monte Carlo tiap strategi
+# tidak boleh diulang di setiap bacaan checklist. Satu perhitungan sekaligus, hasil di-LRU.
+SIGNIFICANCE_CACHE_MAX = 64
+_cache: ResultCache[ls.CacheKey, LiveSignificance] = ResultCache(SIGNIFICANCE_CACHE_MAX)
+_compute_lock = threading.Lock()
+
+
+def clear_significance_cache() -> None:
+    _cache.clear()
+
+
+def _significance(request: EvalRequest, name: str) -> tuple[LiveSignificance | None, str | None]:
+    try:
+        return _cached_significance(request.profile, name, request.until), None
+    except Exception as exc:  # review M5: Q1 hanya ukuran, tak boleh mematahkan promosi
+        return None, f"edge vs random unavailable: {type(exc).__name__}: {exc}"
+
+
+def _cached_significance(profile: str, name: str, now: datetime) -> LiveSignificance:
+    key = ls.cache_key(profile, name, now=now)
+    found = _cache.get(key)
+    if found is not None:
+        return found
+    with _compute_lock:  # permintaan serentak menunggu lalu memakai hasil yang sama
+        found = _cache.get(key)
+        if found is None:
+            found = ls.evaluate(profile, name, now=now)
+            _cache.put(key, found, complete=found.complete)
+    return found
+
+
+def _significance_warning(name: str, live: LiveSignificance | None) -> str | None:
+    found = live.all if live is not None else None
+    if found is None or found.status != "random_like" or found.episodes < MIN_EPISODES:
+        return None
+    p_adjusted = found.to_dict()["p_adjusted"]
+    return (
+        f"{name}: results so far are indistinguishable from random entries (p_adj={p_adjusted});"
+        " consider more paper time before promoting."
+    )
 
 
 def _recorded_script(request: EvalRequest, name: str) -> tuple[Metrics | None, str]:
@@ -172,7 +244,7 @@ def render_evaluation(evaluation: Evaluation) -> list[str]:
     for line in evaluation.strategies:
         lines.extend(_render_strategy(line, baselines=evaluation.baselines))
     lines.extend(f"  Note: {note}" for note in evaluation.notes)
-    warnings = [line.warning for line in evaluation.strategies if line.warning]
+    warnings = [text for line in evaluation.strategies for text in line.warnings]
     lines.extend(f"WARNING: {text} Promotion rules are unchanged." for text in warnings)
     return lines
 
@@ -197,6 +269,8 @@ def _render_strategy(line: StrategyEval, *, baselines: bool) -> list[str]:
             f"    script backtest of the same period: {fmt_pct(report.script_return_pct)}"
             " (approximation, not a side-by-side run; not used for the warning)"
         )
+    window = f"{ls.WINDOW_DAYS} days"
+    lines.extend(f"    {text}" for text in edge_lines(line.name, line.significance, window))
     lines.extend(f"    note: {note}" for note in report.notes)
     return lines
 

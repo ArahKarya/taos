@@ -17,6 +17,9 @@ MAX_CANDLES = 1000
 CACHE_LOCK_TIMEOUT_S = 1  # detik
 DEFAULT_CANDLES = 200
 _MAX_SYMBOL = 64
+# Review L1: tidak ada candle sebelum epoch; batas bawah ini juga menjaga `end - step*(limit+1)`
+# jauh dari `datetime.min` (OverflowError).
+EARLIEST_END = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def _plain(value: Decimal) -> Decimal:
@@ -56,6 +59,26 @@ def _limit(params: dict[str, object]) -> int:
     return value
 
 
+def _end(params: dict[str, object], now: datetime) -> datetime:
+    """`end` opsional (Q1, B64): halaman lebih lama dari cache, tidak pernah melewati sekarang."""
+    value = params.get("end")
+    if value is None:
+        return now
+    try:
+        found = (
+            datetime.fromisoformat(value) if isinstance(value, str) and len(value) <= 64 else None
+        )
+    except ValueError:
+        found = None
+    if found is None or found.tzinfo is None:
+        raise ValueError("end must be an ISO time with a timezone")
+    try:
+        utc = found.astimezone(UTC)
+    except OverflowError:  # tahun 1 / 9999 dengan offset: di luar rentang datetime
+        utc = EARLIEST_END if found.year < now.year else now
+    return max(EARLIEST_END, min(now, utc))
+
+
 def candles(
     runtime: TradingRuntime, params: dict[str, object], clock: Callable[[], datetime]
 ) -> dict[str, object]:
@@ -70,7 +93,7 @@ def candles(
     if runtime.cache is None:
         raise ValueError("candle cache is not available in this daemon")
     step = timeframe_delta(timeframe)
-    end = clock().astimezone(UTC)
+    end = _end(params, clock().astimezone(UTC))
     try:
         rows = runtime.cache.candles(
             venue, symbol, timeframe, end - step * (limit + 1), end,

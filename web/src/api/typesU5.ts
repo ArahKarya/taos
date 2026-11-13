@@ -3,6 +3,7 @@
  * Decimals stay strings.
  */
 import type { Iso, Mode } from "./types";
+import type { Significance, StrategySignificance } from "./typesQ1";
 
 export type CheckStatus = "pass" | "fail" | "unknown";
 
@@ -56,6 +57,10 @@ export interface StrategyEval extends EvalMetrics {
   script: EvalMetrics | null;
   script_note: string | null;
   warning: string | null;
+  /** Q1 (optional, newer servers): the edge-vs-random warning and the live test (journal windows). */
+  warnings?: string[];
+  significance_warning?: string | null;
+  significance?: StrategySignificance | Significance | null;
 }
 
 export interface Promotion {

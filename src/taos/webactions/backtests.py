@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -36,6 +36,7 @@ from taos.journal.db import transaction
 from taos.marketdata.source import timeframe_delta
 from taos.obs.redaction import redact_log
 from taos.skills.loader import Strategy, load_strategies
+from taos.webactions.backtest_trials import record_web_trial
 from taos.webactions.child_proc import JOIN_S, Child, Limits, supervise
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome, new_id
@@ -60,7 +61,8 @@ def build_argv(profile: str, params: dict[str, object]) -> list[str]:
     mode = str(params["mode"])
     argv = [sys.executable, "-m", "taos", "backtest", mode, str(params["strategy"]),
             "--profile", profile, "--from", str(params["from"]), "--to", str(params["to"]),
-            "--json"]  # fmt: skip
+            "--json", "--no-record"]  # fmt: skip
+    # Q1 (B64): anak tidak menulis state.db; daemon mencatat percobaan dari JSON-nya.
     for key, flag in (("fee_bps", "--fee-bps"), ("slippage_bps", "--slippage-bps")):
         if params.get(key) is not None:
             argv += [flag, str(params[key])]
@@ -116,6 +118,8 @@ def candle_count(strategy: Strategy, params: dict[str, object]) -> int:
 @dataclass
 class _Running:
     job_id: str
+    strategy: str = ""
+    mode: str = ""
     child: Child | None = None
     cancelled: bool = False
 
@@ -187,7 +191,7 @@ class BacktestJobs:
             job_id = new_id("bt")
             stored = params if version is None else {**params, "sha256": version[1]}
             self._insert(job_id, stored, ctx)
-            self._running = _Running(job_id)
+            self._running = _Running(job_id, str(params["strategy"]), str(params["mode"]))
             argv = build_argv(ctx.profile, {**params, "skills_dir": staging})
             self._thread = threading.Thread(target=self._run, args=(job_id, argv, staging),
                                             name="taos-backtest-job", daemon=True)  # fmt: skip
@@ -236,7 +240,32 @@ class BacktestJobs:
                 running, self._running = self._running, None
         if running is not None and running.cancelled and status not in {"done"}:
             status = "cancelled"
+        if status == "done" and running is not None:
+            fields = self._with_trial(running, fields)
         self._update(job_id, status=status, finished_at=self._clock().isoformat(), **fields)
+
+    def _with_trial(self, running: _Running, fields: Mapping[str, object]) -> dict[str, object]:
+        """Mencatat percobaan; hasilnya (`trial_recorded`) masuk ringkasan job (review L2)."""
+        try:
+            recorded = self._record_trial(running, fields.get("result"))
+        except Exception:  # review M1: batas terakhir; job yang sukses tetap `done`
+            _log.warning("backtest job %s: trial not recorded", running.job_id, exc_info=True)
+            recorded = False
+        try:
+            found: object = json.loads(str(fields.get("summary")))
+        except ValueError:
+            found = None
+        base = cast("dict[str, object]", found) if isinstance(found, dict) else {}
+        return {**fields, "summary": json.dumps({**base, "trial_recorded": recorded})}
+
+    def _record_trial(self, running: _Running, result: object) -> bool:
+        try:
+            parsed: object = json.loads(str(result))
+        except ValueError:
+            parsed = None
+        return record_web_trial(self._paths.state_db, running.job_id, parsed,
+                                strategy=running.strategy, mode=running.mode,
+                                now=self._clock())  # fmt: skip
 
     def _execute(self, job_id: str, argv: list[str]) -> tuple[str, dict[str, object]]:
         child = self._spawn(argv, child_env())
@@ -308,4 +337,14 @@ def summary(result: dict[str, Any]) -> dict[str, str]:
     if not isinstance(metrics, dict):
         return {}
     found = cast("dict[str, object]", metrics)
-    return {k: str(found[k]) for k in SUMMARY_KEYS if found.get(k) is not None}
+    out = {k: str(found[k]) for k in SUMMARY_KEYS if found.get(k) is not None}
+    return {**out, **_edge_summary(result.get("significance"))}
+
+
+def _edge_summary(block: object) -> dict[str, str]:
+    """Q1: status edge vs acak dan p terkoreksi untuk daftar job."""
+    if not isinstance(block, dict):
+        return {}
+    sig = cast("dict[str, object]", block)
+    pairs = (("significance_status", sig.get("status")), ("p_adjusted", sig.get("p_adjusted")))
+    return {k: str(v) for k, v in pairs if v is not None}

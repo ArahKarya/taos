@@ -16,10 +16,13 @@ import duckdb
 from pydantic import ValidationError
 
 from taos.backtest.data import load_history
+from taos.backtest.edge import EdgeOptions, edge_line
+from taos.backtest.edge_command import assess_run, record_plan
 from taos.backtest.engine import BacktestError, run_backtest
 from taos.backtest.market import ATR_PERIOD, ATR_TIMEFRAME
 from taos.backtest.report import render
 from taos.backtest.results import BacktestData, BacktestOptions, BacktestResult
+from taos.backtest.trial_log import TrialLogError
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
@@ -60,14 +63,16 @@ def _utcnow() -> datetime:
     return datetime.now(UTC)
 
 
-def backtest_profile(
+def backtest_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti test
     request: BacktestRequest,
     *,
     source: BacktestSource | None = None,
     write: Callable[[str], None] = print,
     as_json: bool = False,
     now: Callable[[], datetime] = _utcnow,
+    edge: EdgeOptions | None = None,
 ) -> int:
+    edge = edge or EdgeOptions()
     try:
         paths, config, strategy = prepare(request)
     except BacktestError as exc:
@@ -77,16 +82,20 @@ def backtest_profile(
     try:
         # Sumber yang sama dengan `taos run`: profil perps memakai riwayat Hyperliquid (#115).
         market_source = source or cast("BacktestSource", public_source(config))
-        result = _execute(paths, config, strategy, request, source=market_source, now=now())
-    except (BacktestError, RuntimeConfigError) as exc:
+        result, data = _execute(paths, config, strategy, request, source=market_source, now=now())
+        sig, plan = assess_run(paths, strategy, result, data, timeframe=request.timeframe,
+                               edge=edge)  # fmt: skip
+        record_plan(paths, plan, edge, now)
+    except (BacktestError, RuntimeConfigError, TrialLogError) as exc:
         write(f"Error: {exc}")
         return 1
     finally:
         shutdown_logging()
     if as_json:
-        write(json.dumps(result.to_dict(), ensure_ascii=False, indent=2))
+        payload = {**result.to_dict(), "significance": sig.to_dict(), "trial": plan.to_dict()}
+        write(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        for line in render(result, config.base_currency):
+        for line in [*render(result, config.base_currency), edge_line(sig)]:
             write(line)
     return 0
 
@@ -137,7 +146,7 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     *,
     source: BacktestSource,
     now: datetime,
-) -> BacktestResult:
+) -> tuple[BacktestResult, BacktestData]:
     if request.start >= now:
         raise BacktestError("--from is in the future; there is no history to replay yet")
     end = min(request.end, now)
@@ -152,7 +161,7 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     finally:
         cache.close()
     result = run_backtest(strategy, config, data, options)
-    return replace(result, notes=(*result.notes, note)) if note else result
+    return (replace(result, notes=(*result.notes, note)) if note else result), data
 
 
 def open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
