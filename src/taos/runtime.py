@@ -258,8 +258,17 @@ def public_source(
     config: TaosConfig, *, clock: Callable[[], datetime] = _utcnow
 ) -> MarketDataSource:
     """Data pasar publik untuk venue paper profil: dipakai `taos run` dan `taos backtest`."""
+    return venue_public_source(config, config.venues[paper_venue_name(config)], clock=clock)
+
+
+def venue_public_source(
+    config: TaosConfig, venue: VenueConfig, *, clock: Callable[[], datetime] = _utcnow
+) -> MarketDataSource:
+    """Data publik untuk satu venue: perps → Hyperliquid, DEX → quote DEX, spot → bursanya.
+
+    Satu tempat untuk runtime, backtest, dan baseline `taos report` agar simbol venue (mis.
+    `BTC/USDC:USDC`) tidak pernah dikirim ke API bursa lain."""
     base_url = config.marketdata.base_url
-    venue = config.venues[paper_venue_name(config)]
     if venue.market == "perp":
         # Paper perps (F6, B33/B34): data publik Hyperliquid, termasuk funding untuk simulasi.
         return HyperliquidPublicSource(base_url=base_url or HL_BASE_URL, clock=clock)
