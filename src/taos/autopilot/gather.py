@@ -229,10 +229,22 @@ def _job(params: object, finished: object, summary: object, result: object) -> d
     return {
         "finished_at": iso(datetime.fromisoformat(str(finished))) if finished else None,
         "days": _days(stored.get("from"), stored.get("to")),
-        "summary": numbers(_load(summary), SUMMARY_KEYS),
+        "summary": numbers({**_rejections(_load(result)), **_load(summary)}, SUMMARY_KEYS),
         "significance": numbers(cast("dict[str, object]", sig), SIG_KEYS)
         if isinstance(sig, dict) else None,
     }  # fmt: skip
+
+
+def _rejections(result: dict[str, object]) -> dict[str, object]:
+    """Jumlah sinyal/ditolak dari hasil lengkap (job lama tanpa angka ini di ringkasan)."""
+    signals, rejections = result.get("signals"), result.get("rejections")
+    if (
+        isinstance(signals, bool)
+        or not isinstance(signals, int)
+        or not isinstance(rejections, list)
+    ):
+        return {}
+    return {"signals": str(signals), "rejected": str(len(cast("list[object]", rejections)))}
 
 
 def _days(start: object, end: object) -> int | None:

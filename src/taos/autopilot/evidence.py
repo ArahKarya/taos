@@ -27,7 +27,7 @@ RISK_FIELDS = ("max_order_pct", "max_risk_per_trade_pct", "daily_loss_pct", "max
                "max_asset_exposure_pct", "max_gross_exposure_pct", "max_leverage")  # fmt: skip
 SIG_KEYS = ("status", "episodes", "trades", "p_adjusted", "observed_pct", "random_median_pct")
 SUMMARY_KEYS = ("net_return_pct", "max_drawdown_pct", "sharpe", "trades", "win_rate_pct",
-                "significance_status", "p_adjusted")  # fmt: skip
+                "significance_status", "p_adjusted", "signals", "rejected")  # fmt: skip
 MAX_DESCRIPTION = 300
 
 

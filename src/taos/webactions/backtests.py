@@ -338,7 +338,20 @@ def summary(result: dict[str, Any]) -> dict[str, str]:
         return {}
     found = cast("dict[str, object]", metrics)
     out = {k: str(found[k]) for k in SUMMARY_KEYS if found.get(k) is not None}
-    return {**out, **_edge_summary(result.get("significance"))}
+    return {**out, **_rejection_summary(result), **_edge_summary(result.get("significance"))}
+
+
+def _rejection_summary(result: dict[str, Any]) -> dict[str, str]:
+    """Sinyal vs ditolak Risk Engine (run tunggal): 0 trade karena SEMUA sinyal ditolak berbeda
+    dengan strategi yang tidak memicu (Pi 13 Nov)."""
+    signals, rejections = result.get("signals"), result.get("rejections")
+    if (
+        isinstance(signals, bool)
+        or not isinstance(signals, int)
+        or not isinstance(rejections, list)
+    ):
+        return {}
+    return {"signals": str(signals), "rejected": str(len(cast("list[object]", rejections)))}
 
 
 def _edge_summary(block: object) -> dict[str, str]:
