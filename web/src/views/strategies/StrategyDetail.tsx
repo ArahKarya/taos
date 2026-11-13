@@ -21,6 +21,8 @@ import { Table, type Column } from "../../ui/Table";
 import { Tag, type TagKind } from "../../ui/Tag";
 import { StatusTag, strategyHref } from "./bits";
 import { u4s } from "../../i18n/u4strategy";
+import { u3 } from "../../i18n/u3";
+import { LiveSignificancePane, PauseAdvisory } from "../q1/Significance";
 
 const t = u2.strategies;
 
@@ -308,6 +310,7 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
           {u4s.versions}
         </Link>
       </nav>
+      <PauseAdvisory profile={profile} name={d.name} status={d.status} pauseLabel={u3.strategy.pause} />
       <div className="grid gap-x-2 gap-y-[0.25lh] lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
         <Spec d={d} />
         <div className="flex min-w-0 flex-col gap-[0.25lh]">
@@ -322,6 +325,7 @@ export function StrategyDetailView({ profile, name }: { profile: string; name: s
           <CurationPane d={d} />
         </div>
       </div>
+      <LiveSignificancePane profile={profile} name={d.name} />
       <BacktestPane profile={profile} name={d.name} mode={mode} versionId={btVersion} />
       <Recent profile={profile} name={name} />
     </>
