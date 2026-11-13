@@ -42,6 +42,13 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
      `taos autopilot status`, `taos doctor`.
 - Edit berkas di Pi pakai **python** (bukan `sed` di dalam `ssh '...'`: kutipan rusak). Selalu
   buat `*.bak-<alasan>-<ts>` sebelum mengubah config/SKILL.md di Pi.
+- **Izin folder profil**: setiap folder di `skills/` (dan `logs/`, `pipelines/`) harus `2750`
+  (setgid) bergrup `taos-ui`, berkas `0640`. Tanpa setgid, berkas yang ditulis ulang (edit tangan
+  atau tune autopilot) jadi bergrup `taos` dan dashboard (`taos-dash`) gagal membaca
+  ("Permission denied" di layar Strategi). Daemon tidak bisa memasang setgid
+  (`RestrictSUIDSGID`), jadi perbaiki sebagai root:
+  `find skills ! -path '*/.*' -exec chgrp -h taos-ui {} + ; find skills -type d -exec chmod 2750 {} +`.
+  Folder strategi baru: `sudo install -d -o taos -g taos-ui -m 2750 <dir>`.
 - Log profil: `/var/lib/taos/profiles/<p>/logs/{taos,errors,trades}.log`.
 
 ## 3. Keadaan profil di Pi (diubah TANGAN, tidak ada di repo)
