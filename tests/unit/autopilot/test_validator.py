@@ -239,3 +239,21 @@ def test_backtest_refused_while_the_slot_is_busy() -> None:
 
     assert _code(proposal, backtest_busy=True) == "backtest_slot_busy"
     assert _code(proposal, backtest_busy=False) == "ok"
+
+
+def test_backtest_refused_when_the_profile_has_no_paper_venue() -> None:
+    """Mesin backtest butuh venue `paper`; tanpa itu job pasti gagal (Pi, 13 Nov): ditolak di
+    sini, bukan diantrekan lalu gagal."""
+    proposal = _p("backtest", strategy="ema-trend", mode="run", days=90)
+
+    assert _code(proposal, backtest_available=False) == "backtest_unavailable"
+
+
+def test_a_backtest_that_just_failed_is_not_retried() -> None:
+    """Job yang gagal tidak memakan kuota, jadi pengulangan yang sama dibatasi cooldown."""
+    run = _p("backtest", strategy="ema-trend", mode="run", days=90)
+    walk = _p("backtest", strategy="ema-trend", mode="walkforward", days=120)
+    failed = frozenset({("ema-trend", "run")})
+
+    assert _code(run, backtest_failed=failed) == "backtest_failed_recently"
+    assert _code(walk, backtest_failed=failed) == "ok"

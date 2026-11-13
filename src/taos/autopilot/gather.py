@@ -7,10 +7,10 @@ live Q1 (fungsi dari perakitan daemon), job backtest web yang selesai, dan keput
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import cast
@@ -41,6 +41,12 @@ _JOBS = (
     "SELECT mode, params, finished_at, summary, result FROM backtest_jobs WHERE strategy = ?"
     " AND status = 'done' ORDER BY created_at DESC LIMIT 20"
 )
+
+_FINAL = (
+    "SELECT mode, status, COALESCE(finished_at, created_at) FROM backtest_jobs WHERE strategy = ?"
+    " AND status IN ('done', 'failed', 'timeout') ORDER BY created_at DESC LIMIT 20"
+)
+_FAILED = frozenset({"failed", "timeout"})
 
 _BUSY = "SELECT 1 FROM backtest_jobs WHERE status IN ('queued', 'running') LIMIT 1"
 
@@ -76,6 +82,11 @@ def is_real_money(config: TaosConfig) -> bool:
         return False
     venue = trading_venue(config)
     return venue is None or not venue[1].testnet
+
+
+def has_paper_venue(config: TaosConfig) -> bool:
+    """Mesin backtest mensimulasikan order di venue `paper` (runtime.paper_venue_name)."""
+    return any(venue.type == "paper" for venue in config.venues.values())
 
 
 def load_views(skills: Path) -> dict[str, StrategyView]:
@@ -130,7 +141,38 @@ def latest_backtests(conn: sqlite3.Connection | None, name: str) -> dict[str, ob
     for mode, params, finished, summary, result in rows:
         if mode in found and found[mode] is None:
             found[str(mode)] = _job(params, finished, summary, result)
+    failed = last_failed(conn, name)
+    found["last_failed"] = {m: None if at is None else iso(at) for m, at in failed.items()}
     return found
+
+
+def last_failed(conn: sqlite3.Connection | None, name: str) -> dict[str, datetime | None]:
+    """Per mode: kapan job terakhir gagal/timeout, bila job final TERBARU mode itu gagal.
+    Hanya waktu, tanpa teks error (keluaran anak = teks bebas, tidak masuk prompt)."""
+    out: dict[str, datetime | None] = {"run": None, "walkforward": None}
+    seen: set[str] = set()
+    rows: list[tuple[object, object, object]] = (
+        [] if conn is None else conn.execute(_FINAL, (name,)).fetchall()
+    )
+    for raw_mode, status, finished in rows:
+        mode = str(raw_mode)
+        if mode in out and mode not in seen:
+            seen.add(mode)
+            at = _when(finished) if status in _FAILED else None
+            out[mode] = at if at is None or at.tzinfo else at.replace(tzinfo=UTC)
+    return out
+
+
+def failed_recently(
+    conn: sqlite3.Connection, names: Iterable[str], now: datetime, hours: int
+) -> frozenset[tuple[str, str]]:
+    window = timedelta(hours=hours)
+    return frozenset(
+        (name, mode)
+        for name in names
+        for mode, at in last_failed(conn, name).items()
+        if at is not None and timedelta(0) <= now - at <= window
+    )
 
 
 def _load(raw: object) -> dict[str, object]:
@@ -213,6 +255,7 @@ def gather(
         views = {n: with_baseline(state, v) for n, v in views.items()}
         vetoed = operator_vetoes(state, views)
         busy = _backtest_busy(state)
+        failed = failed_recently(state, views, now, config.autopilot.cooldown_hours)
     venue = trading_venue(config)
     facts = Facts(
         config=config.autopilot, mode=config.mode, real_money=is_real_money(config),
@@ -221,7 +264,8 @@ def gather(
         strategies=views, actions_used=used.actions, backtests_used=used.backtests,
         last_change=store.last_changes(),
         evidence_ok={n: evidence_ok(d, views[n].sha256, now) for n, d in data.items()}, now=now,
-        vetoed=vetoed, backtest_busy=busy,
+        vetoed=vetoed, backtest_busy=busy, backtest_failed=failed,
+        backtest_available=has_paper_venue(config),
     )  # fmt: skip
     return Gathered(facts, data, store.recent(PREVIOUS))
 

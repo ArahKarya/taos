@@ -74,6 +74,11 @@ class Facts:
     # eksekutor. Ditolak di sini agar tidak menghabiskan kuota harian.
     backtest_busy: bool = False
     cycle_backtests: int = 0
+    # Mesin backtest butuh venue `paper` di config (fail-closed: tanpa bukti = tidak tersedia).
+    backtest_available: bool = False
+    # (strategi, mode) yang job terakhirnya gagal dalam cooldown: job gagal tidak memakan kuota,
+    # jadi pengulangan yang sama dibatasi di sini.
+    backtest_failed: frozenset[tuple[str, str]] = field(default_factory=frozenset[tuple[str, str]])
 
     @property
     def active(self) -> frozenset[str]:
@@ -300,6 +305,11 @@ def _backtest(proposal: Proposal, facts: Facts) -> Checked:
     if isinstance(days, bool) or not isinstance(days, int) or not MIN_DAYS <= days <= MAX_DAYS:
         raise Rejected("bad_days", f"days must be an integer {MIN_DAYS}..{MAX_DAYS}")
     entries = _grid(grid, mode)
+    if not facts.backtest_available:
+        raise Rejected("backtest_unavailable", "the profile has no paper venue for backtests")
+    if (proposal.get("strategy"), mode) in facts.backtest_failed:
+        raise Rejected("backtest_failed_recently", f"the last {mode} job of this strategy failed"
+                       " within the cooldown")  # fmt: skip
     if facts.cycle_backtests >= 1:
         raise Rejected("one_backtest_per_cycle", "only one backtest job can run at a time")
     if facts.backtest_busy:

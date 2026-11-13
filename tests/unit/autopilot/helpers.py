@@ -46,6 +46,6 @@ def facts(*texts: str, **changes: object) -> Facts:
     base = Facts(
         config=AutopilotConfig(enabled=True), mode="paper", real_money=False, venue="paper",
         allowlist=("BTC/USDT", "ETH/USDT"), strategies=views, actions_used=0, backtests_used=0,
-        last_change={}, evidence_ok={}, now=NOW,
+        last_change={}, evidence_ok={}, now=NOW, backtest_available=True,
     )  # fmt: skip
     return replace(base, **changes)  # pyright: ignore[reportArgumentType]

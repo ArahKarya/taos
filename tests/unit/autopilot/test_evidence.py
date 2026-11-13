@@ -6,7 +6,7 @@ from contextlib import closing
 from datetime import timedelta
 from pathlib import Path
 
-from taos.autopilot.evidence import build_evidence, strong
+from taos.autopilot.evidence import build_evidence, iso, strong
 from taos.autopilot.gather import gather, is_real_money
 from taos.autopilot.prompt import SYSTEM, user_message
 from taos.autopilot.store import AutopilotStore
@@ -192,3 +192,52 @@ def test_a_running_backtest_job_marks_the_slot_busy() -> None:
     assert idle["autopilot"]["backtest_slot_free"] is True  # type: ignore[index]
     assert busy["autopilot"]["backtest_slot_free"] is False  # type: ignore[index]
     assert "one backtest" in SYSTEM
+
+
+def _failed_job(paths: ProfilePaths, job: str, mode: str, at: str) -> None:
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO backtest_jobs (id, strategy, mode, params, status, requested_by,"
+            " created_at, finished_at, error) VALUES (?, 'ema-trend', ?, '{}', 'failed',"
+            " 'autopilot', ?, ?, 'Error: FAILURE-FREE-TEXT')",
+            (job, mode, at, at),
+        )
+
+
+def test_a_failed_backtest_is_visible_without_its_error_text() -> None:
+    """Pi 13 Nov: job gagal tidak terlihat, LLM menunggu bukti yang tidak akan datang."""
+    paths = _profile()
+    _failed_job(paths, "bt-f1", "run", NOW.isoformat())
+    # Walk-forward yang gagal SEBELUM yang selesai (bt-1) sudah tidak relevan.
+    _failed_job(paths, "bt-f2", "walkforward", (NOW - timedelta(days=1)).isoformat())
+    text, evidence = _prompt(paths)
+    ema = {s["name"]: s for s in evidence["strategies"]}["ema-trend"]  # type: ignore[union-attr]
+
+    assert ema["backtests"]["last_failed"] == {"run": iso(NOW), "walkforward": None}
+    assert "FAILURE-FREE-TEXT" not in text
+    found = gather(paths, parse_config(CONFIG), AutopilotStore(paths.state_db, "ap",
+                   clock=lambda: NOW), lambda _n: None, NOW)  # fmt: skip
+    assert found.facts.backtest_failed == frozenset({("ema-trend", "run")})
+
+
+def test_an_old_failure_does_not_block_a_retry() -> None:
+    paths = _profile()
+    _failed_job(paths, "bt-f1", "run", (NOW - timedelta(hours=25)).isoformat())
+
+    found = gather(paths, parse_config(CONFIG), AutopilotStore(paths.state_db, "ap",
+                   clock=lambda: NOW), lambda _n: None, NOW)  # fmt: skip
+
+    assert found.facts.backtest_failed == frozenset()
+
+
+def test_backtests_need_a_paper_venue() -> None:
+    paths = _profile()
+    live = "mode: live_micro\nvenues:\n  b: {type: ccxt, exchange: binance, testnet: true}\n"
+    store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW)
+
+    without = gather(paths, parse_config(live), store, lambda _n: None, NOW)
+    with_paper = gather(paths, parse_config(CONFIG), store, lambda _n: None, NOW)
+    evidence = build_evidence(without.facts, parse_config(live).risk, without.data, [])
+
+    assert (without.facts.backtest_available, with_paper.facts.backtest_available) == (False, True)
+    assert evidence["autopilot"]["backtest_available"] is False  # type: ignore[index]

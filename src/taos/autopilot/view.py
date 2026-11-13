@@ -69,7 +69,14 @@ def usage(conn: sqlite3.Connection, now: datetime) -> Usage:
         f" AND action = 'backtest' AND verdict IN ({verdicts})",
         (start, *COUNTED),
     ).fetchone()[0]
-    return Usage(int(actions), int(backtests))
+    # Job autopilot yang gagal (mis. profil tanpa venue paper) mengembalikan kuotanya; timeout
+    # tetap dihitung karena memakai waktu mesin. Pengulangan dibatasi validator.
+    refunds = conn.execute(
+        "SELECT COUNT(*) FROM backtest_jobs WHERE requested_by = 'autopilot'"
+        " AND status = 'failed' AND created_at >= ?",
+        (start,),
+    ).fetchone()[0]
+    return Usage(int(actions), max(int(backtests) - int(refunds), 0))
 
 
 def last_changes(conn: sqlite3.Connection) -> dict[str, datetime]:
