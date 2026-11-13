@@ -18,17 +18,25 @@ export function sigKind(status: string): TagKind {
 type Obj = Record<string, unknown>;
 const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
 const isInt = (v: unknown): v is number => typeof v === "number" && Number.isInteger(v);
+/** Review M6: the 64-bit seed exceeds 2^53, so the API sends it as decimal digits (display only). */
+const SEED = /^\d{1,20}$/;
+function seedText(v: unknown): string | null {
+  if (typeof v === "string") return SEED.test(v) ? v : null;
+  // Older stored jobs carry a JSON number: already rounded by JSON.parse, still shown as digits.
+  return isInt(v) && v >= 0 ? String(v) : null;
+}
 const optStr = (v: unknown): string | null | false => (v === null || v === undefined ? null : typeof v === "string" ? v : false);
 
 /** The §1.4 object (strings for decimals) or null. */
 export function parseSignificance(v: unknown): Significance | null {
   if (!isObj(v) || typeof v.status !== "string") return null;
-  const ints = ["trades", "episodes", "runs", "trials", "seed"] as const;
+  const ints = ["trades", "episodes", "runs", "trials"] as const;
   const strs = ["observed_pct", "random_median_pct", "random_p95_pct"] as const;
   if (!ints.every((k) => isInt(v[k])) || !strs.every((k) => typeof v[k] === "string")) return null;
   const pValue = optStr(v.p_value);
   const pAdj = optStr(v.p_adjusted);
-  if (pValue === false || pAdj === false) return null;
+  const seed = seedText(v.seed);
+  if (pValue === false || pAdj === false || seed === null) return null;
   return {
     status: v.status,
     trades: v.trades as number,
@@ -41,7 +49,7 @@ export function parseSignificance(v: unknown): Significance | null {
     p_value: pValue,
     trials: v.trials as number,
     p_adjusted: pAdj,
-    seed: v.seed as number,
+    seed,
     notes: Array.isArray(v.notes) ? v.notes.filter((n): n is string => typeof n === "string") : [],
   };
 }

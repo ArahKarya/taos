@@ -4,12 +4,13 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { App } from "../../src/app/App";
 import { PrefsProvider } from "../../src/app/prefs";
 import type { BacktestJob } from "../../src/api/typesU3";
 import type { Promotion, StrategyEval } from "../../src/api/typesU5";
-import { BacktestEdge } from "../../src/views/q1/Significance";
+import { BacktestEdge, SigFacts } from "../../src/views/q1/Significance";
+import { Summary } from "../../src/views/strategies/BacktestPane";
 import { EvaluationPane } from "../../src/views/promotion/EvalPanes";
 import { SIG_RANDOM } from "../../mock/q1";
 import { server } from "./setup";
@@ -189,5 +190,29 @@ describe("promotion evaluation", () => {
     wrap(<App />, "/sistem/hl-shadow/promosi");
     const pane = await screen.findByRole("region", { name: /Evaluasi per strategi/ }, { timeout: 5000 });
     await waitFor(() => expect(within(pane).getByTestId("strategy-warning")).toHaveTextContent("pertimbangkan waktu paper lebih lama sebelum promosi"));
+  });
+});
+
+describe("review L8 / L2 / M6", () => {
+  it("renders repeated notes once each, without duplicate React keys", () => {
+    const errors: unknown[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => {
+      errors.push(args);
+    });
+    try {
+      render(<SigFacts s={{ ...SIG_RANDOM(3), notes: ["same note", "same note"] }} />);
+      expect(screen.getAllByText(/same note/)).toHaveLength(2);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(errors.filter((e) => String(e).includes("same key"))).toEqual([]);
+  });
+  it("shows the 64-bit seed digits exactly", () => {
+    render(<SigFacts s={{ ...SIG_RANDOM(3), seed: "18446744073709551615" }} />);
+    expect(screen.getByTestId("sig-seed")).toHaveTextContent("seed 18446744073709551615");
+  });
+  it("does not show the trial_recorded bookkeeping flag in the job summary", () => {
+    render(<Summary s={{ net_return_pct: "1.2", trial_recorded: "false" }} />);
+    expect(screen.queryByText(/trial_recorded/)).toBeNull();
   });
 });

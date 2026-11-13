@@ -4,10 +4,14 @@ Trade tertutup strategi dari `trades.db` diubah menjadi `SigTrade`:
 - arah dari intent order entry (`buy` = long, `sell` = short);
 - `ret = realized_pnl / notional entry` (notional dari fill order entry). `realized_pnl` OMS
   sudah bersih dari fee quote/base, jadi `ret` sudah setelah biaya;
-- `cost` = fee semua fill posisi itu (venue+simbol yang sama selama trade terbuka, seperti
-  `dashboard.api_trades`) per notional entry, dengan aturan nilai fee `eval.journal.fees`: fee
-  dalam base asset dinilai di harga fill-nya. Fee yang tidak bisa dinilai (aset lain, mis. BNB)
-  atau tanpa fill sama sekali memakai asumsi fee venue profil dan dicatat di `notes`.
+- `cost` = fee fill MILIK trade itu per notional entry, dengan aturan nilai fee
+  `eval.journal.fees`: fee dalam base asset dinilai di harga fill-nya. Milik trade (review M3) =
+  fill order entry, order anaknya (`parent_order_id`, stop/TP), dan fill lain di venue+simbol
+  selama trade terbuka yang intent-nya dari strategi yang sama atau tanpa strategi
+  (operator/guardian menutup posisi). Ada fill strategi LAIN di jendela itu = atribusi ambigu
+  (posisi per venue+simbol dipakai bersama): biaya tidak ditebak dan asumsi fee venue dipakai.
+  Fee yang tidak bisa dinilai (aset lain, mis. BNB) atau tanpa fill sama sekali juga memakai
+  asumsi fee venue profil; keduanya dicatat di `notes`.
 
 Dua jendela: `all` (trade yang tutup sejak `since`, bawaan 180 hari) dan `recent` (30 trade
 tertutup terakhir). Harga hanya dari cache (`eval.live_prices`), tidak pernah dari jaringan.
@@ -38,9 +42,11 @@ __all__ = [
     "LIVE_RUNS",
     "RECENT_TRADES",
     "WINDOW_DAYS",
+    "CacheKey",
     "LiveSignificance",
     "LiveTrade",
     "TradeSet",
+    "cache_key",
     "compute",
     "evaluate",
     "last_closed_id",
@@ -58,16 +64,21 @@ _ZERO = Decimal(0)
 
 _CLOSED = (
     "SELECT t.id, t.venue, t.symbol, t.opened_at, t.closed_at, t.realized_pnl, i.side, o.id,"
-    " o.filled_qty, o.avg_price FROM trades t JOIN orders o ON o.id = t.entry_order_id"
+    " o.filled_qty, o.avg_price, t.strategy_id FROM trades t"
+    " JOIN orders o ON o.id = t.entry_order_id"
     " JOIN order_intents i ON i.id = o.intent_id WHERE t.closed_at IS NOT NULL"
+    " AND t.realized_pnl IS NOT NULL"  # review L4: baris rusak dilewati, tidak melempar
     " AND t.strategy_id IN (SELECT id FROM strategies WHERE name = ?)"
     " ORDER BY t.closed_at DESC, t.rowid DESC LIMIT ?"
 )
 _ENTRY_FILLS = "SELECT qty, price FROM fills WHERE order_id = ?"
+# Fill order entry + fill di venue+simbol selama trade terbuka, dengan penanda kepemilikannya.
 _LEGS = (
-    "SELECT f.fee, f.fee_asset, f.price FROM fills f JOIN orders o ON o.id = f.order_id"
+    "SELECT f.fee, f.fee_asset, f.price, o.id = :entry OR o.parent_order_id = :entry,"
+    " i.strategy_id FROM fills f JOIN orders o ON o.id = f.order_id"
     " JOIN order_intents i ON i.id = o.intent_id"
-    " WHERE f.venue = ? AND i.symbol = ? AND f.at >= ? AND f.at <= ?"
+    " WHERE o.id = :entry OR (f.venue = :venue AND i.symbol = :symbol"
+    " AND f.at >= :opened AND f.at <= :closed)"
 )
 
 
@@ -148,11 +159,13 @@ def last_closed_id(conn: sqlite3.Connection, strategy: str) -> str | None:
 
 
 def _trade(conn: sqlite3.Connection, row: Sequence[object], bps: Decimal) -> LiveTrade | None:
-    tid, venue, symbol, opened, closed, pnl, side, order_id, filled, avg = row
+    tid, venue, symbol, opened, closed, pnl, side, order_id, filled, avg, strategy_id = row
     notional = _entry_notional(conn, str(order_id), filled, avg)
     if notional <= 0:
         return None
-    fees = _fees(conn, str(venue), str(symbol), str(opened), str(closed))
+    window = {"entry": str(order_id), "venue": str(venue), "symbol": str(symbol),
+              "opened": str(opened), "closed": str(closed)}  # fmt: skip
+    fees = _fees(conn, window, strategy_id)
     cost = bps * 2 / _BPS if fees is None else fees / notional
     trade = SigTrade(
         symbol=str(symbol), side="long" if side == "buy" else "short",
@@ -174,15 +187,17 @@ def _entry_notional(
 
 
 def _fees(
-    conn: sqlite3.Connection, venue: str, symbol: str, opened: str, closed: str
+    conn: sqlite3.Connection, window: Mapping[str, str], strategy_id: object
 ) -> Decimal | None:
-    rows = conn.execute(_LEGS, (venue, symbol, opened, closed)).fetchall()
-    if not rows:
+    """Fee trade dalam quote, atau None (asumsi fee venue): tanpa fill, aset fee tak bernilai,
+    atau ada fill strategi lain di jendela yang sama (atribusi ambigu, review M3)."""
+    rows = conn.execute(_LEGS, window).fetchall()
+    if not rows or any(not own and sid not in (None, strategy_id) for *_, own, sid in rows):
         return None
-    base, _, rest = symbol.partition("/")
+    base, _, rest = window["symbol"].partition("/")
     quote = rest.split(":", 1)[0]
     total = _ZERO
-    for fee, asset, price in rows:
+    for fee, asset, price, _own, _sid in rows:
         amount = from_db(str(fee))
         if asset == base:
             total += amount * from_db(str(price))
@@ -320,6 +335,22 @@ def evaluate(
     with profile_candles(paths) as candles:
         return compute(found, candles, strategy=strategy, timeframe=timeframe, trials=trials,
                        now=now, since=since, notes=notes)  # fmt: skip
+
+
+type CacheKey = tuple[str, str, str | None, int, str]
+
+
+def cache_key(profile: str, strategy: str, *, now: datetime) -> CacheKey:
+    """(akar profil, strategi, trade tertutup terakhir, percobaan, hari UTC): murah dibaca, dan
+    berubah tepat saat hasil `evaluate(..., since=None)` bisa berubah (sama dengan dashboard)."""
+    paths = profile_paths(profile)
+    conn = sqlite3.connect(f"{paths.trades_db.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        last = last_closed_id(conn, strategy)
+    finally:
+        conn.close()
+    trials, _ = read_trials(paths.state_db, strategy)
+    return (str(paths.root), strategy, last, trials, now.astimezone(UTC).date().isoformat())
 
 
 def _timeframe(skills: Path, strategy: str) -> tuple[str, list[str]]:

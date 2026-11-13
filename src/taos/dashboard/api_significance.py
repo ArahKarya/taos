@@ -5,12 +5,12 @@ percobaan di `state.db` (`open_db`), dan candle dari `market.duckdb` hanya-baca.
 memegang cache itu, candle diminta lewat RPC `candles` daemon (juga hanya cache); dashboard tidak
 pernah meminta data ke bursa. Hasil di-cache per (profil, strategi, trade tertutup terakhir,
 percobaan, hari UTC): hari ikut di kunci karena seed dan jendela 180 hari bergantung pada hari.
-Hasil yang harganya tidak terbaca tidak di-cache. Paling banyak satu perhitungan berjalan
-sekaligus (anggaran CPU, runs tetap 1000).
+Hasil yang harganya tidak terbaca hanya di-cache sebentar (review M4, `INCOMPLETE_TTL_S`), dan
+route ini dibatasi laju per peer di `api`. Paling banyak satu perhitungan berjalan sekaligus
+(anggaran CPU, runs tetap 1000).
 """
 
 import threading
-from collections import OrderedDict
 from collections.abc import Mapping
 from datetime import UTC
 from typing import TYPE_CHECKING, Any
@@ -34,6 +34,7 @@ from taos.eval.live_significance import (
     load_trades,
     venue_fees,
 )
+from taos.eval.significance_cache import ResultCache
 from taos.eval.trials import count_trials
 from taos.marketdata.exchanges import PAPER_FEE_BPS
 
@@ -44,8 +45,7 @@ CACHE_MAX = 64
 CANDLE_TTL_S = 60  # halaman candle lama tidak berubah; satu evaluasi = beberapa halaman
 
 type Key = tuple[str, str, str | None, int, str]
-_cache: OrderedDict[Key, LiveSignificance] = OrderedDict()
-_cache_lock = threading.Lock()
+_cache: ResultCache[Key, LiveSignificance] = ResultCache(CACHE_MAX)
 _compute_lock = threading.Lock()
 
 
@@ -54,14 +54,13 @@ def significance(ctx: ProfileContext, app: "DashboardApp", name: str) -> Result:
     trials = _trials(ctx, name)
     key: Key = (str(ctx.paths.root), name, last_closed_id(ctx.conn, name), trials,
                 ctx.now.astimezone(UTC).date().isoformat())  # fmt: skip
-    found = _cached(key)
+    found = _cache.get(key)
     if found is None:
         with _compute_lock:  # permintaan serentak menunggu lalu memakai hasil yang sama
-            found = _cached(key)
+            found = _cache.get(key)
             if found is None:
                 found = _compute(ctx, app.daemon, name, strategy.spec.timeframe, trials)
-                if found.complete:
-                    _store(key, found)
+                _cache.put(key, found, complete=found.complete)
     return found.to_dict(), {}
 
 
@@ -95,22 +94,5 @@ def _daemon_fetch(ctx: ProfileContext, reader: DaemonReader) -> Fetch:
     return fetch
 
 
-def _cached(key: Key) -> LiveSignificance | None:
-    with _cache_lock:
-        found = _cache.get(key)
-        if found is not None:
-            _cache.move_to_end(key)
-        return found
-
-
-def _store(key: Key, value: LiveSignificance) -> None:
-    with _cache_lock:
-        _cache[key] = value
-        _cache.move_to_end(key)
-        while len(_cache) > CACHE_MAX:
-            _cache.popitem(last=False)
-
-
 def clear_cache() -> None:
-    with _cache_lock:
-        _cache.clear()
+    _cache.clear()

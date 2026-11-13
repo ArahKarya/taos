@@ -3,13 +3,29 @@
 Peringatan tetap peringatan (FR-EVAL-04): syarat promosi dan gerbang checklist U5 tidak berubah.
 """
 
+from collections.abc import Iterator
 from datetime import timedelta
 from decimal import Decimal
+from typing import Any, NoReturn
 
-from taos.promote_eval import EvalRequest, evaluate, render_evaluation
+import pytest
+
+from taos.config.profile import profile_paths
+from taos.eval import live_significance as ls
+from taos.eval import significance_cache as sig_cache
+from taos.eval.live_significance import LiveSignificance
+from taos.eval.trials import Trial, record_trial
+from taos.journal import db
+from taos.promote_eval import (
+    EvalRequest,
+    clear_significance_cache,
+    evaluate,
+    render_evaluation,
+)
 from taos.promotion.view import _evaluation  # pyright: ignore[reportPrivateUsage]
 from tests.integration.sigseed import (
     NOW,
+    SeedTrade,
     alternating,
     make_sig_profile,
     seed_candles,
@@ -20,6 +36,13 @@ from tests.integration.sigseed import (
 
 D = Decimal
 RANDOM_WARNING = "momentum: results so far are indistinguishable from random entries (p_adj="
+
+
+@pytest.fixture(autouse=True)
+def _fresh_cache() -> Iterator[None]:
+    clear_significance_cache()
+    yield
+    clear_significance_cache()
 
 
 def _evaluate():  # type: ignore[no-untyped-def]
@@ -108,3 +131,103 @@ def test_promotion_view_payload_carries_significance_and_warning() -> None:
     assert block["all"]["status"] == "random_like"
     # Peringatan baseline LLM yang sudah ada tetap di `warning` (bentuk U5 lama tidak berubah).
     assert strategy["warning"].startswith("momentum (llm_filter): cannot confirm")  # type: ignore[index]
+
+
+# --- review M5: bug Q1 tidak boleh mematahkan penilaian promosi ----------------------------
+
+
+def test_unexpected_significance_error_never_breaks_the_evaluation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _losing_timing()
+
+    def broken(*_a: object, **_kw: object) -> NoReturn:
+        raise KeyError("boom")
+
+    monkeypatch.setattr(ls, "evaluate", broken)
+
+    (line,) = _evaluate().strategies
+
+    assert line.significance is None
+    assert line.significance_warning is None
+    assert any("edge vs random unavailable: KeyError" in n for n in line.report.notes)
+    # Peringatan baseline LLM (bukan Q1) tetap ada.
+    assert line.warning is not None
+
+
+# --- review H1: daemon tidak menghitung ulang Monte Carlo di tiap bacaan checklist ----------
+
+
+def _counting(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    calls: list[str] = []
+    real = ls.evaluate
+
+    def counting(*args: Any, **kwargs: Any) -> Any:
+        calls.append(str(args[1]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ls, "evaluate", counting)
+    return calls
+
+
+def test_repeated_evaluations_reuse_the_cached_significance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _losing_timing()
+    calls = _counting(monkeypatch)
+
+    first = _evaluate().strategies[0].significance
+    second = _evaluate().strategies[0].significance
+
+    assert calls == ["momentum"]
+    assert first == second
+
+
+def test_new_closed_trade_or_trial_recomputes(monkeypatch: pytest.MonkeyPatch) -> None:
+    _losing_timing()
+    calls = _counting(monkeypatch)
+    _evaluate()
+    paths = profile_paths("demo")
+    closes = alternating(102)
+    seed_trades(paths, closes, [SeedTrade(99)], start=start_for(102))
+    _evaluate()
+    conn = db.open_database(paths.state_db, "state")
+    try:
+        record_trial(conn, Trial("momentum", "c" * 64, "", 3, "run", "cli", "x/y"), now=NOW)
+    finally:
+        conn.close()
+    third = _evaluate().strategies[0].significance
+
+    assert calls == ["momentum"] * 3
+    assert third is not None
+    assert third.trials == 3
+
+
+def test_incomplete_result_is_cached_only_briefly(monkeypatch: pytest.MonkeyPatch) -> None:
+    _losing_timing()
+    calls: list[str] = []
+
+    def incomplete(_profile: str, name: str, **_kw: object) -> LiveSignificance:
+        calls.append(name)
+        return LiveSignificance(None, None, 1, NOW, complete=False)  # harga tak terbaca
+
+    monkeypatch.setattr(ls, "evaluate", incomplete)
+    clock = [1000.0]
+    monkeypatch.setattr(sig_cache, "_monotonic", lambda: clock[0])
+
+    _evaluate()
+    _evaluate()
+    clock[0] += sig_cache.INCOMPLETE_TTL_S + 1
+    _evaluate()
+
+    assert calls == ["momentum", "momentum"]
+
+
+def test_cache_is_bounded() -> None:
+    cache: sig_cache.ResultCache[int, str] = sig_cache.ResultCache(3)
+    for i in range(10):
+        cache.put(i, str(i), complete=True)
+
+    assert len(cache) == 3
+    assert cache.get(0) is None
+    assert cache.get(9) == "9"

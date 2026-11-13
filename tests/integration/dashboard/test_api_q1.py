@@ -14,11 +14,13 @@ import pytest
 from taos.config.profile import ProfilePaths, profile_paths
 from taos.dashboard import api_significance
 from taos.dashboard.daemon import DaemonReader
+from taos.eval import significance_cache as sig_cache
 from taos.eval.trials import Trial, record_trial
 from taos.journal import db
 from taos.marketdata.cache import MarketCache
 from taos.rpc.client import NoDaemonError
 from taos.runtime import profile_lock
+from taos.webactions.schema import RATE_LIMITS
 from tests.integration.dashboard.seed import TOKEN, make_profile
 from tests.integration.dashboard.test_api import _floats, _shape  # pyright: ignore[reportPrivateUsage]
 from tests.integration.dashboard.test_server import OTHER_TOKEN, serving
@@ -38,6 +40,7 @@ AUTH = {"Authorization": f"Bearer {TOKEN}"}
 PATH = "strategies/momentum/significance"
 CANDLES = 102
 SECOND_TOKEN = "second-token-abcdefghijklmnopqr"
+SIGNIFICANCE_READS = RATE_LIMITS["significance_read"][0]
 
 
 def _profile(name: str, *, trades: int, token: str = TOKEN, candles: bool = True) -> ProfilePaths:
@@ -177,9 +180,7 @@ def test_cache_key_includes_the_trial_count(url: str, demo: ProfilePaths) -> Non
     assert data["all"]["trials"] == 4
 
 
-def test_cache_serves_repeat_reads_without_recomputing(
-    url: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _count_computes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     calls: list[str] = []
     real = api_significance._compute  # pyright: ignore[reportPrivateUsage]
 
@@ -188,6 +189,13 @@ def test_cache_serves_repeat_reads_without_recomputing(
         return real(*args, **kwargs)
 
     monkeypatch.setattr(api_significance, "_compute", counting)
+    return calls
+
+
+def test_cache_serves_repeat_reads_without_recomputing(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _count_computes(monkeypatch)
 
     first, second = _get(url).json()["data"], _get(url).json()["data"]
 
@@ -209,17 +217,37 @@ def test_locked_cache_falls_back_to_daemon_candles(url: str, demo: ProfilePaths,
     assert all(c["method"] == "candles" for c in daemon.calls)
 
 
-def test_without_any_prices_trades_are_excluded_and_not_cached() -> None:
+def test_without_any_prices_trades_are_excluded_and_cached_only_briefly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review M4: hasil tak lengkap tidak dihitung ulang di tiap permintaan, tetapi hanya
+    disimpan sebentar (harga bisa tersedia lagi)."""
+
     def down(*_a: object, **_kw: object) -> dict[str, Any]:
         raise NoDaemonError("no daemon socket")
 
+    calls = _count_computes(monkeypatch)
+    clock = [1000.0]
+    monkeypatch.setattr(sig_cache, "_monotonic", lambda: clock[0])
     nocandles = _profile("third", trades=25, candles=False)
     with serving(("third",), daemon=DaemonReader(caller=down)) as base:
         data = _get(base, "third").json()["data"]
+        again = _get(base, "third").json()["data"]
+        clock[0] += sig_cache.INCOMPLETE_TTL_S + 1
+        _get(base, "third")
+    assert data == again
     assert data["all"]["excluded"] == 25
     assert any("unavailable" in n for n in data["all"]["notes"])
-    assert api_significance._cache == {}  # pyright: ignore[reportPrivateUsage]
+    assert calls == ["x", "x"]
     assert nocandles.market_db.exists() is False
+
+
+def test_significance_reads_are_rate_limited_per_peer(url: str) -> None:
+    codes = [_get(url).status_code for _ in range(SIGNIFICANCE_READS + 1)]
+
+    assert codes[:SIGNIFICANCE_READS] == [200] * SIGNIFICANCE_READS
+    assert codes[-1] == 429
+    assert _get(url, path="strategies/momentum").status_code == 200  # route lain tidak terkena
 
 
 def _digest(paths: ProfilePaths) -> dict[str, str]:

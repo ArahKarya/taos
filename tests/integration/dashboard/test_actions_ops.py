@@ -238,7 +238,8 @@ def test_backtest_runs_one_at_a_time_and_persists(r: Rig) -> None:
     assert _refused(second) == "job_running"
     _child(r, 0).release.set()
     done = _wait_job(r, job, "done")
-    assert done["summary"] == {"net_return_pct": "1.5", "trades": "3"}
+    # Review L2: hasil anak tanpa blok `trial` -> percobaan tidak tercatat, dan itu terlihat.
+    assert done["summary"] == {"net_return_pct": "1.5", "trades": "3", "trial_recorded": "false"}
     assert done["result"]["metrics"]["trades"] == 3
     assert r.spawner.argv[0][3:7] == ["backtest", "run", "ema-trend", "--profile"]
     detail = _data(r.get("strategies/ema-trend"))

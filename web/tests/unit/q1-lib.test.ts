@@ -16,7 +16,7 @@ const base = {
   p_value: "0.0123",
   trials: 7,
   p_adjusted: "0.0830",
-  seed: 1234567890123,
+  seed: "18446744073709551615",
   notes: ["p adjusted for 7 configurations tried for this strategy"],
 };
 
@@ -32,6 +32,15 @@ describe("parseSignificance", () => {
     expect(parseSignificance({ ...base, status: 3 })).toBeNull();
     expect(parseSignificance({ ...base, observed_pct: 4.2 })).toBeNull();
     expect(parseSignificance({ ...base, episodes: "22" })).toBeNull();
+  });
+  it("keeps the 64-bit seed as a decimal string (review M6: no precision loss)", () => {
+    expect(parseSignificance(base)?.seed).toBe("18446744073709551615");
+    expect(parseSignificance({ ...base, seed: "12a" })).toBeNull();
+    expect(parseSignificance({ ...base, seed: "" })).toBeNull();
+    expect(parseSignificance({ ...base, seed: 1.5 })).toBeNull();
+  });
+  it("shows a legacy numeric seed (older stored jobs) as digits", () => {
+    expect(parseSignificance({ ...base, seed: 1129384756 })?.seed).toBe("1129384756");
   });
   it("fills missing optional parts instead of crashing", () => {
     const rest = Object.fromEntries(Object.entries(base).filter(([key]) => key !== "notes" && key !== "excluded"));

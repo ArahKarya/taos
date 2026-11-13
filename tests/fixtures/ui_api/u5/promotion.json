@@ -97,7 +97,7 @@
               "p_value": "0.3127",
               "trials": 7,
               "p_adjusted": "0.9277",
-              "seed": 1234567890123456789,
+              "seed": "1234567890123456789",
               "notes": ["p adjusted for 7 configurations tried for this strategy"]
             },
             "recent": {
@@ -112,7 +112,7 @@
               "p_value": "0.4416",
               "trials": 7,
               "p_adjusted": "0.9832",
-              "seed": 987654321098765432,
+              "seed": "987654321098765432",
               "notes": ["p adjusted for 7 configurations tried for this strategy"]
             },
             "trials": 7,

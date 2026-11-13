@@ -2,12 +2,14 @@
 
 import json
 from datetime import timedelta
+from typing import NoReturn
 
 import pytest
 from typer.testing import CliRunner
 
 from taos.cli import app
 from taos.config.profile import ProfilePaths
+from taos.eval import live_significance as ls
 from taos.report import ReportRequest, build_report, render_report, report_to_dict
 from tests.integration.sigseed import (
     NOW,
@@ -105,3 +107,20 @@ def test_cli_json_includes_significance(paths: ProfilePaths) -> None:
     assert result.exit_code == 0, result.output
     body = json.loads(result.output)
     assert body["significance"]["momentum"]["all"]["trades"] == 25
+
+
+def test_unexpected_significance_error_never_breaks_the_report(
+    paths: ProfilePaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review M5: bug Q1 (mis. KeyError) hanya menjadi catatan; laporan tetap jadi."""
+
+    def broken(*_a: object, **_kw: object) -> NoReturn:
+        raise KeyError("boom")
+
+    monkeypatch.setattr(ls, "evaluate", broken)
+
+    report = _report()
+
+    assert report.significance == (("momentum", None),)
+    assert any("edge vs random for momentum unavailable: KeyError" in n for n in report.notes)
+    assert report.metrics.trades == 25

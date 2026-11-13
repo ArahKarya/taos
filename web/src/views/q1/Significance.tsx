@@ -74,8 +74,8 @@ export function SigFacts({ s }: { s: Significance }) {
       </dl>
       {s.notes.length > 0 ? (
         <ul className="m-0 list-none p-0 text-muted">
-          {s.notes.map((n) => (
-            <li key={n} className="[overflow-wrap:anywhere]">
+          {s.notes.map((n, i) => (
+            <li key={`${i}:${n}`} className="[overflow-wrap:anywhere]">
               · {noteText(n)}
             </li>
           ))}

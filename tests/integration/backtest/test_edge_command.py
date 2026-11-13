@@ -76,8 +76,10 @@ def test_run_json_has_significance_and_trial_blocks() -> None:
     assert sig["runs"] == 1000
     assert sig["trials"] == 1
     assert sig["status"] == "insufficient"
-    assert sig["seed"] == default_seed(
-        "tiny-breakout", "1.0.0", sc.START.isoformat(), (sc.T0 + sc.HOUR * 24).isoformat(), 1
+    assert sig["seed"] == str(
+        default_seed(
+            "tiny-breakout", "1.0.0", sc.START.isoformat(), (sc.T0 + sc.HOUR * 24).isoformat(), 1
+        )
     )
     # ret = pnl / notional masuk: stop 10 % di bawah 103, ditambah fee 2 x 10 bps.
     assert D(sig["observed_pct"]) == pytest.approx(D("-10.2"), abs=D("0.1"))  # type: ignore[arg-type]
@@ -153,7 +155,7 @@ def test_seed_and_runs_options_are_reported_and_deterministic() -> None:
     _, second = _run(edge=EdgeOptions(runs=200, seed=7, record=False))
 
     assert first["significance"] == second["significance"]
-    assert first["significance"]["seed"] == 7  # type: ignore[index]
+    assert first["significance"]["seed"] == "7"  # type: ignore[index]
     assert first["significance"]["runs"] == 200  # type: ignore[index]
 
 
@@ -199,11 +201,32 @@ def test_cli_options(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert code == 0, out
     sig = json.loads(out)["significance"]
-    assert (sig["runs"], sig["seed"]) == (100, 42)
+    assert (sig["runs"], sig["seed"]) == (100, "42")
     assert _trials(paths) == []
     code, out = _cli(monkeypatch=monkeypatch)
     assert code == 0, out
     assert len(_trials(paths)) == 1
+
+
+def test_cli_seed_accepts_the_reported_64_bit_digits(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review M6: seed ditampilkan sebagai string desimal; angka yang sama bisa diulang di CLI."""
+    _profile()
+    _, out = _cli("--no-record", monkeypatch=monkeypatch)
+    reported = json.loads(out)["significance"]["seed"]
+
+    code, again = _cli("--seed", reported, "--no-record", monkeypatch=monkeypatch)
+
+    assert code == 0, again
+    assert json.loads(again)["significance"] == json.loads(out)["significance"]
+
+
+@pytest.mark.parametrize("seed", ["18446744073709551616", "-1"])
+def test_cli_rejects_seed_outside_64_bits(seed: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    _profile()
+
+    code, _ = _cli("--seed", seed, "--no-record", monkeypatch=monkeypatch)
+
+    assert code != 0
 
 
 @pytest.mark.parametrize("runs", ["99", "10001", "x"])

@@ -181,10 +181,6 @@ def _from_journal(
 
 # --- edge vs acak (Q1 §3.1, B64) ------------------------------------------------------------
 
-_SIGNIFICANCE_ERRORS = (
-    sqlite3.Error, duckdb.Error, OSError, ValueError, ArithmeticError, ConfigError, ProfileError,
-)  # fmt: skip
-
 
 def _with_significance(report: Report, request: ReportRequest, now: datetime) -> Report:
     names = [report.strategy] if report.strategy else [
@@ -195,7 +191,7 @@ def _with_significance(report: Report, request: ReportRequest, now: datetime) ->
     for name in names:
         try:
             found.append((name, ls.evaluate(request.profile, name, now=now, since=request.since)))
-        except _SIGNIFICANCE_ERRORS as exc:
+        except Exception as exc:  # review M5: Q1 hanya ukuran, laporan tetap jadi
             found.append((name, None))
             notes.append(f"edge vs random for {name} unavailable: {type(exc).__name__}: {exc}")
     window = f"since {_when(request.since)}" if request.since else report.edge_window

@@ -2,12 +2,12 @@
 
 Anak dijalankan dengan `--no-record` dan tidak pernah menulis state.db. Keluarannya tetap data dari
 proses lain, jadi setiap field divalidasi sebelum masuk registri; blok yang cacat ditolak dan
-dicatat di log (job tetap `done`: hasilnya sah, hanya percobaannya yang tidak terdaftar).
+dicatat di log (job tetap `done`: hasilnya sah, hanya percobaannya yang tidak terdaftar, dan
+ringkasan job membawa `trial_recorded: false`).
 """
 
 import logging
 import re
-import sqlite3
 from contextlib import closing
 from datetime import datetime
 from pathlib import Path
@@ -23,6 +23,7 @@ _log = logging.getLogger("taos.webactions")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
 _KINDS: frozenset[str] = frozenset({"run", "walkforward"})  # sweep tidak ditawarkan di web
 MAX_GRID_KEY = 4096
+MAX_PERIOD = 64
 
 
 def trial_from_result(result: object, strategy: str, mode: str) -> tuple[Trial | None, str]:
@@ -50,7 +51,7 @@ def trial_from_result(result: object, strategy: str, mode: str) -> tuple[Trial |
 def _invalid(sha: object, grid: object, configs: object, kind: object, mode: str) -> str:
     if not isinstance(sha, str) or not _SHA.match(sha):
         return "spec_sha is not 64 lowercase hex"
-    if not isinstance(grid, str) or len(grid) > MAX_GRID_KEY:
+    if not isinstance(grid, str) or not _safe_text(grid, MAX_GRID_KEY):
         return "bad grid_key"
     # bool adalah subclass int: `true` bukan jumlah konfigurasi.
     if isinstance(configs, bool) or not isinstance(configs, int):
@@ -70,7 +71,20 @@ def _period(start: object, end: object) -> str | None:
         datetime.fromisoformat(end)
     except ValueError:
         return None
-    return f"{start}/{end}"
+    period = f"{start}/{end}"
+    return period if _safe_text(period, MAX_PERIOD) else None
+
+
+def _safe_text(text: str, limit: int) -> bool:
+    """Review M1: teks dari proses anak masuk ke SQLite: harus bisa di-UTF-8 (surrogate tunggal
+    membuat sqlite3 melempar UnicodeEncodeError), tercetak, dan terbatas panjangnya."""
+    if len(text) > limit or not text.isprintable():
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def record_web_trial(  # noqa: PLR0913 - job, hasil, dan tempat mencatat
@@ -83,7 +97,7 @@ def record_web_trial(  # noqa: PLR0913 - job, hasil, dan tempat mencatat
     try:
         with closing(db.open_database(state_db, "state")) as conn:
             record_trial(conn, trial, now=now)
-    except (sqlite3.Error, db.SchemaTooNewError, OSError) as exc:
+    except Exception as exc:  # review M1: mencatat percobaan tak boleh mematikan thread job
         _log.warning("backtest job %s: trial not recorded (%s)", job_id, type(exc).__name__)
         return False
     return True

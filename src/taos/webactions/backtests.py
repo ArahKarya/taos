@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -241,16 +241,31 @@ class BacktestJobs:
         if running is not None and running.cancelled and status not in {"done"}:
             status = "cancelled"
         if status == "done" and running is not None:
-            self._record_trial(running, fields.get("result"))
+            fields = self._with_trial(running, fields)
         self._update(job_id, status=status, finished_at=self._clock().isoformat(), **fields)
 
-    def _record_trial(self, running: _Running, result: object) -> None:
+    def _with_trial(self, running: _Running, fields: Mapping[str, object]) -> dict[str, object]:
+        """Mencatat percobaan; hasilnya (`trial_recorded`) masuk ringkasan job (review L2)."""
+        try:
+            recorded = self._record_trial(running, fields.get("result"))
+        except Exception:  # review M1: batas terakhir; job yang sukses tetap `done`
+            _log.warning("backtest job %s: trial not recorded", running.job_id, exc_info=True)
+            recorded = False
+        try:
+            found: object = json.loads(str(fields.get("summary")))
+        except ValueError:
+            found = None
+        base = cast("dict[str, object]", found) if isinstance(found, dict) else {}
+        return {**fields, "summary": json.dumps({**base, "trial_recorded": recorded})}
+
+    def _record_trial(self, running: _Running, result: object) -> bool:
         try:
             parsed: object = json.loads(str(result))
         except ValueError:
             parsed = None
-        record_web_trial(self._paths.state_db, running.job_id, parsed, strategy=running.strategy,
-                         mode=running.mode, now=self._clock())  # fmt: skip
+        return record_web_trial(self._paths.state_db, running.job_id, parsed,
+                                strategy=running.strategy, mode=running.mode,
+                                now=self._clock())  # fmt: skip
 
     def _execute(self, job_id: str, argv: list[str]) -> tuple[str, dict[str, object]]:
         child = self._spawn(argv, child_env())

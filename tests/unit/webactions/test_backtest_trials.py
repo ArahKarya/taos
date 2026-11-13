@@ -6,13 +6,14 @@ import logging
 from contextlib import closing
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import IO, cast
+from typing import IO, NoReturn, cast
 
 import pytest
 
 from taos.config.profile import ProfilePaths, init_profile
 from taos.eval.trials import list_trials
 from taos.journal import db
+from taos.webactions import backtest_trials
 from taos.webactions.backtests import BacktestJobs, build_argv, summary
 from taos.webactions.service import Context
 
@@ -125,6 +126,9 @@ def test_failed_job_records_nothing() -> None:
         {"kind": "walkforward"},  # job run yang mengaku walk-forward
         {"grid_key": 5},
         {"grid_key": "x" * 5000},
+        {"grid_key": "stop.mult=\ud800"},  # review M1: surrogate tunggal, tak bisa di-UTF-8
+        {"grid_key": "a\x00b"},
+        {"grid_key": "a\nb"},
     ],
 )
 def test_malformed_trial_block_is_rejected_and_logged(
@@ -144,7 +148,11 @@ def _without(key: str) -> dict[str, object]:
 @pytest.mark.parametrize(
     "result",
     [{**_result(), "strategy": "someone-else"}, _without("trial"), {**_result(), "from": 3},
-     {**_result(), "trial": "nope"}, ["not", "a", "dict"]],
+     {**_result(), "trial": "nope"}, ["not", "a", "dict"],
+     {**_result(), "from": "2026-08-01T00:00:00+00:00\ud800"},
+     # review M1: periode <= 64 karakter (dua waktu ISO sah dengan offset detik+mikrodetik)
+     {**_result(), "from": "2026-08-01T00:00:00.123456+05:30:15.123456",
+      "to": "2026-09-01T00:00:00.123456+05:30:15.123456"}],
 )  # fmt: skip
 def test_other_strategy_or_missing_block_is_rejected(
     result: object, caplog: pytest.LogCaptureFixture
@@ -162,3 +170,41 @@ def test_summary_exposes_significance() -> None:
     assert found["significance_status"] == "random_like"
     assert found["p_adjusted"] == "0.4"
     assert "significance_status" not in summary({"metrics": {"trades": 1}})
+
+
+def _job_row(paths: ProfilePaths) -> tuple[str, dict[str, object]]:
+    with closing(db.open_database(paths.state_db, "state")) as conn:
+        status, text = conn.execute("SELECT status, summary FROM backtest_jobs").fetchone()
+    return str(status), json.loads(str(text))
+
+
+def test_unexpected_recording_error_never_kills_the_job(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Review M1: kegagalan apa pun saat mencatat percobaan hanya peringatan; job tetap `done`."""
+
+    def broken(*_a: object, **_kw: object) -> NoReturn:
+        raise UnicodeEncodeError("utf-8", "\ud800", 0, 1, "surrogates not allowed")
+
+    monkeypatch.setattr(backtest_trials, "record_trial", broken)
+    with caplog.at_level(logging.WARNING, logger="taos.webactions"):
+        paths, _ = _job(_result())
+
+    status, found = _job_row(paths)
+    assert status == "done"
+    assert found["trial_recorded"] is False
+    assert _rows(paths) == []
+    assert any("not recorded" in r.getMessage() for r in caplog.records)
+
+
+@pytest.mark.parametrize(("trial", "recorded"), [({}, True), ({"spec_sha": "xyz"}, False)])
+def test_summary_says_whether_the_trial_was_recorded(
+    trial: dict[str, object], recorded: bool
+) -> None:
+    """Review L2: job web yang percobaannya tidak tercatat terlihat di ringkasannya."""
+    paths, _ = _job(_result(**trial))
+
+    status, found = _job_row(paths)
+    assert status == "done"
+    assert found["trial_recorded"] is recorded
+    assert found["significance_status"] == "random_like"

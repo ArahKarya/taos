@@ -19,20 +19,19 @@ Peringatan hanya peringatan: syarat naik mode di `promote.py` tidak berubah (PRD
 """
 
 import sqlite3
+import threading
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 
-import duckdb
-
 from taos.backtest.command import BacktestSource
-from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, profile_paths
 from taos.eval import journal as ej
 from taos.eval import live_significance as ls
 from taos.eval.live_significance import LiveSignificance
 from taos.eval.metrics import Metrics
 from taos.eval.significance import MIN_EPISODES
+from taos.eval.significance_cache import ResultCache
 from taos.report import (
     Report,
     ReportError,
@@ -128,14 +127,35 @@ def _one(
     return StrategyEval(name, mode, report, script, note, warning, live, edge)
 
 
-_SIGNIFICANCE_ERRORS = (sqlite3.Error, OSError, ValueError, ArithmeticError, ConfigError)
+# Review H1: `ui.promotion` dan aksi promosi menilai di proses daemon; Monte Carlo tiap strategi
+# tidak boleh diulang di setiap bacaan checklist. Satu perhitungan sekaligus, hasil di-LRU.
+SIGNIFICANCE_CACHE_MAX = 64
+_cache: ResultCache[ls.CacheKey, LiveSignificance] = ResultCache(SIGNIFICANCE_CACHE_MAX)
+_compute_lock = threading.Lock()
+
+
+def clear_significance_cache() -> None:
+    _cache.clear()
 
 
 def _significance(request: EvalRequest, name: str) -> tuple[LiveSignificance | None, str | None]:
     try:
-        return ls.evaluate(request.profile, name, now=request.until), None
-    except (*_SIGNIFICANCE_ERRORS, duckdb.Error) as exc:
+        return _cached_significance(request.profile, name, request.until), None
+    except Exception as exc:  # review M5: Q1 hanya ukuran, tak boleh mematahkan promosi
         return None, f"edge vs random unavailable: {type(exc).__name__}: {exc}"
+
+
+def _cached_significance(profile: str, name: str, now: datetime) -> LiveSignificance:
+    key = ls.cache_key(profile, name, now=now)
+    found = _cache.get(key)
+    if found is not None:
+        return found
+    with _compute_lock:  # permintaan serentak menunggu lalu memakai hasil yang sama
+        found = _cache.get(key)
+        if found is None:
+            found = ls.evaluate(profile, name, now=now)
+            _cache.put(key, found, complete=found.complete)
+    return found
 
 
 def _significance_warning(name: str, live: LiveSignificance | None) -> str | None:

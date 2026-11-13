@@ -33,8 +33,11 @@ function summaryValue(key: string, v: string): { text: string; cls: string } {
   return { text: fmtNum(v), cls: "text-bright" };
 }
 
+/** Bookkeeping flags in the job summary that are not results (review L2: `trial_recorded`). */
+const SUMMARY_HIDDEN = new Set(["trial_recorded"]);
+
 export function Summary({ s }: { s: Record<string, string> }) {
-  const keys = [...SUMMARY_ORDER.filter((k) => k in s), ...Object.keys(s).filter((k) => !SUMMARY_ORDER.includes(k))];
+  const keys = [...SUMMARY_ORDER.filter((k) => k in s), ...Object.keys(s).filter((k) => !SUMMARY_ORDER.includes(k) && !SUMMARY_HIDDEN.has(k))];
   return (
     <dl className="result-grid m-0">
       {keys.map((k) => {
