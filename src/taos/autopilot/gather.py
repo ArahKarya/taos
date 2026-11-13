@@ -9,13 +9,21 @@ import json
 import sqlite3
 from collections.abc import Callable, Generator, Mapping
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import cast
 
-from taos.autopilot.evidence import SIG_KEYS, SUMMARY_KEYS, StrategyData, evidence_ok, iso, numbers
+from taos.autopilot.evidence import (
+    SIG_KEYS,
+    SUMMARY_KEYS,
+    Proof,
+    StrategyData,
+    evidence_ok,
+    iso,
+    numbers,
+)
 from taos.autopilot.store import AutopilotStore
 from taos.autopilot.validator import Facts, StrategyView
 from taos.config.profile import ProfilePaths
@@ -33,6 +41,17 @@ _JOBS = (
     "SELECT mode, params, finished_at, summary, result FROM backtest_jobs WHERE strategy = ?"
     " AND status = 'done' ORDER BY created_at DESC LIMIT 20"
 )
+
+_OPERATOR_VERSION = (
+    "SELECT content FROM strategy_versions WHERE name = ? AND kind != 'staged'"
+    " AND (login IS NULL OR login != 'autopilot') ORDER BY id DESC LIMIT 1"
+)
+_STATUS_ACTS = (
+    "SELECT action, login, result FROM ui_actions WHERE status = 'done' AND action IN"
+    " ('strategy-pause', 'strategy-unpause', 'strategy-archive', 'strategy-restore',"
+    " 'strategy-activate') ORDER BY created_at, rowid"
+)
+OPERATOR_STOPS = frozenset({"strategy-pause", "strategy-archive"})
 
 type Significance = Callable[[str], Mapping[str, object] | None]
 
@@ -115,6 +134,33 @@ def _load(raw: object) -> dict[str, object]:
     return cast("dict[str, object]", value) if isinstance(value, dict) else {}
 
 
+def proofs(conn: sqlite3.Connection | None, name: str) -> tuple[Proof, ...]:
+    """Walk-forward selesai dengan versi yang diuji (`result.trial.spec_sha`, H2)."""
+    rows = [] if conn is None else conn.execute(_JOBS, (name,)).fetchall()
+    found: list[Proof] = []
+    for mode, _params, finished, _summary, result in rows:
+        if mode != "walkforward":
+            continue
+        loaded = _load(result)
+        trial, sig = loaded.get("trial"), loaded.get("significance")
+        sha = cast("dict[str, object]", trial).get("spec_sha") if isinstance(trial, dict) else None
+        found.append(
+            Proof(
+                sha if isinstance(sha, str) else None,
+                _when(finished),
+                cast("dict[str, object]", sig) if isinstance(sig, dict) else None,
+            )
+        )
+    return tuple(found)
+
+
+def _when(value: object) -> datetime | None:
+    try:
+        return datetime.fromisoformat(str(value)) if value else None
+    except ValueError:
+        return None
+
+
 def _job(params: object, finished: object, summary: object, result: object) -> dict[str, object]:
     stored = _load(params)
     sig = _load(result).get("significance")
@@ -148,13 +194,17 @@ def gather(
     significance: Significance,
     now: datetime,
 ) -> Gathered:
+    used = store.usage()  # juga memastikan migrasi state.db sebelum dibaca mode=ro
     views = load_views(paths.skills)
     data: dict[str, StrategyData] = {}
     with _readonly(paths.trades_db) as trades, closing(_state(paths)) as state:
         for name in views:
-            data[name] = StrategyData(journal_metrics(trades, name, now), _live(significance, name),
-                                      latest_backtests(state, name))  # fmt: skip
-    used = store.usage()
+            data[name] = StrategyData(
+                journal_metrics(trades, name, now), _live(significance, name),
+                latest_backtests(state, name), proofs(state, name),
+            )  # fmt: skip
+        views = {n: with_baseline(state, v) for n, v in views.items()}
+        vetoed = operator_vetoes(state, views)
     venue = trading_venue(config)
     facts = Facts(
         config=config.autopilot, mode=config.mode, real_money=is_real_money(config),
@@ -162,9 +212,40 @@ def gather(
         allowlist=tuple(config.risk.allowlist.get(venue[0], ())) if venue else (),
         strategies=views, actions_used=used.actions, backtests_used=used.backtests,
         last_change=store.last_changes(),
-        evidence_ok={n: evidence_ok(d) for n, d in data.items()}, now=now,
+        evidence_ok={n: evidence_ok(d, views[n].sha256, now) for n, d in data.items()}, now=now,
+        vetoed=vetoed,
     )  # fmt: skip
     return Gathered(facts, data, store.recent(PREVIOUS))
+
+
+def with_baseline(conn: sqlite3.Connection, view: StrategyView) -> StrategyView:
+    """Jangkar tune (M1): versi operator terbaru, lalu baseline autopilot yang tersimpan."""
+    row = conn.execute(_OPERATOR_VERSION, (view.name,)).fetchone()
+    if row is not None:
+        return replace(view, baseline=str(row[0]), baseline_from="operator")
+    row = conn.execute("SELECT content FROM autopilot_baselines WHERE strategy = ?",
+                       (view.name,)).fetchone()  # fmt: skip
+    if row is not None:
+        return replace(view, baseline=str(row[0]), baseline_from="autopilot")
+    return view
+
+
+def operator_vetoes(conn: sqlite3.Connection, views: Mapping[str, StrategyView]) -> frozenset[str]:
+    """Strategi yang dihentikan operator (M4): aksi status terakhir = jeda/arsip oleh operator,
+    atau berstatus `watch` tanpa jeda autopilot sebagai aksi status terakhir (CLI, tangan,
+    kurator). Fail-closed: hanya jeda autopilot sendiri yang boleh dibatalkan autopilot."""
+    last: dict[str, tuple[str, bool]] = {}
+    for action, login, result in conn.execute(_STATUS_ACTS).fetchall():
+        name = _load(result).get("strategy")
+        if isinstance(name, str):
+            last[name] = (str(action), login == "autopilot")
+    vetoed: set[str] = set()
+    for name, view in views.items():
+        act = last.get(name)
+        stopped = act is not None and not act[1] and act[0] in OPERATOR_STOPS
+        if stopped or (view.spec.status == "watch" and act != ("strategy-pause", True)):
+            vetoed.add(name)
+    return frozenset(vetoed)
 
 
 def _state(paths: ProfilePaths) -> sqlite3.Connection:

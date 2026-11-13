@@ -10,6 +10,11 @@ Setiap langkah: body divalidasi ulang dengan skema aksi web (`validate`), baris 
   `strategy-activate` dengan `version_id` + sha256 versi itu (jalur U4b);
 - backtest -> `backtest` (job web U3: satu job sekaligus, batas CPU/waktu, percobaan Q1);
 - restart di akhir siklus -> `daemon-restart` (U4a, exit 75; lihat `taos.autopilot.restart`).
+
+Hanya `ALLOWED_STEPS` yang disimpan dari peta eksekutor daemon (kill/panic/setelan tidak pernah
+terjangkau). sha256 yang dikirim = sha yang DIVALIDASI (H3), bukan dibaca ulang: berkas yang
+berubah sejak siklus membaca bukti ditolak eksekutor (`failed`, `changed_since_review`). Penolakan
+eksekutor untuk aksi katalog dicatat `failed` (terhitung kuota/cooldown seperti percobaan lain).
 """
 
 import hashlib
@@ -34,6 +39,10 @@ WHO = Who(ACTOR, None, None, None)
 IDENTITY = TailnetIdentity(ACTOR, "TAOS autopilot", None, None, ())
 
 ExecVerdict = Literal["applied", "rejected", "failed"]
+ALLOWED_STEPS = frozenset({"strategy-pause", "strategy-save", "strategy-activate", "backtest",
+                           "backtest-cancel", "daemon-restart"})  # fmt: skip
+CHANGED = frozenset({"sha_mismatch", "base_changed"})
+CATALOGUE_STEPS = frozenset({"pause", "activate", "tune", "backtest"})
 
 
 @dataclass(frozen=True)
@@ -66,23 +75,35 @@ class AutopilotExecutor:
         self._profile = profile
         self._skills = skills
         self._store = store
-        self._executors = dict(executors)
+        self._executors = {k: v for k, v in executors.items() if k in ALLOWED_STEPS}
         self._clock = clock
+
+    @property
+    def steps(self) -> frozenset[str]:
+        return frozenset(self._executors)
 
     def run(self, verdict: Verdict, key: str) -> Executed:
         """`key` = awalan idempotensi unik per aksi siklus (mis. `ap-<cycle>-1`)."""
+        if verdict.action not in CATALOGUE_STEPS:
+            return Executed("rejected", f"{verdict.action} has no executor", {})
+        done = self._run(verdict, key)
+        if done.verdict != "rejected":
+            return done
+        if any(f": {code}:" in done.detail for code in CHANGED):
+            return Executed("failed", f"changed_since_review: {done.detail}"[:300], done.result)
+        return Executed("failed", done.detail, done.result)
+
+    def _run(self, verdict: Verdict, key: str) -> Executed:
         name = verdict.strategy or ""
         if verdict.action == "pause":
             return self._step(Step("strategy-pause", {"strategy": name}), f"{key}-p", verdict)
         if verdict.action == "activate":
-            body: dict[str, object] = {"strategy": name, "sha256": self._sha(name),
+            body: dict[str, object] = {"strategy": name, "sha256": self._sha(verdict),
                                        "confirm": self._profile}  # fmt: skip
             return self._step(Step("strategy-activate", body), f"{key}-a", verdict)
         if verdict.action == "tune":
             return self._tune(verdict, key)
-        if verdict.action == "backtest":
-            return self._step(Step("backtest", self._backtest(verdict)), f"{key}-b", verdict)
-        return Executed("rejected", f"{verdict.action} has no executor", {})
+        return self._step(Step("backtest", self._backtest(verdict)), f"{key}-b", verdict)
 
     def restart(self, key: str, reason: str) -> Executed:
         """`daemon-restart` web (U4a) dengan actor `autopilot`; konfirmasi = nama profil."""
@@ -90,16 +111,20 @@ class AutopilotExecutor:
         step = Step("daemon-restart", {"confirm": self._profile})
         return self._step(step, key, verdict)
 
-    def _sha(self, name: str) -> str:
+    def _sha(self, verdict: Verdict) -> str:
+        """sha yang divalidasi; tanpa itu (verdict lama) sha berkas sekarang dibaca."""
+        if verdict.sha256 is not None:
+            return verdict.sha256
         try:
-            return hashlib.sha256((self._skills / name / SKILL_FILE).read_bytes()).hexdigest()
+            path = self._skills / (verdict.strategy or "") / SKILL_FILE
+            return hashlib.sha256(path.read_bytes()).hexdigest()
         except OSError:
             return "0" * 64  # strategi hilang: eksekutor menolak (sha_mismatch/unknown_strategy)
 
     def _tune(self, verdict: Verdict, key: str) -> Executed:
         name = verdict.strategy or ""
         body: dict[str, object] = {"strategy": name, "content": verdict.content or "",
-                                   "base_sha256": self._sha(name)}  # fmt: skip
+                                   "base_sha256": self._sha(verdict)}  # fmt: skip
         saved = self._step(Step("strategy-save", body), f"{key}-s", verdict)
         if saved.verdict != "applied" or saved.result.get("mode") != "staged":
             return saved

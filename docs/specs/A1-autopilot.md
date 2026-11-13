@@ -66,8 +66,47 @@ autopilot:
 Catatan `stop`: `atr_stop.mult` / `pct_stop.pct` **tidak boleh naik** (stop lebih jauh = risiko
 per unit lebih besar walau sizing per-risiko menyesuaikan qty; konservatif: dilarang).
 Profil uang sungguhan (`live_micro`/`live`, bukan testnet): sama, **ditambah** `activate`
-mensyaratkan bukti: Q1 live atau walk-forward berstatus `strong`/`suggestive` dengan
-episodes ≥ 20 untuk strategi itu. (Keputusan tetap LLM; syarat ini pagar.)
+mensyaratkan bukti: walk-forward berstatus `strong`/`suggestive` dengan episodes ≥ 20 atas
+**versi persis** yang akan diaktifkan (`result.trial.spec_sha` = sha256 teks SKILL.md sekarang)
+dan selesai ≤ 30 hari lalu (konstanta kode). Tune apa pun mengubah sha, jadi bukti lama gugur.
+Signifikansi live Q1 **tidak** diterima di uang sungguhan: journal tidak menyimpan versi strategi
+per trade, sehingga trade live tidak bisa diikat ke teks yang diaktifkan (fail-closed). (Keputusan
+tetap LLM; syarat ini pagar.)
+
+### 3.1 Pagar tambahan (review keamanan A1)
+
+- **Jangkar baseline (tune).** Setiap nilai yang disetel harus tetap di [0.5×, 1.5×] nilai
+  baseline: versi operator terbaru di `strategy_versions` (login bukan `autopilot`, bukan
+  `staged`), atau teks berkas saat autopilot pertama kali men-tune strategi itu (disimpan sekali di
+  `autopilot_baselines`, migrasi 0021). Lantai mutlak: `stop.mult` ≥ 1.0 (ATR), `stop.pct` ≥ 0.5,
+  `stop.period` ≥ 7. Alasan lantai: dengan sizing `risk_per_trade`, stop yang lebih dekat
+  **memperbesar qty**. Field gerbang filter tidak pernah disetel: `event` `min_confidence`,
+  `ttl_minutes`, `refresh_minutes`; `regime` `er_min`, `vol_min_pct`, `vol_max_pct`,
+  `trend_ema`, `er_period`, `vol_lookback`.
+- **TOCTOU.** sha256 teks yang divalidasi dibawa verdict dan dipakai eksekutor (`sha256` /
+  `base_sha256`); berkas yang berubah sejak dibaca = `failed`, `changed_since_review`.
+- **Veto operator / pin.** `pinned: true` = semua aksi ditolak (`pinned`). Strategi yang aksi
+  status terakhirnya jeda/arsip oleh operator, atau berstatus `watch` tanpa jeda autopilot
+  sebagai aksi status terakhir (CLI, tangan, kurator), tidak diaktifkan/di-tune
+  (`operator_veto`) sampai operator membukanya. Semua tulisan status/isi strategi di satu proses
+  memegang satu kunci per folder strategi.
+- **Bukan tinjauan operator.** Aktivasi oleh autopilot tidak menulis pin `skill_reviews`; strategi
+  buatan agen tetap butuh `taos skill activate` operator.
+- **Ekuitas basi.** Snapshot PnL lebih tua dari 2 × `PNL_INTERVAL_S` = ekuitas tak diketahui (skip).
+- **Angka model.** > 18 digit signifikan atau |eksponen| > 6 = bukan angka (aksi ditolak); galat
+  tak terduga di validator = `bad_params`; galat tak terduga di siklus = baris `skip`
+  `cycle_error` + notifikasi.
+- **Penyimpanan & riwayat.** `params_json` selalu JSON valid (nilai dibatasi); pembaca menoleransi
+  baris rusak (`params: {"unreadable": true}`). Riwayat di prompt hanya nama strategi yang dikenal
+  dan kode `detail` daftar-putih (lainnya `other`).
+- **Per eksekusi.** Kill switch/panic/rekonsiliasi diperiksa ulang sebelum setiap eksekusi; gagal =
+  sisa aksi `skipped` (`health_changed`). Penolakan eksekutor dicatat `failed` (terhitung kuota dan
+  cooldown). Eksekutor hanya menyimpan langkah yang diizinkan (pause/save/activate/backtest/
+  backtest-cancel/daemon-restart).
+- **Config.** Blok `autopilot` di config.yaml dibaca ulang tiap siklus; hanya bagian yang lebih
+  ketat berlaku tanpa restart (`enabled: false` = state `off`).
+- **Tanpa Telegram.** Halt dicatat WARNING di log; `taos doctor` memberi peringatan bila autopilot
+  menyala tanpa `gateway.telegram.allowed_user_ids`.
 
 ## 4. Penyimpanan (state.db migrasi `0020_autopilot.sql`)
 

@@ -9,7 +9,7 @@ import logging
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 from taos.autopilot.cycle import CycleDeps, run_cycle
@@ -18,6 +18,8 @@ from taos.autopilot.gather import Significance
 from taos.autopilot.preconditions import Health
 from taos.autopilot.store import AutopilotStore, sync_state
 from taos.autopilot.view import JOB_NAME
+from taos.config.autopilot_schema import AutopilotConfig
+from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.config.secrets import SecretsError, load_secrets
@@ -30,6 +32,7 @@ from taos.llm.client import LlmClient
 from taos.llm.types import ModelClient
 from taos.llm_budget import budget_exhausted
 from taos.oms.costs import LlmCostLedger
+from taos.oms.pnl import PNL_INTERVAL_S
 from taos.oms.reconcile import RECONCILE_MAX_AGE_S
 from taos.promotion.actions import runtime_probes
 from taos.runtime import TradingRuntime
@@ -44,6 +47,8 @@ from taos.webactions.strategy_versions import VersionStore
 
 _log = logging.getLogger("taos.autopilot")
 _HUNDRED = Decimal(100)
+# Review M5: snapshot PnL lebih tua dari dua interval = ekuitas tak diketahui (siklus dilewati).
+MAX_SNAPSHOT_AGE = timedelta(seconds=2 * PNL_INTERVAL_S)
 
 
 def _utcnow() -> datetime:
@@ -91,14 +96,17 @@ def _reconciled(found: tuple[str, datetime] | None, now: datetime) -> str | None
 
 
 def _losses(runtime: TradingRuntime, now: datetime) -> tuple[Decimal | None, Decimal | None]:
-    """(rugi hari ini %, drawdown %) dari snapshot PnL terakhir; tanpa snapshot = tak terukur."""
+    """(rugi hari ini %, drawdown %) dari snapshot PnL terakhir; tanpa snapshot SEGAR (<= dua
+    interval snapshot) = tak terukur, jadi gerbang rugi tidak pernah lolos dengan ekuitas basi."""
     oms = runtime.oms
     with oms.lock:
         row = oms.journal.connection.execute(
-            "SELECT equity FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
+            "SELECT equity, at FROM pnl_snapshots ORDER BY at DESC, rowid DESC LIMIT 1"
         ).fetchone()
         start, peak = oms.journal.day_start_and_peak(now)
     if row is None or start is None or peak is None or start <= 0 or peak <= 0:
+        return None, None
+    if now - datetime.fromisoformat(str(row[1])) > MAX_SNAPSHOT_AGE:
         return None, None
     equity = from_db(row[0])
     return (start - equity) / start * _HUNDRED, (peak - equity) / peak * _HUNDRED
@@ -109,7 +117,12 @@ def _notify(paths: ProfilePaths, config: TaosConfig) -> Callable[[str, str], Non
 
     def notify(level: str, text: str) -> None:
         notice = Notice("errors" if level == "errors" else "trades", text)
-        if not telegram.allowed_user_ids or not wanted(notice, telegram.notify_level):
+        if not telegram.allowed_user_ids:
+            if level == "errors":  # tetap terlihat di journal systemd
+                _log.warning("Telegram is not configured; autopilot notice not sent: %s",
+                             text[:300])  # fmt: skip
+            return
+        if not wanted(notice, telegram.notify_level):
             return
         try:
             queue_texts(paths.state_db, telegram.allowed_user_ids, [text[:3400]])
@@ -117,6 +130,18 @@ def _notify(paths: ProfilePaths, config: TaosConfig) -> Callable[[str, str], Non
             _log.exception("could not queue the autopilot notice")
 
     return notify
+
+
+def _file_config(paths: ProfilePaths) -> Callable[[], AutopilotConfig | None]:
+    """Blok `autopilot` di config.yaml sekarang (siklus hanya memakai bagian yang lebih ketat)."""
+
+    def read() -> AutopilotConfig | None:
+        try:
+            return load_config(paths.config).autopilot
+        except ConfigError:
+            return None
+
+    return read
 
 
 def _significance(paths: ProfilePaths, clock: Callable[[], datetime]) -> Significance:
@@ -173,7 +198,7 @@ def build_autopilot(
     deps = CycleDeps(paths, config, store, audit, executor, model,
                      health_probe(paths, config, runtime, parts.clock),
                      _significance(paths, parts.clock), _notify(paths, config),
-                     parts.clock)  # fmt: skip
+                     parts.clock, _file_config(paths))  # fmt: skip
     schedule = Schedule.parse(f"{config.autopilot.interval_minutes}m")
     return Job(JOB_NAME, schedule, lambda slot: run_cycle(deps, slot))
 

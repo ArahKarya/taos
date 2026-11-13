@@ -14,6 +14,7 @@ from datetime import timedelta
 import pytest
 
 from taos.autopilot.cycle import run_cycle
+from taos.autopilot.preconditions import Health
 from taos.autopilot.view import JOB_NAME
 from taos.scheduler.schedule import Schedule
 from taos.scheduler.service import Job, Scheduler
@@ -139,8 +140,14 @@ def test_the_30_minute_window_is_persisted_and_expires() -> None:
 def test_kill_switch_at_restart_time_blocks_the_restart(c: Cycle) -> None:
     _draft(c, "other")
     killed = replace(HEALTHY, kill_scopes=("global: panic",))
+    calls = [0]
 
-    c.run(_activate("other"), before=lambda: setattr(c, "health", killed))
+    def health() -> Health:  # cycle gate, before the activation, then the restart check
+        calls[0] += 1
+        return HEALTHY if calls[0] <= 2 else killed
+
+    c.health_fn = health
+    c.run(_activate("other"))
 
     restart = [d for d in c.decisions() if d["action"] == "restart"]
     assert [d["verdict"] for d in restart] == ["skipped"]

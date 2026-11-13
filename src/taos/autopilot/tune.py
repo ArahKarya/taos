@@ -2,7 +2,11 @@
 
 Hanya angka di `signals.<i>.<field>`, `stop.period`, `stop.mult`, `stop.pct`, `sizing.pct`.
 `sizing.pct`, `stop.mult`, `stop.pct` tidak boleh naik (ukuran/risiko per unit tidak bertambah).
-Setiap nilai berubah paling banyak ±50% dari nilai sekarang. Teks baru = frontmatter yang ditulis
+Setiap nilai berubah paling banyak ±50% dari nilai sekarang DAN tetap di [0.5x, 1.5x] nilai
+baseline operator (M1: tune berantai tidak bisa menjauh dari versi operator). Lantai mutlak:
+`stop.mult` >= 1.0 (ATR), `stop.pct` >= 0.5, `stop.period` >= 7 — dengan sizing risk_per_trade,
+stop yang lebih dekat memperbesar qty. Field gerbang filter (event/regime) tidak pernah disetel:
+melonggarkan filter bukan urusan LLM. Teks baru = frontmatter yang ditulis
 ulang (komentar frontmatter hilang, angka persis) + playbook persis seperti semula; hasilnya
 divalidasi ulang skema strategi dan, saat disimpan, oleh editor U4b.
 """
@@ -28,6 +32,14 @@ FORBIDDEN = frozenset({
     "leverage", "sides", "symbols", "venues", "risk_overrides", "decision_mode", "schedule",
     "timeframe", "status", "name", "created_by", "pinned", "version", "description",
 })  # fmt: skip
+# Field gerbang sinyal `event`/`regime`: filter, bukan parameter edge.
+GATE_FIELDS = frozenset({
+    "min_confidence", "ttl_minutes", "refresh_minutes", "er_min", "vol_min_pct", "vol_max_pct",
+    "trend_ema", "er_period", "vol_lookback",
+})  # fmt: skip
+FLOORS: Mapping[str, Decimal] = {"stop.mult": Decimal(1), "stop.pct": Decimal("0.5"),
+                                 "stop.period": Decimal(7)}  # fmt: skip
+BASELINE_BAND = (Decimal("0.5"), Decimal("1.5"))
 _FENCE = "---"
 
 
@@ -62,15 +74,40 @@ def check_path(path: str) -> None:
     if head in FORBIDDEN:
         raise TuneError("forbidden_field", f"{path} is never tuned by the autopilot")
     signal = _SIGNAL.match(path)
+    if signal is not None and signal.group(2) in GATE_FIELDS:
+        raise TuneError("forbidden_field", f"{path} is a filter gate; the autopilot never tunes it")
     if signal is not None and signal.group(2) not in _SIGNAL_TEXT:
         return
     if path not in _FIXED:
         raise TuneError("forbidden_field", f"{path} is not a tunable number")
 
 
-def check_change(spec: StrategySpec, path: str, value: object) -> Decimal | int:
+def check_change(
+    spec: StrategySpec, path: str, value: object, baseline: StrategySpec | None = None
+) -> Decimal | int:
     """Nilai baru yang sah untuk `path` (int bila field-nya int), atau TuneError."""
     check_path(path)
+    result = _checked(spec, path, value)
+    _anchored(path, Decimal(result), baseline)
+    return result
+
+
+def _anchored(path: str, new: Decimal, baseline: StrategySpec | None) -> None:
+    floor = FLOORS.get(path)
+    if floor is not None and new < floor:
+        raise TuneError("below_floor", f"{path} may not go below {floor}")
+    if baseline is None:
+        return
+    base = _number(_current(baseline.model_dump(mode="python"), path))
+    if base is None:
+        raise TuneError("outside_baseline", f"{path} is not in the operator baseline")
+    low, high = sorted((base * BASELINE_BAND[0], base * BASELINE_BAND[1]))
+    if not low <= new <= high:
+        raise TuneError("outside_baseline", f"{path}: {new} is outside {low}..{high}"
+                        " (0.5x..1.5x of the operator baseline)")  # fmt: skip
+
+
+def _checked(spec: StrategySpec, path: str, value: object) -> Decimal | int:
     old = _current(spec.model_dump(mode="python"), path)
     old_n, new_n = _number(old), _number(value)
     if old_n is None:

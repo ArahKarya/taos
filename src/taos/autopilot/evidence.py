@@ -8,7 +8,7 @@ daftar-putih: angka jadi teks desimal, enum dicocokkan pola, nama dicocokkan pol
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
@@ -16,6 +16,8 @@ from taos.autopilot.validator import Facts, StrategyView
 from taos.config.schema import RiskConfig
 
 MIN_EPISODES = 20
+# Bukti uang sungguhan (H2): walk-forward atas versi PERSIS ini (spec_sha), selesai <= 30 hari.
+EVIDENCE_MAX_AGE = timedelta(days=30)
 STRONG = frozenset({"strong", "suggestive"})
 _NAME = re.compile(r"^[a-z0-9_]{1,40}$")
 _NUMBER = re.compile(r"^-?[0-9]{1,15}(\.[0-9]{1,12})?$")
@@ -30,12 +32,22 @@ MAX_DESCRIPTION = 300
 
 
 @dataclass(frozen=True)
+class Proof:
+    """Satu walk-forward selesai: versi yang diuji (`result.trial.spec_sha`) dan signifikansinya."""
+
+    spec_sha: str | None
+    finished_at: datetime | None
+    significance: Mapping[str, object] | None
+
+
+@dataclass(frozen=True)
 class StrategyData:
     """Fakta per strategi yang sudah dibaca (journal, Q1 live, backtest terakhir)."""
 
     journal: Mapping[str, object]
     live: Mapping[str, object] | None
     backtests: Mapping[str, object]
+    proofs: tuple[Proof, ...] = ()
 
 
 def iso(moment: datetime) -> str:
@@ -117,12 +129,16 @@ def strong(block: object) -> bool:
             and not isinstance(episodes, bool) and episodes >= MIN_EPISODES)  # fmt: skip
 
 
-def evidence_ok(data: StrategyData) -> bool:
-    live = data.live or {}
-    walk = data.backtests.get("walkforward")
-    found = cast("dict[str, object]", walk) if isinstance(walk, dict) else {}
-    walk_sig = found.get("significance")
-    return strong(live.get("all")) or strong(live.get("recent")) or strong(walk_sig)
+def evidence_ok(data: StrategyData, sha256: str, now: datetime) -> bool:
+    """Pagar aktivasi uang sungguhan: walk-forward strong/suggestive (>= 20 episode) atas teks
+    yang PERSIS akan diaktifkan, selesai <= 30 hari lalu. Tune apa pun mengubah sha = bukti lama
+    gugur. Signifikansi live Q1 TIDAK dihitung: trade live tidak bisa diikat ke satu versi
+    strategi (journal tidak menyimpan sha versi), jadi fail-closed."""
+    return any(
+        p.spec_sha == sha256 and p.finished_at is not None
+        and timedelta(0) <= now - p.finished_at <= EVIDENCE_MAX_AGE and strong(p.significance)
+        for p in data.proofs
+    )  # fmt: skip
 
 
 def risk_block(risk: RiskConfig) -> dict[str, object]:
@@ -158,20 +174,49 @@ def build_evidence(
             "backtests_left_today": max(config.max_backtests_per_day - facts.backtests_used, 0),
         },
         "strategies": strategies,
-        "previous_decisions": [_previous(d) for d in previous],
+        "previous_decisions": [previous_row(d, frozenset(facts.strategies)) for d in previous],
     }  # fmt: skip
 
 
-def _previous(decision: Mapping[str, object]) -> dict[str, object]:
-    """Keputusan sebelumnya tanpa teks alasan bebas (hanya aksi, hasil, kode)."""
+ACTIONS = frozenset({"activate", "pause", "tune", "backtest", "hold", "skip", "halt", "off",
+                     "invalid_output", "restart"})  # fmt: skip
+VERDICTS = frozenset({"applied", "rejected", "skipped", "failed"})
+# Kode `detail` yang boleh masuk prompt (teks sebelum ':'); lainnya `other` (M2).
+CODES = frozenset({
+    "unknown_action", "forbidden_field", "bad_reason", "unknown_strategy", "pinned",
+    "operator_veto", "cooldown", "quota", "not_active", "bad_status", "max_active",
+    "agent_strategy_paper_only", "no_evidence", "not_allowlisted", "bad_params", "invalid_spec",
+    "unknown_path", "not_numeric", "sizing_up", "stop_up", "no_change", "change_too_large",
+    "below_floor", "outside_baseline", "bad_mode", "bad_days", "backtest_quota", "bad_grid",
+    "hold", "changed_since_review", "health_changed", "cycle_error", "pending_fees",
+    "equity_unknown", "llm_budget", "llm_error", "health_unknown", "kill_switch",
+    "reconciliation", "daily_loss", "drawdown", "cooldown_restart", "autopilot_off",
+    "strategy-activate", "strategy-pause", "strategy-save", "backtest", "daemon-restart",
+})  # fmt: skip
+_TS = re.compile(r"^[0-9T:.+Z-]{10,40}$")
+
+
+def previous_row(decision: Mapping[str, object], known: frozenset[str]) -> dict[str, object]:
+    """Keputusan sebelumnya tanpa teks bebas: nama strategi hanya bila dikenal, `detail` hanya
+    kode daftar-putih (M2). Baris lama bisa memuat apa pun yang pernah ditulis model."""
     params = decision.get("params")
-    detail = decision.get("detail")
+    strategy, action, verdict = (decision.get(k) for k in ("strategy", "action", "verdict"))
+    at = decision.get("at")
     return {
-        "at": decision.get("at"), "action": decision.get("action"),
-        "strategy": decision.get("strategy"), "verdict": decision.get("verdict"),
+        "at": at if isinstance(at, str) and _TS.fullmatch(at) else None,
+        "action": action if action in ACTIONS else "other",
+        "strategy": strategy if isinstance(strategy, str) and strategy in known else None,
+        "verdict": verdict if verdict in VERDICTS else "other",
         "params": _flat(cast("dict[str, object]", params)) if isinstance(params, dict) else None,
-        "detail": _plain(detail)[:160] if isinstance(detail, str) else None,
+        "detail": _code(decision.get("detail")),
     }  # fmt: skip
+
+
+def _code(detail: object) -> str | None:
+    if not isinstance(detail, str):
+        return None
+    head = detail.split(":", 1)[0].strip()
+    return head if head in CODES else "other"
 
 
 _PATH = re.compile(r"^[a-z0-9_.]{1,64}$")

@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import stat
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -108,6 +109,18 @@ def make_folder(skills: Path, name: str) -> Path:
         raise FileRefused("exists", f"{name} already exists; pick another name") from None
     folder.chmod(dir_mode(skills))
     return folder
+
+
+_LOCKS: dict[Path, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def strategy_lock(skills: Path) -> threading.Lock:
+    """Satu kunci per folder strategi per proses: semua tulisan status/isi (editor web, jeda/buka
+    web, autopilot) memegangnya, jadi baca-ubah-tulis tidak saling menimpa (review A1 M4)."""
+    key = skills.resolve()
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.Lock())
 
 
 def write_atomic(folder: Path, data: bytes, expected_sha: str | None) -> None:

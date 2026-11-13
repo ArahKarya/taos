@@ -44,3 +44,20 @@ def test_unknown_profile_fails() -> None:
     result = runner.invoke(app, ["autopilot", "status", "--profile", "nope"])
 
     assert result.exit_code == 1
+
+
+def test_status_strips_control_and_ansi_from_stored_text() -> None:
+    """Review LOW: text written by the model never drives the operator's terminal."""
+    from taos.autopilot.store import Decision  # noqa: PLC0415
+
+    paths = init_profile("demo").paths
+    store = AutopilotStore(paths.state_db, "demo")
+    store.record(Decision("c1", "tune", "rejected", "ema\x1b[2J", {"k": "\x1b]0;x\x07"},
+                          detail="cooldown: \x1b[31mred\x1b[0m"))  # fmt: skip
+
+    result = runner.invoke(app, ["autopilot", "status", "--profile", "demo"])
+
+    assert result.exit_code == 0, result.output
+    assert "\x1b" not in result.output
+    assert "\x07" not in result.output
+    assert "cooldown: [31mred[0m" in result.output

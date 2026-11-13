@@ -1,5 +1,6 @@
 """A1 §2.2 + §6: bukti hanya data TAOS; body SKILL.md, riset/RSS/memori, teks agen tidak dikirim."""
 
+import hashlib
 import json
 from contextlib import closing
 from datetime import timedelta
@@ -44,10 +45,12 @@ def _profile() -> ProfilePaths:
     return paths
 
 
-def _seed(paths: ProfilePaths) -> None:
+def _seed(paths: ProfilePaths, spec_sha: str | None = None) -> None:
+    text = (paths.skills / "ema-trend" / "SKILL.md").read_bytes()
+    sha = spec_sha or hashlib.sha256(text).hexdigest()
     result = {"kind": "walkforward", "note": "RESULT-FREE-TEXT", "significance": {
         "status": "strong", "episodes": 25, "trades": 40, "p_adjusted": "0.004",
-        "notes": ["NOTE-FREE-TEXT"]}}  # fmt: skip
+        "notes": ["NOTE-FREE-TEXT"]}, "trial": {"spec_sha": sha}}  # fmt: skip
     # Kunci daftar-putih dengan nilai teks bebas (keluaran anak yang rusak) juga tidak lolos.
     summary = {
         "net_return_pct": "4.2",
@@ -124,6 +127,21 @@ def test_walkforward_evidence_counts_for_real_money_gate() -> None:
 
     ok = found.facts.evidence_ok
     assert (ok["ema-trend"], ok["agent-made"], ok["newsy"]) == (True, False, False)
+
+
+def test_walkforward_of_another_version_is_no_evidence() -> None:
+    """Review H2: a walk-forward of the text before a tune proves nothing about the new text."""
+    paths = init_profile("ap").paths
+    paths.config.write_text(CONFIG, encoding="utf-8")
+    _write(paths, skill("ema-trend", body=BODY), "ema-trend")
+    _seed(paths, spec_sha="f" * 64)
+    config = parse_config(paths.config.read_text(encoding="utf-8"))
+    store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW)
+
+    found = gather(paths, config, store, lambda _n: None, NOW)
+
+    assert found.facts.evidence_ok["ema-trend"] is False
+    assert found.data["ema-trend"].proofs[0].spec_sha == "f" * 64
 
 
 def test_strong_needs_twenty_episodes() -> None:

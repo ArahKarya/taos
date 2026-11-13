@@ -40,7 +40,7 @@ def test_tune_goes_through_strategy_versions_and_activation(c: Cycle) -> None:
     assert text.endswith("---\n# Playbook\n")
     spec = parse_strategy(text, c.rig.paths.skills / NAME / "SKILL.md")
     assert spec.spec.status == "active"
-    assert reviewed(c.rig.paths.state_db, spec)
+    assert not reviewed(c.rig.paths.state_db, spec)  # review M6: never a self-approval
     assert [(a, login, src, status) for a, login, src, status, _ in c.ui_actions()] == [
         ("strategy-save", "autopilot", "autopilot", "done"),
         ("strategy-activate", "autopilot", "autopilot", "done"),
@@ -70,14 +70,14 @@ def _draft(c: Cycle, name: str) -> Path:
     return folder
 
 
-def test_activate_a_draft_pins_the_review(c: Cycle) -> None:
+def test_activate_a_draft_does_not_pin_an_operator_review(c: Cycle) -> None:
     folder = _draft(c, "other")
 
     c.run(reply({"action": "activate", "strategy": "other", "reason": R}))
 
     text = _file(c, "other")
     assert "status: active" in text
-    assert reviewed(c.rig.paths.state_db, parse_strategy(text, folder / "SKILL.md"))
+    assert not reviewed(c.rig.paths.state_db, parse_strategy(text, folder / "SKILL.md"))
 
 
 def test_backtest_uses_the_web_job_runner(c: Cycle) -> None:

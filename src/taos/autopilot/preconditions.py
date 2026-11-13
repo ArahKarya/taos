@@ -56,6 +56,15 @@ def _halt(health: Health, config: AutopilotConfig) -> Gate | None:
     return None
 
 
+def urgent(health: Health) -> str | None:
+    """Pemeriksaan murah sebelum SETIAP eksekusi (review A1): kill switch/panic, rekonsiliasi."""
+    if health.kill_scopes:
+        return f"kill switch active: {', '.join(health.kill_scopes)}"
+    bad = [f"{v}: {s or 'never'}" for v, s in health.reconciliation
+           if s not in HEALTHY_RECONCILIATION]  # fmt: skip
+    return f"reconciliation not healthy ({'; '.join(bad)})" if bad else None
+
+
 def _skip(health: Health) -> Gate | None:
     if health.pending_fees:
         return Gate("skip", "pending_fees", f"{health.pending_fees} transaction fee(s) unbooked")

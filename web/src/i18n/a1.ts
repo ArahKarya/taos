@@ -66,6 +66,7 @@ export const a1 = {
     effect: "Autopilot profil ini dimatikan SEKARANG: tidak ada siklus keputusan baru. Strategi, versi, dan job backtest yang sudah berjalan tetap seperti adanya (tidak dibatalkan). Menyalakan lagi hanya lewat Pengaturan (ditahan 30 menit di profil berjalan).",
     confirm: "Matikan autopilot",
     stateFact: "status autopilot",
+    stateUnknown: "TIDAK TERBACA (mematikan tetap bisa)",
   },
   /** The settings group (`autopilot.*` paths). */
   settings: {

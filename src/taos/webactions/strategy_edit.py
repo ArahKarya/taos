@@ -8,7 +8,6 @@ berkas `archived` ditolak. Isi baru hanya sampai ke berkas strategi yang bisa be
 daemon, override hanya memperketat, pin sha256 di `skill_reviews`), berlaku setelah restart.
 """
 
-import threading
 from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
@@ -31,7 +30,14 @@ from taos.skills.source_check import (
     raw_field,
     sha256_text,
 )
-from taos.skills.strategy_file import FileRefused, LiveFile, make_folder, read_live, write_atomic
+from taos.skills.strategy_file import (
+    FileRefused,
+    LiveFile,
+    make_folder,
+    read_live,
+    strategy_lock,
+    write_atomic,
+)
 from taos.webactions.service import Context, Executor, Refused
 from taos.webactions.store import Outcome
 from taos.webactions.strategy_versions import Author, VersionStore
@@ -82,7 +88,7 @@ class StrategyEdits:
         self._config = config
         self._versions = versions
         self._on_change = on_change
-        self._lock = threading.Lock()  # satu tulisan strategi per daemon sekaligus
+        self._lock = strategy_lock(paths.skills)  # satu tulisan strategi sekaligus (M4)
 
     def executors(self) -> dict[str, Executor]:
         return {
@@ -193,7 +199,10 @@ class StrategyEdits:
         self._versions.ensure_baseline(name, live.text, author)
         write_atomic(live.folder, text.encode("utf-8"), live.sha256)
         digest = sha256_text(text)
-        record_review(self._paths.state_db, name, digest)  # pin = taos skill activate
+        # Review A1 M6: aktivasi autopilot BUKAN tinjauan operator. Pin hanya untuk manusia, jadi
+        # strategi buatan agen yang diaktifkan autopilot tetap butuh `taos skill activate`.
+        if ctx.source != "autopilot":
+            record_review(self._paths.state_db, name, digest)  # pin = taos skill activate
         vid = self._versions.add(name, text, "activated", author, base_sha256=live.sha256)
         notes = list(checked.notes)
         if checked.strategy.spec.created_by == "agent" and self._config.mode != "paper":

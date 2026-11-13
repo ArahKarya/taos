@@ -2,7 +2,9 @@
 
 Katalog tetap: `activate`, `pause`, `tune`, `backtest`, `hold`. Nama lain tidak ada jalannya. Kuota,
 cooldown, dan `max_active` dihitung berurutan di dalam satu siklus: aksi yang lolos lebih dulu
-ikut terhitung untuk aksi berikutnya.
+ikut terhitung untuk aksi berikutnya. Strategi `pinned: true` tidak pernah disentuh (`pinned`);
+strategi yang dijeda/diarsip operator tidak diaktifkan/di-tune sampai operator membukanya lagi
+(`operator_veto`). Galat tak terduga di validator = `bad_params`, tidak pernah menghentikan siklus.
 """
 
 import re
@@ -41,6 +43,10 @@ class StrategyView:
     spec: StrategySpec
     text: str
     sha256: str
+    # Jangkar tune (M1): teks versi operator, atau baseline autopilot yang tersimpan. None = belum
+    # ada; tune pertama menyimpan teks berkas sekarang sebagai baseline (`baseline_from = file`).
+    baseline: str | None = None
+    baseline_from: str = "file"
 
 
 @dataclass(frozen=True)
@@ -61,6 +67,8 @@ class Facts:
     # Aktivasi/jeda yang sudah lolos lebih dulu di siklus ini.
     turned_on: frozenset[str] = field(default_factory=frozenset[str])
     turned_off: frozenset[str] = field(default_factory=frozenset[str])
+    # Dijeda/diarsip operator sesudah perubahan autopilot terakhir (M4).
+    vetoed: frozenset[str] = field(default_factory=frozenset[str])
 
     @property
     def active(self) -> frozenset[str]:
@@ -78,6 +86,7 @@ class Verdict:
     params: Mapping[str, object] = field(default_factory=dict[str, object])
     reason: str | None = None
     content: str | None = None  # tune: teks SKILL.md baru
+    sha256: str | None = None  # isi berkas yang divalidasi (H3: berkas berubah = ditolak eksekutor)
 
 
 class Rejected(Exception):  # noqa: N818 - hasil normal aturan
@@ -125,9 +134,17 @@ def validate_one(proposal: Proposal, facts: Facts) -> Verdict:
         checker = _CHECKS[name]
         params, content = checker(proposal, facts)
     except Rejected as exc:
-        return Verdict(name, False, exc.code, exc.detail, shown, _raw_params(proposal),
-                       _text(proposal.get("reason")))  # fmt: skip
-    return Verdict(name, True, "ok", "", shown, params, reason, content)
+        return _rejected(proposal, shown, exc.code, exc.detail)
+    except Exception as exc:  # aksi cacat apa pun = ditolak; siklus jalan terus (M3)
+        return _rejected(proposal, shown, "bad_params", f"{type(exc).__name__} while validating")
+    found = facts.strategies.get(shown) if shown is not None else None
+    sha = None if found is None else found.sha256
+    return Verdict(name, True, "ok", "", shown, params, reason, content, sha)
+
+
+def _rejected(proposal: Proposal, shown: str | None, code: str, detail: str) -> Verdict:
+    return Verdict(proposal.action, False, code, detail, shown, _raw_params(proposal),
+                   _text(proposal.get("reason")))  # fmt: skip
 
 
 def _raw_params(proposal: Proposal) -> dict[str, object]:
@@ -157,7 +174,15 @@ def _strategy(proposal: Proposal, facts: Facts) -> StrategyView:
     found = facts.strategies.get(name) if isinstance(name, str) else None
     if found is None:
         raise Rejected("unknown_strategy", f"strategy {name!r} does not exist or does not load")
+    if found.spec.pinned:
+        raise Rejected("pinned", f"{found.name} is pinned by the operator")
     return found
+
+
+def _not_vetoed(facts: Facts, name: str) -> None:
+    if name in facts.vetoed:
+        raise Rejected("operator_veto", f"the operator paused/archived {name}; only the operator"
+                       " re-enables it")  # fmt: skip
 
 
 def _cooldown(facts: Facts, name: str) -> None:
@@ -190,6 +215,7 @@ def _pause(proposal: Proposal, facts: Facts) -> Checked:
 
 def _activate(proposal: Proposal, facts: Facts) -> Checked:
     view = _strategy(proposal, facts)
+    _not_vetoed(facts, view.name)
     spec = view.spec
     if spec.status not in {"draft", "watch"}:
         raise Rejected("bad_status", f"{view.name} is {spec.status}; only draft/watch activate")
@@ -216,15 +242,17 @@ def _allowlisted(spec: StrategySpec, facts: Facts) -> None:
 
 def _tune(proposal: Proposal, facts: Facts) -> Checked:
     view = _strategy(proposal, facts)
+    _not_vetoed(facts, view.name)
     if view.spec.status == "archived":
         raise Rejected("bad_status", f"{view.name} is archived")
+    baseline = _baseline(view)
     raw = proposal.get("params")
     if not isinstance(raw, dict) or not 1 <= len(cast("dict[str, object]", raw)) <= MAX_PATHS:
         raise Rejected("bad_params", f"params must map 1..{MAX_PATHS} paths to numbers")
     values: dict[str, Decimal | int] = {}
     try:
         for path, value in cast("dict[str, object]", raw).items():
-            values[path] = check_change(view.spec, path, value)
+            values[path] = check_change(view.spec, path, value, baseline)
         content = tuned_text(view.text, values)
     except TuneError as exc:
         raise Rejected(exc.code, exc.message) from None
@@ -232,6 +260,15 @@ def _tune(proposal: Proposal, facts: Facts) -> Checked:
     _cooldown(facts, view.name)
     _quota(facts)
     return dict(values), content
+
+
+def _baseline(view: StrategyView) -> StrategySpec | None:
+    if view.baseline is None:
+        return None
+    try:
+        return parse_strategy(view.baseline, _folder(view)).spec
+    except StrategyError:
+        return None  # baseline tak terbaca: hanya batas ±50% dari nilai sekarang + lantai
 
 
 def _parsed(content: str, view: StrategyView) -> None:

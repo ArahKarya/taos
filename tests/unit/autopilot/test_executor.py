@@ -37,12 +37,13 @@ def test_context_actor_is_autopilot_never_operator(tmp_path: Path) -> None:
     assert row == ("strategy-pause", "autopilot", "autopilot", "done")
 
 
-def test_executor_refusals_are_rejected_and_audited(tmp_path: Path) -> None:
+def test_executor_refusals_are_failed_attempts_and_audited(tmp_path: Path) -> None:
+    """Review L4: an executor refusal was an attempt: `failed` counts toward quota/cooldown."""
     done = _executor(tmp_path, [], refuse=True).run(
         Verdict("pause", True, "ok", "", "ema", {}, "why"), "ap-c1-1"
     )
 
-    assert done.verdict == "rejected"
+    assert done.verdict == "failed"
     assert "not_active" in done.detail
     with sqlite3.connect(tmp_path / "state.db") as conn:
         assert conn.execute("SELECT status FROM ui_actions").fetchone() == ("refused",)

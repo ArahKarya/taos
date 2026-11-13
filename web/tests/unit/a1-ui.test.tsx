@@ -123,6 +123,21 @@ describe("Autopilot panel on Strategi", () => {
     await waitFor(() => expect(screen.getByTestId("autopilot-state")).toHaveTextContent("OFF"));
   });
 
+  it("a failed read still offers Matikan (the off action does not depend on the read)", { timeout: 15_000 }, async () => {
+    server.use(http.get("*/api/v1/profiles/demo/autopilot", () => HttpResponse.json({ ok: false, error: { code: "internal", message: "boom" } }, { status: 500 })));
+    const user = userEvent.setup();
+    wrap(<App />, "/strategi/demo");
+    const p = await pane();
+    // The query retries twice before the error shows.
+    const button = await p.findByRole("button", { name: /Matikan autopilot/ }, { timeout: 8000 });
+    expect(p.getByRole("button", { name: /coba lagi|ulangi|retry/i })).toBeInTheDocument();
+    await user.click(button);
+    const d = within(await screen.findByRole("dialog", { name: /MATIKAN AUTOPILOT/ }));
+    await user.type(d.getByLabelText(/ketik nama profil/), "demo{Enter}");
+    await waitFor(() => expect(posts).toHaveLength(1));
+    expect(posts[0]?.path).toBe("/api/v1/profiles/demo/actions/autopilot-off");
+  });
+
   it("a session that cannot act sees the button disabled", async () => {
     jar.extra = "taos_act=off";
     wrap(<App />, "/strategi/demo");

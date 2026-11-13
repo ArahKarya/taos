@@ -9,7 +9,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal, cast
+from typing import Literal, cast, overload
 
 from taos.config.autopilot_schema import AutopilotConfig
 
@@ -94,14 +94,37 @@ def decisions(conn: sqlite3.Connection, limit: int = MAX_DECISIONS) -> list[dict
 
 def _decision(row: tuple[object, ...]) -> dict[str, object]:
     did, cycle, at, action, strategy, params, reason, verdict, detail = row
-    loaded: object = json.loads(str(params)) if params else None
     return {
-        "id": int(cast("int", did)), "cycle_id": str(cycle), "at": _iso(str(at)),
-        "action": str(action), "strategy": None if strategy is None else str(strategy),
-        "params": cast("dict[str, object]", loaded) if isinstance(loaded, dict) else None,
-        "reason": None if reason is None else str(reason), "verdict": str(verdict),
-        "detail": None if detail is None else str(detail),
+        "id": int(cast("int", did)), "cycle_id": safe_text(str(cycle), 64), "at": _iso(str(at)),
+        "action": safe_text(str(action), 32), "strategy": safe_text(strategy, 64),
+        "params": _params(params), "reason": safe_text(reason, 600),
+        "verdict": safe_text(str(verdict), 16), "detail": safe_text(detail, 600),
     }  # fmt: skip
+
+
+UNREADABLE: dict[str, object] = {"unreadable": True}
+
+
+def _params(raw: object) -> dict[str, object] | None:
+    """Baris lama/rusak tidak pernah merusak pembaca (H1): JSON cacat = penanda `unreadable`."""
+    if not raw:
+        return None
+    try:
+        loaded: object = json.loads(str(raw))
+    except ValueError:
+        return dict(UNREADABLE)
+    return cast("dict[str, object]", loaded) if isinstance(loaded, dict) else None
+
+
+@overload
+def safe_text(value: str, limit: int) -> str: ...
+@overload
+def safe_text(value: object, limit: int) -> str | None: ...
+def safe_text(value: object, limit: int) -> str | None:
+    """Teks tanpa karakter kontrol (ESC dari urutan ANSI ikut hilang), dipotong ke `limit`."""
+    if value is None:
+        return None
+    return "".join(c for c in str(value) if c.isprintable())[:limit]
 
 
 def _iso(text: str) -> str:

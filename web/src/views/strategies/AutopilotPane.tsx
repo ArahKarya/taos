@@ -35,7 +35,8 @@ export function StateChip({ state, testId = "autopilot-state" }: { state: string
   );
 }
 
-export function offSpec(profile: string, mode: Mode | null, ap: Autopilot): ActionSpec {
+/** `ap` null = the read failed: switching off still works (it never depends on the read). */
+export function offSpec(profile: string, mode: Mode | null, ap: Autopilot | null): ActionSpec {
   return {
     kind: "autopilot-off",
     profile,
@@ -45,7 +46,7 @@ export function offSpec(profile: string, mode: Mode | null, ap: Autopilot): Acti
     facts: [
       { label: u3.dialog.profile, value: profile },
       { label: u3.dialog.mode, value: (mode ?? "?").toUpperCase(), tone: mode === "live" ? "danger" : mode === "live_micro" ? "warn" : undefined },
-      { label: a1.off.stateFact, value: stateWord(ap.state), tone: "warn" },
+      { label: a1.off.stateFact, value: ap ? stateWord(ap.state) : a1.off.stateUnknown, tone: "warn" },
     ],
     confirmLabel: a1.off.confirm,
     run: (a) => apiA1.off(profile, a),
@@ -168,12 +169,12 @@ function Decisions({ items }: { items: readonly AutopilotDecision[] }) {
   );
 }
 
-function OffButton({ profile, ap }: { profile: string; ap: Autopilot }) {
+function OffButton({ profile, ap }: { profile: string; ap: Autopilot | null }) {
   const actions = useActions();
   const actor = useActor(profile);
   const { pollS } = useCurrentProfile();
   const mode = (useOverview(profile, pollS).data?.data.mode ?? null) as Mode | null;
-  if (!canTurnOff(ap.state)) return null;
+  if (ap && !canTurnOff(ap.state)) return null;
   return (
     <div className="flex flex-col gap-[0.25lh]">
       <div>
@@ -213,7 +214,12 @@ export function AutopilotPane({ profile }: { profile: string }) {
     <Pane title={a1.pane} id="autopilot" aside={ap ? <StateChip state={ap.state} testId="autopilot-state-aside" /> : null}>
       {q.isPending ? <Skeleton lines={4} /> : null}
       {na ? <NotAvailable>{a1.na}</NotAvailable> : null}
-      {q.error && !na ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null}
+      {q.error && !na ? (
+        <div className="flex flex-col gap-[0.5lh]">
+          <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+          {ap ? null : <OffButton profile={profile} ap={null} />}
+        </div>
+      ) : null}
       {ap ? <Body profile={profile} ap={ap} /> : null}
     </Pane>
   );

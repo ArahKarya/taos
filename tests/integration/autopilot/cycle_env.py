@@ -52,6 +52,9 @@ class Cycle:
     restarts: list[str] = field(default_factory=list[str])
     restarted: threading.Event = field(default_factory=threading.Event)
     shift: timedelta = timedelta(0)  # jam siklus maju (state.db append-only: tidak diubah mundur)
+    # Fakta kesehatan per panggilan (review L1) dan blok `autopilot` di berkas (review L2).
+    health_fn: Callable[[], Health] | None = None
+    file_autopilot: AutopilotConfig | None = None
 
     def _restart(self) -> None:
         self.restarts.append("restart")
@@ -74,9 +77,10 @@ class Cycle:
         executor = AutopilotExecutor(self.rig.paths.name, self.rig.paths.skills, self.audit,
                                      self.executors())  # fmt: skip
         return CycleDeps(self.rig.paths, config, self.store, self.audit, executor, self.model,
-                         lambda: self.health, lambda _n: None,
+                         self.health_fn or (lambda: self.health), lambda _n: None,
                          lambda level, text: self.notices.append((level, text)),
-                         lambda: datetime.now(UTC) + self.shift)  # fmt: skip
+                         lambda: datetime.now(UTC) + self.shift,
+                         lambda: self.file_autopilot or autopilot)  # fmt: skip
 
     def run(self, *texts: str, before: Callable[[], object] | None = None) -> str:
         return run_cycle(self.deps(*texts, before=before), SLOT)

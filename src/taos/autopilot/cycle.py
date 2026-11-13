@@ -2,25 +2,31 @@
 eksekutor web -> catatan + laporan. Semua keputusan tercatat di `autopilot_decisions`.
 
 Urutan pagar: state harus `on` (dibaca ulang sebelum setiap aksi: operator yang mematikan di tengah
-siklus menghentikan sisa aksi), pra-syarat kesehatan (gagal = `halted` + Telegram + audit), JSON
-model yang cacat = tidak ada aksi, validator per aksi, lalu eksekutor yang sama dengan web.
+siklus menghentikan sisa aksi), blok `autopilot` di config.yaml yang lebih ketat berlaku tanpa
+restart, pra-syarat kesehatan (gagal = `halted` + Telegram + audit), JSON model yang cacat = tidak
+ada aksi, validator per aksi, kill switch/rekonsiliasi diperiksa ulang sebelum SETIAP eksekusi,
+lalu eksekutor yang sama dengan web. Galat tak terduga di mana pun = baris `skip`
+(`cycle_error`) + notifikasi; siklus berikutnya tetap jalan.
 """
 
 import logging
 import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
 from taos.autopilot.decision import DecisionError, parse_decision
 from taos.autopilot.evidence import build_evidence
 from taos.autopilot.executor import WHO, AutopilotExecutor, Executed
 from taos.autopilot.gather import Significance, gather
-from taos.autopilot.preconditions import Gate, Health, check
+from taos.autopilot.live_config import tighter
+from taos.autopilot.preconditions import Gate, Health, check, urgent
 from taos.autopilot.prompt import MAX_TOKENS, SYSTEM, prompt_sha, user_message
 from taos.autopilot.restart import RestartDeps, needs_restart, restart_once
 from taos.autopilot.store import AutopilotStore, Decision
-from taos.autopilot.validator import Verdict, validate_all
+from taos.autopilot.validator import Facts, Verdict, validate_all
+from taos.autopilot.view import DISABLED
+from taos.config.autopilot_schema import AutopilotConfig
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.llm.types import Message, ModelClient
@@ -46,6 +52,8 @@ class CycleDeps:
     significance: Significance
     notify: Notify
     clock: Callable[[], datetime] = _utcnow
+    # Blok `autopilot` di config.yaml sekarang (None = tak terbaca: pakai config yang berjalan).
+    file_config: Callable[[], AutopilotConfig | None] = lambda: None
 
 
 @dataclass(frozen=True)
@@ -64,6 +72,40 @@ def run_cycle(deps: CycleDeps, slot: datetime) -> str:
     state = deps.store.state()
     if state is None or state.state != "on":
         return f"autopilot is {state.state if state else 'off'}; cycle not run"
+    deps = _live(deps)
+    if not deps.config.autopilot.enabled:
+        deps.store.set_state("off", DISABLED)
+        detail = "autopilot_off: autopilot.enabled is false in config.yaml"
+        deps.store.record(Decision(cycle, "off", "applied", detail=detail))
+        return "autopilot is off: disabled in config.yaml; cycle not run"
+    try:
+        return _gated(deps, cycle)
+    except Exception as exc:  # satu siklus rusak tidak boleh mematikan job (review H1)
+        return _crashed(deps, cycle, exc)
+
+
+def _live(deps: CycleDeps) -> CycleDeps:
+    try:
+        found = deps.file_config()
+    except Exception:  # berkas tak terbaca: config yang berjalan tetap berlaku
+        _log.exception("autopilot could not re-read config.yaml")
+        found = None
+    live = tighter(deps.config.autopilot, found)
+    return replace(deps, config=deps.config.model_copy(update={"autopilot": live}))
+
+
+def _crashed(deps: CycleDeps, cycle: str, exc: Exception) -> str:
+    _log.exception("autopilot cycle %s failed", cycle)
+    detail = f"cycle_error: {type(exc).__name__}"
+    try:
+        deps.store.record(Decision(cycle, "skip", "skipped", detail=detail))
+    finally:
+        deps.notify("errors", f"⚠️ Autopilot {deps.paths.name}: cycle failed ({detail}); no further"
+                    " action this cycle. See the daemon log.")  # fmt: skip
+    return "skipped: cycle_error"
+
+
+def _gated(deps: CycleDeps, cycle: str) -> str:
     try:
         gate = check(deps.health(), deps.config.autopilot)
     except Exception as exc:  # fakta kesehatan tak terbaca = tidak aman untuk bertindak
@@ -83,8 +125,11 @@ def halt(deps: CycleDeps, cycle: str, gate: Gate) -> str:
     deps.store.set_state("halted", reason)
     deps.store.record(Decision(cycle, "halt", "applied", detail=reason))
     _audit(deps.audit, "autopilot-halt", f"{cycle}-halt", reason)
+    _log.warning("autopilot halted on %s: %s", deps.paths.name, reason)
     deps.notify("errors", f"⛔ Autopilot halted on {deps.paths.name}: {reason}. Only the operator"
-                " can turn it on again (web settings or config.yaml).")  # fmt: skip
+                " can turn it on again: in web settings set autopilot.enabled to false, apply, then"
+                " to true (a loosening: staged 30 min on a running profile) and restart the daemon;"
+                " or edit config.yaml in a shell and restart.")  # fmt: skip
     return f"halted: {gate.code}"
 
 
@@ -110,7 +155,7 @@ def _decide(deps: CycleDeps, cycle: str) -> str:
                     " action taken.")  # fmt: skip
         return "no actions: invalid model output"
     verdicts = validate_all(decision.proposals, found.facts)
-    applied = [_apply(deps, cycle, i, v, call) for i, v in enumerate(verdicts, 1)]
+    applied = _apply_all(deps, cycle, verdicts, call, found.facts)
     lines = [line for line, _done in applied]
     if needs_restart(done for _line, done in applied):
         # Sesudah SEMUA keputusan tercatat; satu kali per siklus apa pun jumlah aksinya.
@@ -140,11 +185,48 @@ def _ask(deps: CycleDeps, cycle: str, message: str) -> _Call | None:
     return _Call(result.response.content, result.model, sha)
 
 
+def _apply_all(
+    deps: CycleDeps, cycle: str, verdicts: tuple[Verdict, ...], call: _Call, facts: Facts
+) -> list[tuple[str, Executed | None]]:
+    """Kill switch/panic/rekonsiliasi diperiksa sebelum setiap eksekusi; gagal = sisa dilewati."""
+    out: list[tuple[str, Executed | None]] = []
+    stopped: str | None = None
+    for index, verdict in enumerate(verdicts, 1):
+        if stopped is None and verdict.ok and verdict.action != "hold":
+            stopped = _urgent(deps)
+        if stopped is not None and verdict.ok and verdict.action != "hold":
+            _record(deps, _base(cycle, verdict, call), "skipped", f"health_changed: {stopped}")
+            out.append((f"{verdict.action} skipped (health changed)", None))
+            continue
+        if verdict.ok and verdict.action == "tune":
+            _anchor(deps, facts, verdict.strategy)
+        out.append(_apply(deps, cycle, index, verdict, call))
+    return out
+
+
+def _urgent(deps: CycleDeps) -> str | None:
+    try:
+        return urgent(deps.health())
+    except Exception as exc:  # tak terbaca = tidak aman untuk bertindak
+        return f"health unknown ({type(exc).__name__})"
+
+
+def _anchor(deps: CycleDeps, facts: Facts, name: str | None) -> None:
+    """Tune pertama tanpa versi operator: teks sekarang jadi baseline tetap (review M1)."""
+    view = facts.strategies.get(name or "")
+    if view is not None and view.baseline is None:
+        deps.store.ensure_baseline(view.name, view.text)
+
+
+def _base(cycle: str, verdict: Verdict, call: _Call) -> Decision:
+    return Decision(cycle, verdict.action, "rejected", verdict.strategy, dict(verdict.params),
+                    verdict.reason, None, call.model, call.sha)  # fmt: skip
+
+
 def _apply(
     deps: CycleDeps, cycle: str, index: int, verdict: Verdict, call: _Call
 ) -> tuple[str, Executed | None]:
-    base = Decision(cycle, verdict.action, "rejected", verdict.strategy, dict(verdict.params),
-                    verdict.reason, None, call.model, call.sha)  # fmt: skip
+    base = _base(cycle, verdict, call)
     if not verdict.ok:
         _record(deps, base, "rejected", f"{verdict.code}: {verdict.detail}")
         return f"{verdict.action} rejected ({verdict.code})", None

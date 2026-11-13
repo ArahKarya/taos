@@ -2,9 +2,10 @@
 membaca fakta runtime sungguhan (kill switch, PnL, budget) dan mencatat biaya LLM."""
 
 import json
+import logging
 from collections.abc import Iterator
 from contextlib import ExitStack, closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -125,3 +126,65 @@ def test_without_web_actions_the_u4a_restart_executor_is_used(
 
     assert "activate ema-trend applied" in out
     assert calls == ["autopilot"]
+
+
+def test_stale_equity_is_unknown_not_healthy(env: tuple[ProfilePaths, ExitStack]) -> None:
+    """Review M5: a PnL snapshot older than two snapshot intervals cannot clear the loss gates."""
+    paths, stack = env
+    runtime = _runtime(paths, stack, ON)
+    config = load_config(paths.config)
+    runtime.oms.journal.record_pnl("demo", config.equity_allocation, config.equity_allocation)
+    now = datetime.now(UTC)
+
+    fresh = health_probe(paths, config, runtime, lambda: now)()
+    stale = health_probe(paths, config, runtime, lambda: now + timedelta(minutes=3))()
+
+    assert fresh.daily_loss_pct is not None
+    assert (stale.daily_loss_pct, stale.drawdown_pct) == (None, None)
+
+
+def test_the_job_rereads_config_yaml(env: tuple[ProfilePaths, ExitStack]) -> None:
+    """Review LOW: switching autopilot.enabled off in config.yaml stops the next cycle."""
+    paths, stack = env
+    runtime = _runtime(paths, stack, ON)
+    model = _model()
+    job = build_autopilot(paths, load_config(paths.config), runtime, stack,
+                          AutopilotParts(model=model))  # fmt: skip
+    assert job is not None
+    paths.config.write_text(BASE + "autopilot:\n  enabled: false\n", encoding="utf-8")
+
+    out = job.run(SLOT)
+
+    assert out.startswith("autopilot is off")
+    assert model.calls == []
+
+
+def test_halt_without_telegram_is_logged(
+    env: tuple[ProfilePaths, ExitStack], caplog: pytest.LogCaptureFixture
+) -> None:
+    paths, stack = env
+    runtime = _runtime(paths, stack, ON)
+    config = load_config(paths.config)
+    job = build_autopilot(paths, config, runtime, stack, AutopilotParts(model=_model()))
+    assert job is not None
+    with runtime.oms.lock:
+        runtime.oms.killswitch.activate(mode="kill", trigger="manual", actor="operator:test")
+
+    with caplog.at_level(logging.WARNING, logger="taos.autopilot"):
+        assert job.run(SLOT).startswith("halted")
+
+    assert any("Telegram is not configured" in r.getMessage() for r in caplog.records)
+
+
+def test_doctor_warns_when_autopilot_has_no_telegram(env: tuple[ProfilePaths, ExitStack]) -> None:
+    from taos.doctor import run_doctor  # noqa: PLC0415
+
+    paths, _stack = env
+    paths.config.write_text(ON, encoding="utf-8")
+
+    checks = {c.name: c for c in run_doctor("demo").checks}
+
+    assert checks["autopilot"].status == "warn"
+    assert "Telegram" in checks["autopilot"].detail
+    paths.config.write_text(BASE, encoding="utf-8")
+    assert "autopilot" not in {c.name for c in run_doctor("demo").checks}

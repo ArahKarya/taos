@@ -6,6 +6,7 @@ config, atau operator menulis `autopilot.enabled` dari web sesudah state itu). A
 tidak pernah menulis `on`.
 """
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable, Mapping
@@ -30,6 +31,9 @@ from taos.journal import db
 from taos.journal.db import transaction
 
 MAX_TEXT = 600
+MAX_PARAMS_JSON = 4000
+# Batas nilai `params` (H1): JSON yang disimpan SELALU valid; tidak pernah dipotong di tengah.
+MAX_KEYS, MAX_ITEMS, MAX_DEPTH, MAX_VALUE = 16, 16, 3, 200
 ENABLED = "enabled in config.yaml"
 ENABLE_PATH = "autopilot.enabled"
 
@@ -51,11 +55,27 @@ class Decision:
     prompt_sha: str | None = None
 
 
-def _json(value: object) -> str:
-    def default(item: object) -> object:
-        return format(item, "f") if isinstance(item, Decimal) else str(item)
+def _bounded(value: object, depth: int = 0) -> object:  # noqa: PLR0911 - satu cabang per tipe
+    """Salinan kecil yang selalu bisa di-JSON-kan: kunci/item/kedalaman/teks dibatasi."""
+    if value is None or isinstance(value, (bool, int)):
+        return value if not isinstance(value, int) or abs(value) < 10**18 else str(value)[:24]
+    if isinstance(value, Decimal):
+        return format(value, "f")[:40] if value.is_finite() and abs(value.adjusted()) <= 18 else "?"
+    if isinstance(value, str):
+        return value[:MAX_VALUE]
+    if depth >= MAX_DEPTH:
+        return "..."
+    if isinstance(value, Mapping):
+        items = list(cast("Mapping[object, object]", value).items())[:MAX_KEYS]
+        return {str(k)[:64]: _bounded(v, depth + 1) for k, v in items}
+    if isinstance(value, (list, tuple)):
+        return [_bounded(v, depth + 1) for v in cast("list[object]", value)[:MAX_ITEMS]]
+    return str(value)[:MAX_VALUE]
 
-    return json.dumps(value, default=default, separators=(",", ":"))[:4000]
+
+def _json(value: object) -> str:
+    text = json.dumps(_bounded(value), separators=(",", ":"))
+    return text if len(text) <= MAX_PARAMS_JSON else '{"truncated":true}'
 
 
 def _clip(text: str | None) -> str | None:
@@ -108,6 +128,16 @@ class AutopilotStore:
     def last_changes(self) -> dict[str, datetime]:
         with closing(self._connect()) as conn:
             return last_changes(conn)
+
+    def ensure_baseline(self, name: str, content: str) -> None:
+        """Jangkar tune pertama (M1): sekali per strategi, tidak pernah ditimpa."""
+        sha = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        with closing(self._connect()) as conn, transaction(conn):
+            conn.execute(
+                "INSERT OR IGNORE INTO autopilot_baselines (strategy, sha256, content, created_at)"
+                " VALUES (?, ?, ?, ?)",
+                (name, sha, content, self._clock().isoformat()),
+            )
 
     def last_restart(self) -> datetime | None:
         """Restart terakhir yang diminta autopilot dan diterima (pagar 30 menit)."""
