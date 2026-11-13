@@ -1,6 +1,7 @@
 # Status TAOS (per 2026-11-11, branch `chore/housekeeping-gaps` dari `integrasi-3`)
 
-Ringkasan faktual. Rincian per fase ada di kriteria penerimaan `docs/specs/*.md`; keputusan di
+Ringkasan faktual (fase F0–F8). Keadaan terbaru (U1–U5, Q1, R2, A1, deploy Pi) ada di
+`docs/HANDOFF.md`. Rincian per fase ada di kriteria penerimaan `docs/specs/*.md`; keputusan di
 `docs/04-keputusan-brainstorm.md`.
 
 ## Selesai (kode + test di repo)
