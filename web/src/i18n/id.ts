@@ -169,6 +169,7 @@ export const id = {
     strategies: "strategi",
     profileError: "Profil tidak terbaca",
     unpriced: "{n} tanpa harga",
+    tokens: "token hari ini: {in} masuk · {out} keluar · {n} panggilan",
     noProfiles: "Sesi ini tidak melihat profil apa pun. Masuk dengan token profil.",
     open: "Buka trading",
     curve: "kurva 7 hari",

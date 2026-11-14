@@ -541,7 +541,7 @@ export function buildOverview(data: ProfileData, now: number, wobble: number): O
       diffs: def.name === "hl-micro" ? 1 : 0,
     })),
     market_data: md,
-    llm: { spent_today_usd: data.llm.spent_today_usd, budget_today_usd: "5", unpriced_calls_today: def.name === "demo" ? 0 : 1 },
+    llm: { spent_today_usd: data.llm.spent_today_usd, budget_today_usd: "5", unpriced_calls_today: def.name === "demo" ? 0 : 1, calls_today: 1, input_tokens_today: 10, output_tokens_today: 10 },
     counts: { open_positions: data.positions.length, open_orders: data.orders.length, strategies: data.strategies.length },
     alerts,
   };

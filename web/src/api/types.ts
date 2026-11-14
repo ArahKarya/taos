@@ -150,7 +150,15 @@ export interface Overview {
   daemon: { running: boolean; pid: number | null };
   reconciliation: Reconciliation[];
   market_data: MarketData;
-  llm: { spent_today_usd: Dec | null; budget_today_usd: Dec | null; unpriced_calls_today: number };
+  llm: {
+    spent_today_usd: Dec | null;
+    budget_today_usd: Dec | null;
+    unpriced_calls_today: number;
+    /** Usage today, also when the model is free (price 0); absent on an older daemon. */
+    calls_today?: number;
+    input_tokens_today?: number;
+    output_tokens_today?: number;
+  };
   counts: { open_positions: number; open_orders: number; strategies: number };
   alerts: Alert[];
 }
