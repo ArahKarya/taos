@@ -190,7 +190,7 @@ def test_dashboard_daemon_reader_only_allows_read_methods() -> None:
     from taos.dashboard.daemon import READ_METHODS, DaemonReader  # noqa: PLC0415
     from taos.rpc.handlers import METHODS  # noqa: PLC0415
 
-    assert frozenset({"market", "candles", "activity"}) == READ_METHODS
+    assert frozenset({"market", "candles", "activity", "regime"}) == READ_METHODS
     assert set(METHODS) >= READ_METHODS
     calls: list[str] = []
     reader = DaemonReader(caller=lambda *a, **k: calls.append(str(a[1])) or {})

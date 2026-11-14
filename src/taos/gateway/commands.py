@@ -18,6 +18,8 @@ from taos.config.profile import ProfilePaths
 from taos.gateway.base import IncomingMessage
 from taos.gateway.memory_command import memory_command
 from taos.pipeline.views import board_summary
+from taos.review.regime_view import regime_text
+from taos.review.render import review_text
 from taos.rpc.handlers import DaemonControl
 from taos.skills.loader import load_strategies
 
@@ -27,10 +29,12 @@ MAX_PENDING_PER_USER = 5
 MAX_MESSAGE_AGE_S = 120
 MAX_CLOCK_SKEW_S = 120
 STRANGER_LOG_EVERY_S = 3600
+REGIME_COOLDOWN_S = 20  # /market_regime mengambil candle dari bursa: jangan dibanjiri
 HELP = (
     "TAOS commands:\n"
     "/status · /positions · /pnl [today|7d|30d|all] · /strategies · /why <order id>\n"
     "/board (pipeline runs; proposals only, never orders)\n"
+    "/trade_review [n] (tinjauan trade tertutup) · /market_regime [timeframe] (baca-saja)\n"
     "/kill [venue] · /panic [venue] (confirm) · /resume [venue] (confirm)\n"
     "/confirm <code> · /memory [accept|reject <id>] · /new (fresh chat) · /help\n"
     "Any other text goes to the agent (if an LLM is configured)."
@@ -71,6 +75,7 @@ class CommandRouter:
         self._clock = clock
         self._pending: dict[tuple[int, str], _Pending] = {}
         self._strangers: dict[int, float] = {}
+        self._regime_at: float | None = None
 
     def handle(self, message: IncomingMessage) -> str | None:
         """Balasan untuk pesan ini, atau None bila pesan diabaikan (bukan operator)."""
@@ -130,6 +135,8 @@ class CommandRouter:
             "start": lambda _a: HELP,
             "memory": lambda _a: memory_command(self._paths.state_db, args),
             "board": lambda _a: board_summary(self._paths.state_db),
+            "trade_review": self._trade_review,
+            "market_regime": self._market_regime,
         }
         if name in simple:
             return simple[name](arg)
@@ -185,6 +192,23 @@ class CommandRouter:
             raise ValueError("usage: /why <order id>")
         found = _json(self._control.why)({"order": order})
         return "\n".join(f"{key}: {value}" for key, value in found.items())
+
+    def _trade_review(self, count: str | None) -> str:
+        params: dict[str, object] = {}
+        if count is not None:
+            if not count.isdecimal():
+                raise ValueError("usage: /trade_review [jumlah trade, 1-200]")
+            params["limit"] = int(count)
+        return review_text(_json(self._control.trade_review)(params))
+
+    def _market_regime(self, timeframe: str | None) -> str:
+        now = self._clock()
+        if self._regime_at is not None and now - self._regime_at < REGIME_COOLDOWN_S:
+            wait = int(REGIME_COOLDOWN_S - (now - self._regime_at)) + 1
+            return f"Tunggu {wait} detik sebelum /market_regime berikutnya."
+        self._regime_at = now
+        params: dict[str, object] = {"timeframe": timeframe} if timeframe else {}
+        return regime_text(_json(self._control.regime)(params))
 
     # --- kendali ---------------------------------------------------------------------------
 

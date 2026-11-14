@@ -25,7 +25,7 @@ from taos.rpc.client import DaemonUnavailableError, NoDaemonError, RemoteError, 
 from taos.rpc.server import ui_socket_path
 from taos.runtime import running_pid
 
-READ_METHODS = frozenset({"market", "candles", "activity"})
+READ_METHODS = frozenset({"market", "candles", "activity", "regime"})
 RPC_TIMEOUT_S = 2.0
 BACKOFF_S = 15.0  # daemon gagal/timeout: profil itu tidak ditanya lagi selama ini
 type Caller = Callable[..., dict[str, Any]]
