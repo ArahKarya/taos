@@ -22,6 +22,7 @@ from taos.journal.db import transaction
 from taos.risk.snapshot import RiskLimits
 from taos.skills.drafts import DraftError, file_sha256, skill_path
 from taos.skills.loader import SKILL_FILE, Strategy, StrategyError, parse_strategy
+from taos.skills.regime import uses_funding
 from taos.skills.runner import FETCH_FACTOR
 from taos.skills.schedule import Cron, CronError
 from taos.skills.schema import EventSignal, Regime
@@ -76,7 +77,25 @@ def dry_run(strategy: Strategy, config: TaosConfig) -> list[str]:
         # Runner menolak startup bila venue profil tidak ada di `venues` (re-review #97, M1).
         problems.append(f"venues {', '.join(spec.venues)} do not include this profile's venue")
     problems.extend(_event_problems(strategy, config))
+    problems.extend(_funding_problems(strategy, config))
     return problems
+
+
+def _funding_problems(strategy: Strategy, config: TaosConfig) -> list[str]:
+    """Funding hanya ada di perps: ditolak di profil spot, bukan diabaikan diam-diam (strategi
+    akan jalan tanpa filter yang diyakini operator)."""
+    if not uses_funding(strategy.spec.signals):
+        return []
+    perp = any(
+        (venue := config.venues.get(name)) is not None and venue.market == "perp"
+        for name in config.risk.allowlist
+    )
+    if perp:
+        return []
+    return [
+        "regime funding_max_pct_hour needs a perp venue on the profile allowlist"
+        " (spot has no funding)"
+    ]
 
 
 def _event_problems(strategy: Strategy, config: TaosConfig) -> list[str]:
@@ -112,6 +131,12 @@ def explain(strategy: Strategy) -> list[str]:
         notes.append(
             "regime: deterministic filter on closed candles; it is backtested and only limits"
             " which side may open, never exits"
+        )
+    if uses_funding(signals):
+        notes.append(
+            "regime funding: long is forbidden above funding_max_pct_hour and short below its"
+            " negative; without funding data no side opens (fail-closed). Perps only, and not"
+            " backtestable (no historical funding): judge it in paper/live forward tests"
         )
     for signal in signals:
         if isinstance(signal, EventSignal):

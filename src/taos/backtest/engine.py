@@ -46,6 +46,7 @@ from taos.risk.killswitch import KillSwitchStore
 from taos.risk.snapshot import RiskLimits
 from taos.runtime import RuntimeConfigError, paper_native_stop, paper_venue_name
 from taos.skills.loader import Strategy
+from taos.skills.regime import uses_funding
 from taos.skills.runner import CLOSE_MARGIN, StrategyRunner
 from taos.skills.schema import EventSignal, is_filter
 from taos.venues.base import VenueCapabilities
@@ -423,6 +424,11 @@ class _Simulation:
                 )
         if isinstance(self._venue, PaperPerpVenue):
             warnings.append("perps: historical funding is not simulated (charged 0)")
+        if uses_funding(self._strategy.spec.signals):
+            warnings.append(
+                "regime funding_max_pct_hour: historical funding is unavailable in backtests, so"
+                " no side may open (fail-closed); judge this filter in paper/live forward tests"
+            )
         chain = self._config.venues[self._name].chain
         if chain is not None:
             # Quote DEX historis tidak tersedia: Jupiter tidak menyimpannya, dan QuoterV2 hanya

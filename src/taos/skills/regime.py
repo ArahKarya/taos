@@ -10,6 +10,11 @@ keluar. Komponen yang diisi digabung dengan irisan:
 - range vs tren: efficiency ratio Kaufman |close_t - close_{t-n}| / jumlah |perubahan| atas
   `er_period` candle harus >= `er_min`; di bawahnya pasar dianggap range = tidak ada sisi.
 
+- funding (perps): rate funding per jam (pecahan, dari venue) dalam persen. Di atas
+  `funding_max_pct_hour` long dilarang (long membayar terlalu mahal); di bawah minus batas short
+  dilarang. Funding tidak tersedia = tidak ada sisi (fail-closed). Nilainya DIBERIKAN pemanggil,
+  bukan dibaca di sini, sehingga runner live dan backtest memakai fungsi yang sama.
+
 Semua hitungan memakai `Decimal`. Data kurang = tidak ada sisi (fail-closed). Fungsi murni: hanya
 candle yang diberikan yang dibaca, sehingga backtest dan paper melihat hal yang sama (FR-SKL-06).
 """
@@ -38,13 +43,22 @@ class RegimeReading:
     rationale: str
 
 
-def evaluate_regime(spec: Regime, candles: Sequence[Candle]) -> RegimeReading:
+def uses_funding(signals: Sequence[object]) -> bool:
+    """Apakah ada filter regime dengan komponen funding (hanya valid di venue perps)."""
+    return any(isinstance(s, Regime) and s.funding_max_pct_hour is not None for s in signals)
+
+
+def evaluate_regime(
+    spec: Regime, candles: Sequence[Candle], funding: Decimal | None = None
+) -> RegimeReading:
+    """`funding` = rate per jam sebagai pecahan (0.0001 = 0,01 %/jam); None = tidak tersedia."""
     allowed = BOTH
     reasons: list[str] = []
     checks: tuple[Callable[[Regime, Sequence[Candle]], _Part | None], ...] = (
         _trend,
         _volatility,
         _efficiency,
+        lambda s, _c: _funding(s, funding),
     )
     for check in checks:
         part = check(spec, candles)
@@ -117,6 +131,24 @@ def _efficiency(spec: Regime, candles: Sequence[Candle]) -> _Part | None:
     if ratio >= spec.er_min:
         return BOTH, f"{label} trending"
     return NONE, f"{label} ranging"
+
+
+def _funding(spec: Regime, funding: Decimal | None) -> _Part | None:
+    limit = spec.funding_max_pct_hour
+    if limit is None:
+        return None
+    if funding is None:
+        return NONE, "funding unavailable (no side may open)"
+    pct = funding * _HUNDRED
+    label = f"funding {_fmt(pct)}%/h"
+    allowed = BOTH
+    if pct > limit:
+        allowed = allowed - {"long"}
+    if pct < -limit:
+        allowed = allowed - {"short"}
+    if allowed == BOTH:
+        return BOTH, f"{label} within +-{_fmt(limit)}"
+    return allowed, f"{label} outside +-{_fmt(limit)}"
 
 
 def _fmt(value: Decimal) -> str:
