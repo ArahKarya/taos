@@ -1,0 +1,40 @@
+/*
+ * REV / REG screens. Review reuses the Monitor grid (4 / 2 / 1 columns, every row full). The
+ * regime cards use auto-fit: tracks that would stay empty collapse, so a short allowlist never
+ * leaves blank columns, and a phone gets one column. Colours are theme tokens only.
+ */
+.reg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 34ch), 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+}
+.reg-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3lh;
+  min-width: 0;
+  padding: 0.5lh 1ch;
+  background: var(--bg);
+}
+.reg-card[data-blocked="true"] {
+  box-shadow: inset 2px 0 0 var(--warn-text);
+}
+.reg-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 2ch;
+}
+.reg-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.1lh 2ch;
+}
+.reg-metric {
+  display: flex;
+  justify-content: space-between;
+  gap: 1ch;
+  min-width: 0;
+}

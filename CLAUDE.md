@@ -60,6 +60,7 @@ uv run python scripts/audit_deps.py      # pip-audit atas uv.lock (FR-SEC-06); o
 | `risk/ oms/ venues/ marketdata/ eval/` | Risk Engine R1–R19, OMS + stop guardian, venue, data, evaluasi | F2–F3 |
 | `scheduler/ gateway/` | penjadwal, Telegram | F4 |
 | `memory/ skills/ agents/` | memori, strategi komposabel, sub-agent | F5 |
+| `review/` | tinjauan trade tertutup + bacaan regime pasar (hanya baca; `/trade_review`, `/market_regime`, dashboard REV/REG) | - |
 | `pipeline/` | papan tugas multi-agent (DAG, lease, pemutus sirkuit), hanya usulan | F8 |
 
 ## Gaya

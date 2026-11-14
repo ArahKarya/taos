@@ -32,7 +32,7 @@ def _with(**changes: Any) -> dict[str, Any]:
 
 
 def test_good_reading_passes_through() -> None:
-    cleaned = _clean(copy.deepcopy(GOOD), "1h")
+    cleaned: dict[str, Any] = _clean(copy.deepcopy(GOOD), "1h")
     assert cleaned["symbols"][0]["allowed"] == ["long"]
 
 
@@ -53,7 +53,7 @@ def test_garbage_from_the_daemon_is_refused(bad: dict[str, Any]) -> None:
 
 
 def test_free_text_rationale_is_dropped_not_forwarded() -> None:
-    cleaned = _clean(_with(rationale="<img src=x onerror=1> secret"), "1h")
+    cleaned: dict[str, Any] = _clean(_with(rationale="<img src=x onerror=1> secret"), "1h")
     assert cleaned["symbols"][0]["rationale"] is None
 
 
