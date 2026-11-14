@@ -1,6 +1,7 @@
 import { s } from "../i18n";
+import { mon } from "../i18n/monitor";
 
-export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs";
+export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs" | "monitor";
 
 export interface ViewDef {
   id: ViewId;
@@ -26,6 +27,8 @@ export const VIEWS: readonly ViewDef[] = [
   { id: "settings", label: s.nav.settings, key: "8", letter: "e", path: "/pengaturan", perProfile: true, soon: false },
   { id: "audit", label: s.nav.audit, key: "9", letter: "u", path: "/audit", perProfile: true, soon: false },
   { id: "logs", label: s.nav.logs, key: "0", letter: "l", path: "/log", perProfile: true, soon: false },
+  // Monitor Live: no digit left, so `m` (also `g m`) is both its hotkey and its mnemonic.
+  { id: "monitor", label: mon.nav, key: "m", letter: "m", path: "/monitor", perProfile: true, soon: false },
 ];
 
 export function viewHref(view: ViewDef, profile: string | null): string {

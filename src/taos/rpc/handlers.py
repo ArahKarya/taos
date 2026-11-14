@@ -19,9 +19,10 @@ from taos.risk.snapshot import KillMode
 from taos.rpc import reads
 from taos.runtime import TradingRuntime
 
-# `market` dan `candles`: baca-saja untuk dashboard (U1), tanpa I/O jaringan (rpc/reads.py).
+# `market`, `candles`, `activity`: baca-saja untuk dashboard (U1, Monitor Live), tanpa I/O
+# jaringan (rpc/reads.py).
 METHODS = (
-    "status", "positions", "pnl", "why", "market", "candles",
+    "status", "positions", "pnl", "why", "market", "candles", "activity",
     "kill", "panic", "resume", "reconcile",
 )  # fmt: skip
 _PERIODS = {"today": None, "7d": timedelta(days=7), "30d": timedelta(days=30), "all": None}
@@ -113,6 +114,9 @@ class DaemonControl:
 
     def candles(self, params: dict[str, object]) -> dict[str, object]:
         return reads.candles(self._runtime, params, lambda: datetime.now(UTC))
+
+    def activity(self, params: dict[str, object]) -> dict[str, object]:
+        return reads.activity(params)
 
     # --- kendali darurat -------------------------------------------------------------------
 

@@ -33,6 +33,7 @@ from taos.marketdata.hyperliquid_public import DEFAULT_BASE_URL as HL_BASE_URL
 from taos.marketdata.hyperliquid_public import HyperliquidPublicSource
 from taos.marketdata.indicators import atr
 from taos.marketdata.source import MarketDataError, MarketDataSource, timeframe_delta
+from taos.obs import activity
 from taos.oms.clock_drift import ClockDriftMonitor, server_clock_of
 from taos.oms.costs import LlmCostLedger
 from taos.oms.guardian import StopGuardian
@@ -115,7 +116,7 @@ class LiveMarket:
     def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
         """Untuk tool `market`: candle terbaru dari sumber; yang tertutup disimpan ke cache."""
         try:
-            candles = self._source.candles(symbol, timeframe, limit=limit)
+            candles = self._fetch(symbol, timeframe, limit)
         except MarketDataError as exc:
             raise ValueError(f"candles for {symbol} unavailable: {exc}") from None
         if self._cache is not None:
@@ -142,6 +143,14 @@ class LiveMarket:
             rows = self._cache.candles(self._source.venue, symbol, timeframe, start, end)
         return [c for c in rows if c.closed and c.open_time + step <= end][-count:]
 
+    def _fetch(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
+        """Satu pengambilan candle dari sumber = satu span `data` di Monitor Live."""
+        with activity.span("data", "candles", symbol=symbol, timeframe=timeframe,
+                           venue=self._source.venue) as span:  # fmt: skip
+            candles = self._source.candles(symbol, timeframe, limit=limit)
+            span.note(count=len(candles))
+        return candles
+
     def atr(self, symbol: str) -> Decimal | None:
         now = self._clock()
         cached = self._atr.get(symbol)
@@ -153,7 +162,7 @@ class LiveMarket:
 
     def _compute_atr(self, symbol: str) -> Decimal | None:
         try:
-            candles = self._source.candles(symbol, ATR_TIMEFRAME, limit=ATR_PERIOD * 3)
+            candles = self._fetch(symbol, ATR_TIMEFRAME, ATR_PERIOD * 3)
         except MarketDataError as exc:
             _log.warning("candles for %s unavailable: %s", symbol, exc)
             return None

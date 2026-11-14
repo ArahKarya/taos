@@ -17,6 +17,7 @@ from typing import Literal, Protocol
 from taos.domain.rounding import floor_to_step, round_price
 from taos.domain.types import Candle, OrderIntent, PriceQuote
 from taos.marketdata.source import TIMEFRAMES
+from taos.obs import activity
 from taos.oms.journal import SignalRecord
 from taos.oms.oms import Oms
 from taos.skills.events import EventProvider, EventRequest, event_outcome
@@ -297,12 +298,20 @@ class StrategyRunner:
     ) -> list[StepResult]:
         results: list[StepResult] = []
         for symbol in strategy.spec.symbols:
+            span = activity.start("strategy", strategy.spec.name, symbol=symbol,
+                                  timeframe=strategy.spec.timeframe)  # fmt: skip
+            error: str | None = None
             try:
-                results.append(self._run_symbol(strategy, strategy_id, symbol, now))
+                result = self._run_symbol(strategy, strategy_id, symbol, now)
             except Exception as exc:
                 # Satu simbol yang error tidak menghentikan simbol/strategi lain.
                 _log.exception("strategy %s on %s failed", strategy.spec.name, symbol)
-                results.append(StepResult(strategy.spec.name, symbol, "error", type(exc).__name__))
+                error = type(exc).__name__
+                result = StepResult(strategy.spec.name, symbol, "error", error)
+            # Status = kode langkah (no_signal, entered, ...); `detail` teks bebas TIDAK pernah
+            # dikirim (review L): error hanya nama tipe exception.
+            activity.end(span, result.status, error=error)
+            results.append(result)
         return results
 
     def _run_symbol(

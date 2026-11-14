@@ -8,6 +8,8 @@
 @import "./u4strategy.css" layer(components);
 @import "./u5.css" layer(components);
 @import "./a1.css" layer(components);
+@import "./term.css" layer(components);
+@import "./monitor.css" layer(components);
 
 @theme {
   --font-mono: "TAOS Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;

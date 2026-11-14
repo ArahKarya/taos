@@ -1,0 +1,187 @@
+/*
+ * Terminal-style overview: header with command bar and profile tabs, ticker strip, numbered
+ * panels with an amber header bar, function-key footer. Colours come only from the theme tokens
+ * (themes.css), so amber/green/paper and the red live header keep their checked contrast.
+ */
+
+/* ---------- header ---------- */
+.term-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35lh 2ch;
+  padding: 0.35lh 1ch;
+}
+.term-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.2em;
+  height: 2.2em;
+  border: 2px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--pri);
+  font-weight: 800;
+}
+.term-cmd {
+  flex: 1 1 32ch;
+  min-width: 0;
+  margin: 0;
+}
+.term-cmd-label {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 1ch;
+  background: var(--pri);
+  color: var(--pri-ink);
+  font-weight: 800;
+}
+.term-cmd-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2lh;
+  padding: 0 1ch;
+  font: inherit;
+  color: var(--pri);
+  background: var(--bg);
+  border: 1px solid var(--pri);
+  border-radius: 0;
+  text-transform: uppercase;
+}
+.term-cmd-input::placeholder {
+  color: var(--muted);
+}
+.term-cmd-input:focus-visible {
+  outline-offset: -3px;
+}
+.term-cmd-go {
+  padding: 0 1.5ch;
+  font: inherit;
+  font-weight: 800;
+  color: var(--pri-ink);
+  background: var(--profit);
+  border: 0;
+  cursor: pointer;
+}
+.term-cmd-msg {
+  margin: 0.15lh 0 0;
+  color: var(--warn-text);
+}
+.term-tab {
+  min-height: 2lh;
+  padding: 0 1ch;
+  font: inherit;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.term-tab:hover {
+  border-color: var(--pri);
+  color: var(--bright);
+}
+.term-tab-on,
+.term-tab-on:hover {
+  background: var(--pri);
+  border-color: var(--pri);
+  color: var(--pri-ink);
+  font-weight: 800;
+}
+
+/* ---------- ticker: scrolls inside itself, never the page ---------- */
+/* position: relative makes the ticker the containing block of its sr-only (absolute) texts, so
+   they are clipped with the rest instead of widening the page. Same for .term-scroll. */
+.term-ticker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 3ch;
+  overflow-x: auto;
+  white-space: nowrap;
+  padding: 0.2lh 1ch;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  scrollbar-width: thin;
+}
+.statusline[data-mode="live"] .term-ticker {
+  background: transparent;
+  border-top-color: rgb(255 255 255 / 0.4);
+}
+
+/* ---------- panels ---------- */
+.term-grid {
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+}
+.term-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--bg);
+  outline: none;
+}
+.term-panel:focus,
+.term-panel:focus-visible {
+  outline: 2px solid var(--pri);
+  outline-offset: -2px;
+}
+.term-panel-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 1ch;
+  padding: 0.1lh 1ch;
+  background: var(--pri);
+  color: var(--pri-ink);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+}
+.term-panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4lh;
+  padding: 0.5lh 1ch;
+  min-width: 0;
+}
+.term-rows {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.1lh;
+}
+.term-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 2ch;
+}
+.term-scroll {
+  position: relative;
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0 -1ch;
+}
+.term-tbl th,
+.term-tbl td {
+  padding: 0.15lh 1ch;
+}
+.term-tbl tbody tr {
+  border-top: 1px solid var(--line);
+}
+
+/* ---------- footer ---------- */
+.term-fkey {
+  min-height: 2lh;
+  padding: 0 1ch;
+  font: inherit;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.term-fkey:hover {
+  border-color: var(--pri);
+  color: var(--bright);
+}

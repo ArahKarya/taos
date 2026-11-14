@@ -11,6 +11,8 @@ export interface KeyActions {
   rail: () => void;
   /** Shift+K: kill switch confirmation for the current profile. */
   kill: () => void;
+  /** F1..F10 ("F1"): overview panels, backtest, log. Ignored while typing, like every key here. */
+  fkey: (key: string) => void;
 }
 
 export function isTypingTarget(el: EventTarget | null): boolean {
@@ -62,9 +64,16 @@ function dispatch(key: string, a: KeyActions, startG: () => void): boolean {
     a.view(key);
     return true;
   }
+  if (/^F([1-9]|10)$/.test(key)) {
+    a.fkey(key);
+    return true;
+  }
   switch (key) {
     case "g":
       startG();
+      return true;
+    case "m": // Monitor Live (no digit left)
+      a.goto("m");
       return true;
     case "?":
       a.help();

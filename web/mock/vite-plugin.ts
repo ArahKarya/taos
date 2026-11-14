@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Connect, Plugin } from "vite";
-import { handleMock, logStreamTick, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
+import { activityStream, handleMock, logStreamTick, scenarioOf, sessionProfiles, streamOverviews, type MockRequest } from "./handler";
 
 const CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -44,7 +44,8 @@ function stream(req: IncomingMessage, res: ServerResponse): void {
   }
   const params = new URL(req.url ?? "/", "http://mock.local").searchParams;
   const logs = params.get("logs");
-  if (logs !== null && !visible.has(logs)) {
+  const activity = params.get("activity");
+  if ((logs !== null && !visible.has(logs)) || (activity !== null && !visible.has(activity))) {
     res.writeHead(404, { "Content-Type": "application/json" }).end('{"ok":false,"error":{"code":"not_found","message":"not found"}}');
     return;
   }
@@ -57,16 +58,24 @@ function stream(req: IncomingMessage, res: ServerResponse): void {
   res.write("retry: 5000\n\n");
   send("hello", { profiles: [...visible], interval_s: 3, heartbeat_s: 15, max_duration_s: 900, logs });
   const logTick = logs === null ? null : logStreamTick(logs, { level: params.get("level"), source: params.get("source"), q: params.get("q") });
+  const activityTick = activity === null ? null : activityStream(activity);
   const tick = () => {
     for (const ev of streamOverviews(visible)) send("overview", ev);
     const ev = logTick?.();
     if (ev && ev.lines.length > 0) send("log", ev);
   };
+  const liveTick = () => {
+    const ev = activityTick?.();
+    if (ev) send("activity", ev);
+  };
   tick();
+  liveTick();
   const overviewTimer = setInterval(tick, 3000);
+  const activityTimer = activityTick ? setInterval(liveTick, 2000) : null;
   const heartbeat = setInterval(() => send("heartbeat", { server_time: new Date().toISOString() }), 15_000);
   req.on("close", () => {
     clearInterval(overviewTimer);
+    if (activityTimer) clearInterval(activityTimer);
     clearInterval(heartbeat);
   });
 }

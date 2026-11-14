@@ -16,6 +16,7 @@ from taos import __version__
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, profile_paths
 from taos.dashboard import (
+    api_activity,
     api_agent,
     api_audit,
     api_autopilot,
@@ -84,6 +85,8 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "promotion": api_u5.promotion,
     # A1 (B66)
     "autopilot": lambda ctx, _app: api_autopilot.autopilot(ctx),
+    # Monitor Live: cincin aktivitas daemon (socket UI) + jadwal berikutnya (state.db)
+    "activity": lambda ctx, app: api_activity.activity(ctx, app.daemon),
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.
@@ -309,6 +312,18 @@ def stream_log_tail(
         raise NOT_FOUND
     files = open_files(name, now=app.clock(), query=Query(query))
     return name, LogTail.start(files.paths.logs, api_logs.log_filter(files.query))
+
+
+def stream_activity(
+    app: "DashboardApp", query: Mapping[str, Sequence[str]], profiles: Sequence[str]
+) -> str | None:
+    """`/stream?activity=<p>` (Monitor Live): profil tak terlihat = 404 SEBELUM stream dibuka."""
+    found = query.get("activity")
+    if not found:
+        return None
+    if found[0] not in visible(app, profiles):
+        raise NOT_FOUND
+    return found[0]
 
 
 def handle_get(  # noqa: PLR0913 - konteks permintaan, peer/port keyword-only

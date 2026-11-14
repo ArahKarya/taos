@@ -25,7 +25,7 @@ from taos.domain.types import (
     Position,
     VenueAck,
 )
-from taos.oms import closing
+from taos.oms import closing, marks
 from taos.oms.ids import client_order_id
 from taos.oms.journal import WIB, OmsJournal, OrderRecord
 from taos.oms.loss_limits import enforce_loss_limits
@@ -135,11 +135,12 @@ class Oms:
         with self._lock:
             decision, snapshot, gapped = self._decide(intent, role)
             order_id, cid = self._record(intent, decision, snapshot, role)
+            marks.decision(intent, decision, role)
             if not gapped:  # penolakan gerbang proteksi tidak memulai cooldown (review #124)
                 self._after_decision(decision, self._clock())
             if order_id is None or cid is None:
                 return SubmitResult(decision, reason=decision.reason)
-            status = self._send(order_id, cid, intent)
+            status = marks.sent(intent, role, lambda: self._send(order_id, cid, intent))
             self.sync()
             current = self.journal.order(order_id)
             final = current.status if current else status

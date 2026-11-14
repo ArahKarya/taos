@@ -37,7 +37,7 @@ def test_web_actions_follow_daemon_config(config: str, offered: bool) -> None:
         runtime.close()
 
     assert ("ui.action" in hello["methods"]) is offered
-    assert {"market", "candles", "ui.hello"} <= set(hello["methods"])
+    assert {"market", "candles", "activity", "ui.hello"} <= set(hello["methods"])
     assert any("Web actions on" in line for line in lines) is offered
     if offered:
         assert hello["chat"] == {"available": False, "reason": "chat_unavailable"}

@@ -41,7 +41,7 @@ from taos.dashboard.httpresp import (
     text,
 )
 from taos.dashboard.render import render_page, session_expired_page, summary_json
-from taos.dashboard.stream import StreamSession, busy_body
+from taos.dashboard.stream import ActivityFeed, StreamSession, busy_body
 from taos.obs.logging import redact
 
 __all__ = ["DashboardApp", "DashboardHandler", "make_server"]
@@ -348,6 +348,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return
         try:
             log_tail = api.stream_log_tail(self.app, parse_qs(query), credentials.profiles)
+            activity = api.stream_activity(self.app, parse_qs(query), credentials.profiles)
         except ApiError as exc:
             self._send(api_error(exc), head=False)
             return
@@ -365,6 +366,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             closing=server.closing,
             gone=lambda: client_gone(self.connection),
             log_tail=log_tail,
+            activity=ActivityFeed(activity) if activity is not None else None,
         )
         with contextlib.suppress(OSError, ValueError):  # klien pergi / lambat: stream selesai
             session.run()

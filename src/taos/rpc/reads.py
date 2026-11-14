@@ -1,4 +1,5 @@
-"""Metode RPC baca-saja untuk dashboard (U1, B58): quote feed dan candle dari cache daemon.
+"""Metode RPC baca-saja untuk dashboard (U1, B58): quote feed, candle dari cache daemon, dan
+cincin aktivitas (Monitor Live).
 
 Keduanya tanpa I/O jaringan: `market` menyalin quote terakhir yang sudah dipegang feed, `candles`
 hanya membaca `market.duckdb` (candle TERTUTUP yang sudah diambil daemon untuk strategi/ATR).
@@ -8,9 +9,12 @@ Dashboard tidak pernah membuat daemon meminta data ke bursa.
 from collections.abc import Callable
 from datetime import UTC, datetime
 from decimal import Decimal
+from typing import cast
 
 from taos.domain.types import Candle, PriceQuote
 from taos.marketdata.source import TIMEFRAMES, timeframe_delta
+from taos.obs.activity import MAX_LIMIT as MAX_ACTIVITY
+from taos.obs.activity import code, recorder
 from taos.runtime import TradingRuntime
 
 MAX_CANDLES = 1000
@@ -115,3 +119,20 @@ def _candle(c: Candle) -> dict[str, object]:
         "open_time": c.open_time, "open": _plain(c.open), "high": _plain(c.high),
         "low": _plain(c.low), "close": _plain(c.close), "volume": _plain(c.volume),
     }  # fmt: skip
+
+
+def activity(params: dict[str, object]) -> dict[str, object]:
+    """Monitor Live: potongan cincin aktivitas proses ini (memori saja, tanpa I/O).
+
+    `after` = seq terakhir yang sudah dipegang pembaca; `boot` = boot pembaca itu (lain = reset).
+    """
+    after = params.get("after")
+    if after is not None and (isinstance(after, bool) or not isinstance(after, int) or after < 0):
+        raise ValueError("after must be a non-negative integer")
+    limit = params.get("limit", 100)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_ACTIVITY:
+        raise ValueError(f"limit must be an integer 1..{MAX_ACTIVITY}")
+    boot = params.get("boot")
+    if boot is not None and code(boot) is None:
+        raise ValueError("boot must be a short code")
+    return recorder().snapshot(after=after, limit=limit, boot=cast("str | None", boot))
