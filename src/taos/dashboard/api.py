@@ -25,6 +25,7 @@ from taos.dashboard import (
     api_logs,
     api_overview,
     api_research,
+    api_review,
     api_series,
     api_settings,
     api_significance,
@@ -87,6 +88,8 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "autopilot": lambda ctx, _app: api_autopilot.autopilot(ctx),
     # Monitor Live: cincin aktivitas daemon (socket UI) + jadwal berikutnya (state.db)
     "activity": lambda ctx, app: api_activity.activity(ctx, app.daemon),
+    # Tinjauan operator (hanya baca): ledger trades + regime pasar dari daemon
+    "trade-review": lambda ctx, _app: api_review.trade_review(ctx),
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.
@@ -215,6 +218,8 @@ def profile_result(
     files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
     if files is not None:
         return files(open_files(name, now=now, query=query))
+    if parts == ("regime",):  # hanya bertanya ke daemon: tidak butuh trades.db atau config
+        return api_review.regime(open_files(name, now=now, query=query), app.daemon)
     if api_u4.is_u4_route(parts):  # U4b (B62): editor strategi
         with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
             return api_u4.route(ctx, parts)
@@ -250,6 +255,8 @@ def _dispatch(  # noqa: PLR0913, PLR0917 - konteks permintaan
         else:
             if route == ("promotion",):
                 _limit_promotion_reads(app, peer)
+            elif route == ("regime",):
+                _limit_regime_reads(app, peer)
             elif len(route) == 3 and route[0] == "strategies" and route[2] == "significance":
                 _limit_significance_reads(app, peer)
             data, meta = profile_result(app, parts[1], route, query, now)
@@ -262,6 +269,14 @@ def _limit_promotion_reads(app: "DashboardApp", peer: str) -> None:
     retry = app.limiter.allow(f"promotion-read:{peer}", "promotion_read")
     if retry is not None:
         raise ApiError(429, "rate_limited", "too many promotion checklist reads",
+                       (("Retry-After", str(retry)),))  # fmt: skip
+
+
+def _limit_regime_reads(app: "DashboardApp", peer: str) -> None:
+    """Tiap kunci cache baru = daemon mengambil candle dari bursa untuk semua simbol allowlist."""
+    retry = app.limiter.allow(f"regime-read:{peer}", "regime_read")
+    if retry is not None:
+        raise ApiError(429, "rate_limited", "too many regime reads",
                        (("Retry-After", str(retry)),))  # fmt: skip
 
 

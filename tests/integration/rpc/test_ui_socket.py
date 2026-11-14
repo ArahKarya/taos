@@ -23,7 +23,17 @@ from taos.runtime import TradingRuntime, build_paper_runtime, profile_lock
 from tests.integration.rpc.test_rpc import _profile
 from tests.integration.test_operator import FakeSource
 
-FORBIDDEN = ("kill", "panic", "resume", "reconcile", "status", "positions", "pnl", "why")
+FORBIDDEN = (
+    "kill",
+    "panic",
+    "resume",
+    "reconcile",
+    "status",
+    "positions",
+    "pnl",
+    "why",
+    "trade_review",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -53,7 +63,7 @@ def test_registry_is_exactly_the_allowlist(runtime: Any) -> None:
     _paths, built = runtime
     registry = ui_handlers(DaemonControl(built))
 
-    assert set(registry) == {"market", "candles", "activity", "ui.hello"}
+    assert set(registry) == {"market", "candles", "activity", "regime", "ui.hello"}
     assert set(registry) <= UI_METHODS
     assert not set(FORBIDDEN) & UI_METHODS
     with pytest.raises(ValueError, match="not a UI action method"):
@@ -89,7 +99,7 @@ def test_hello_and_reads_work(runtime: Any) -> None:
         hello = call(ui_socket_path(paths), "ui.hello")
         market = call(ui_socket_path(paths), "market")
 
-    assert hello["methods"] == ["activity", "candles", "market", "ui.hello"]
+    assert hello["methods"] == ["activity", "candles", "market", "regime", "ui.hello"]
     assert market["venue"] == "paper"
 
 

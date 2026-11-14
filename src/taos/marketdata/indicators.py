@@ -86,6 +86,54 @@ def bollinger(
     return bands
 
 
+def macd(
+    closes: Sequence[Decimal], fast: int = 12, slow: int = 26, signal: int = 9
+) -> list[tuple[Decimal, Decimal, Decimal]]:
+    """(garis MACD, garis sinyal, histogram) per titik lengkap; data kurang = daftar kosong.
+
+    MACD = EMA(fast) - EMA(slow); sinyal = EMA(signal) atas garis MACD. Seri berakhir di close
+    terakhir, jadi panggil hanya dengan close dari candle tertutup.
+    """
+    _check_period(signal)
+    if not 1 <= fast < slow:
+        raise ValueError("macd needs 1 <= fast < slow")
+    fast_ema, slow_ema = ema(closes, fast), ema(closes, slow)
+    offset = len(fast_ema) - len(slow_ema)
+    lines = [f - s for f, s in zip(fast_ema[offset:], slow_ema, strict=True)] if slow_ema else []
+    signals = ema(lines, signal)
+    lines = lines[len(lines) - len(signals) :]
+    return [(m, s, m - s) for m, s in zip(lines, signals, strict=True)]
+
+
+def donchian(candles: Sequence[Candle], period: int) -> list[tuple[Decimal, Decimal]]:
+    """(high tertinggi, low terendah) atas `period` candle yang berakhir di tiap titik."""
+    _check_period(period)
+    return [
+        (
+            max(c.high for c in candles[i - period : i]),
+            min(c.low for c in candles[i - period : i]),
+        )
+        for i in range(period, len(candles) + 1)
+    ]
+
+
+def return_stdev(closes: Sequence[Decimal], period: int) -> list[Decimal]:
+    """Simpangan baku populasi return sederhana atas `period` return terakhir di tiap titik.
+
+    Harga non-positif ditolak: return tidak terdefinisi dan data seperti itu rusak (fail-closed).
+    """
+    _check_period(period)
+    if any(v <= 0 for v in closes):
+        raise ValueError("closes must be positive")
+    returns = [b / a - 1 for a, b in pairwise(closes)]
+    result: list[Decimal] = []
+    for i in range(period, len(returns) + 1):
+        window = returns[i - period : i]
+        mean = sum(window, _ZERO) / period
+        result.append((sum(((r - mean) ** 2 for r in window), _ZERO) / period).sqrt())
+    return result
+
+
 def vwap(candles: Sequence[Candle]) -> Decimal | None:
     volume = sum((c.volume for c in candles), _ZERO)
     if volume == 0:

@@ -39,6 +39,10 @@ REFUSAL_LOG_INTERVAL_S = 60.0
 # `status`/`kill`/`panic` selalu punya slot walau bacaan UI tersendat.
 READ_METHODS = frozenset({"market", "candles", "activity"})
 MAX_READ_HANDLERS = 2
+# `regime` menunggu bursa sampai beberapa detik: satu slot sendiri, tidak mengurangi slot bacaan
+# hidup (market/candles/activity) milik Monitor Live.
+SLOW_READ_METHODS = frozenset({"regime"})
+MAX_SLOW_HANDLERS = 1
 
 Handler = Callable[[dict[str, object]], object]
 
@@ -75,6 +79,7 @@ class RpcServer:
         self._stop = threading.Event()
         self._slots = threading.BoundedSemaphore(self._max_connections)
         self._read_slots = threading.BoundedSemaphore(MAX_READ_HANDLERS)
+        self._slow_slots = threading.BoundedSemaphore(MAX_SLOW_HANDLERS)
         self._workers: set[threading.Thread] = set()
         self._workers_lock = threading.Lock()
         self._allowed_uids = allowed_uids
@@ -182,7 +187,9 @@ class RpcServer:
             if handler is None:
                 raise ProtocolError(f"unknown method {method!r}")
             if method in READ_METHODS:
-                return self._limited(handler, params)
+                return self._limited(handler, params, self._read_slots)
+            if method in SLOW_READ_METHODS:
+                return self._limited(handler, params, self._slow_slots)
             return {"ok": True, "result": handler(params)}
         except (ProtocolError, ValueError) as exc:
             return {"ok": False, "error": str(exc)}
@@ -190,13 +197,16 @@ class RpcServer:
             _log.exception("rpc handler failed")
             return {"ok": False, "error": "internal error; see the daemon log"}
 
-    def _limited(self, handler: Handler, params: dict[str, object]) -> dict[str, object]:
-        if not self._read_slots.acquire(blocking=False):
+    @staticmethod
+    def _limited(
+        handler: Handler, params: dict[str, object], slots: threading.BoundedSemaphore
+    ) -> dict[str, object]:
+        if not slots.acquire(blocking=False):
             return {"ok": False, "error": "daemon busy (read limit); try again"}
         try:
             return {"ok": True, "result": handler(params)}
         finally:
-            self._read_slots.release()
+            slots.release()
 
     @staticmethod
     def _reply(conn: socket.socket, message: dict[str, object]) -> None:

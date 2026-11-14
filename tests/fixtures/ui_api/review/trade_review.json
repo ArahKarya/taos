@@ -1,0 +1,82 @@
+{
+  "ok": true,
+  "data": {
+    "count": 3,
+    "window": 50,
+    "summary": {
+      "wins": 2,
+      "losses": 1,
+      "win_rate_pct": "66.66666667",
+      "total_pnl": "8",
+      "expectancy": "2.66666667",
+      "profit_factor": "2.6",
+      "avg_win": "6.5",
+      "avg_loss": "-5",
+      "avg_r": "0.5",
+      "avg_hold_s": 4200,
+      "worst": {
+        "id": "t2",
+        "symbol": "BTC/USDT",
+        "strategy": "ema-trend",
+        "pnl": "-5"
+      },
+      "best": {
+        "id": "t1",
+        "symbol": "BTC/USDT",
+        "strategy": "ema-trend",
+        "pnl": "10"
+      },
+      "max_win_streak": 1,
+      "max_loss_streak": 1,
+      "current_streak": 1
+    },
+    "by_strategy": [
+      {
+        "name": "ema-trend",
+        "count": 2,
+        "wins": 1,
+        "win_rate_pct": "50",
+        "total_pnl": "5",
+        "expectancy": "2.5"
+      }
+    ],
+    "trades": [
+      {
+        "id": "t3",
+        "symbol": "BTC/USDT",
+        "strategy": "rsi-bounce",
+        "side": "long",
+        "qty": "1",
+        "entry_price": "100",
+        "exit_price": "103",
+        "stop": null,
+        "opened_at": "2026-11-10T14:40:00Z",
+        "closed_at": "2026-11-10T15:40:00Z",
+        "hold_s": 3600,
+        "pnl": "3",
+        "r_multiple": null,
+        "exit_reason": "close_agent"
+      },
+      {
+        "id": "t2",
+        "symbol": "BTC/USDT",
+        "strategy": "ema-trend",
+        "side": "long",
+        "qty": "1",
+        "entry_price": "100",
+        "exit_price": "95",
+        "stop": "95",
+        "opened_at": "2026-11-10T11:20:00Z",
+        "closed_at": "2026-11-10T12:20:00Z",
+        "hold_s": 3600,
+        "pnl": "-5",
+        "r_multiple": "-1",
+        "exit_reason": "stop"
+      }
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

@@ -12,6 +12,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
+from taos.autopilot.overfit_gate import evidence_block, thresholds
 from taos.autopilot.validator import Facts, StrategyView, dev_unlimited
 from taos.config.schema import RiskConfig
 
@@ -27,7 +28,8 @@ RISK_FIELDS = ("max_order_pct", "max_risk_per_trade_pct", "daily_loss_pct", "max
                "max_asset_exposure_pct", "max_gross_exposure_pct", "max_leverage")  # fmt: skip
 SIG_KEYS = ("status", "episodes", "trades", "p_adjusted", "observed_pct", "random_median_pct")
 SUMMARY_KEYS = ("net_return_pct", "max_drawdown_pct", "sharpe", "trades", "win_rate_pct",
-                "significance_status", "p_adjusted", "signals", "rejected")  # fmt: skip
+                "significance_status", "p_adjusted", "signals", "rejected", "overfit_trades",
+                "dsr_probability", "mc_p95_drawdown_pct", "mc_prob_loss_pct")  # fmt: skip
 MAX_DESCRIPTION = 300
 
 
@@ -160,6 +162,10 @@ def build_evidence(
             item["journal"] = dict(found.journal)
             item["live_significance"] = significance_block(found.live)
             item["backtests"] = dict(found.backtests)
+        item["overfit_check"] = evidence_block(
+            facts.overfit.get(name), blocking=facts.real_money, now=facts.now,
+            min_fee_bps=facts.min_fee_bps, min_slippage_bps=facts.min_slippage_bps,
+        )  # fmt: skip
         last = facts.last_change.get(name)
         item["last_change_at"] = None if last is None else iso(last)
         strategies.append(item)
@@ -176,6 +182,7 @@ def build_evidence(
             "dev_mode": dev_unlimited(facts),
             "backtest_slot_free": not facts.backtest_busy,
             "backtest_available": facts.backtest_available,
+            "overfit_gate_read_only": thresholds(),
         },
         "strategies": strategies,
         "previous_decisions": [previous_row(d, frozenset(facts.strategies)) for d in previous],
@@ -197,7 +204,11 @@ CODES = frozenset({
     "agent_strategy_paper_only", "no_evidence", "not_allowlisted", "bad_params", "invalid_spec",
     "unknown_path", "not_numeric", "sizing_up", "stop_up", "no_change", "change_too_large",
     "below_floor", "outside_baseline", "bad_mode", "bad_days", "backtest_quota", "bad_grid",
-    "hold", "changed_since_review", "health_changed", "cycle_error", "pending_fees",
+    "insufficient_trades", "overfit_unchecked", "overfit_dsr_low", "overfit_drawdown_high",
+    "overfit_stale", "overfit_costs_low",
+    "backtest_failed_recently", "backtest_unavailable", "one_backtest_per_cycle",
+    "backtest_slot_busy", "hold", "changed_since_review", "health_changed", "cycle_error",
+    "pending_fees",
     "equity_unknown", "llm_budget", "llm_error", "health_unknown", "kill_switch",
     "reconciliation", "daily_loss", "drawdown", "cooldown_restart", "autopilot_off",
     "strategy-activate", "strategy-pause", "strategy-save", "backtest", "daemon-restart",

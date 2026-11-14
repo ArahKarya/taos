@@ -18,6 +18,7 @@ from taos.autopilot.gather import Significance
 from taos.autopilot.preconditions import Health
 from taos.autopilot.store import AutopilotStore, sync_state
 from taos.autopilot.view import JOB_NAME
+from taos.backtest.fees import default_fee
 from taos.config.autopilot_schema import AutopilotConfig
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfilePaths
@@ -35,7 +36,7 @@ from taos.oms.costs import LlmCostLedger
 from taos.oms.pnl import PNL_INTERVAL_S
 from taos.oms.reconcile import RECONCILE_MAX_AGE_S
 from taos.promotion.actions import runtime_probes
-from taos.runtime import TradingRuntime
+from taos.runtime import RuntimeConfigError, TradingRuntime
 from taos.scheduler.schedule import Schedule
 from taos.scheduler.service import Job, Scheduler
 from taos.webactions.backtests import BacktestJobs
@@ -176,6 +177,14 @@ def _model(
     return CostRecordingModel(inner, ledger, session_id=f"autopilot:{paths.name}", task="autopilot")
 
 
+def _min_fee(config: TaosConfig) -> Decimal | None:
+    """Fee venue paper profil = lantai biaya bukti anti-overfitting (None bila tak ada venue)."""
+    try:
+        return default_fee(config)[0]
+    except (RuntimeConfigError, KeyError):
+        return None
+
+
 def build_autopilot(
     paths: ProfilePaths,
     config: TaosConfig,
@@ -198,7 +207,7 @@ def build_autopilot(
     deps = CycleDeps(paths, config, store, audit, executor, model,
                      health_probe(paths, config, runtime, parts.clock),
                      _significance(paths, parts.clock), _notify(paths, config),
-                     parts.clock, _file_config(paths))  # fmt: skip
+                     parts.clock, _file_config(paths), _min_fee(config))  # fmt: skip
     schedule = Schedule.parse(f"{config.autopilot.interval_minutes}m")
     return Job(JOB_NAME, schedule, lambda slot: run_cycle(deps, slot))
 

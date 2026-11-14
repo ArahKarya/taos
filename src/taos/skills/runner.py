@@ -34,6 +34,7 @@ from taos.skills.library import (
     stop_price,
 )
 from taos.skills.loader import Strategy
+from taos.skills.regime import uses_funding
 from taos.skills.schedule import Cron
 from taos.skills.schema import EventSignal
 
@@ -180,6 +181,12 @@ class StrategyRunner:
             raise ValueError(f"strategy {spec.name} needs an LLM reviewer (llm_filter)")
         if spec.decision_mode == "llm_full" and self._full_decider is None:
             raise ValueError(f"strategy {spec.name} needs an agent (llm_full)")
+        if uses_funding(spec.signals) and not self._perp():
+            # Funding tidak ada di spot: filter yang tak mungkin bekerja ditolak, bukan diabaikan
+            # diam-diam (strategi akan jalan tanpa filter yang diyakini operator).
+            raise ValueError(
+                f"strategy {spec.name} uses regime funding_max_pct_hour, which needs a perp venue"
+            )
         cron = Cron.parse(spec.schedule)
         with self._oms.lock:  # koneksi journal dibagi dengan thread guardian
             strategy_id = self._oms.journal.ensure_strategy(
@@ -322,8 +329,11 @@ class StrategyRunner:
         closed = _closed(fetched, spec.timeframe, now)
         if len(closed) < spec.lookback:
             return StepResult(spec.name, symbol, "no_data", f"{len(closed)} closed candles")
+        funding = self._funding(symbol) if uses_funding(spec.signals) else None
         scripted = [
-            evaluate_signal(s, closed) for s in spec.signals if not isinstance(s, EventSignal)
+            evaluate_signal(s, closed, funding)
+            for s in spec.signals
+            if not isinstance(s, EventSignal)
         ]
         outcome = self._with_exit_state(strategy, symbol, combine(scripted), closed)
         events = tuple(s for s in spec.signals if isinstance(s, EventSignal))
@@ -348,6 +358,18 @@ class StrategyRunner:
             detail = self._full_decider(strategy, symbol, outcome, signal_id)
             return step.result("delegated", detail)
         return self._enter(step)
+
+    def _funding(self, symbol: str) -> Decimal | None:
+        """Rate funding per jam dari sumber data; gagal atau tak ada = None (regime menutup)."""
+        source = getattr(self._market, "funding_rate", None)
+        if source is None:
+            return None
+        try:
+            rate = source(symbol)
+        except Exception as exc:
+            _log.warning("funding for %s unavailable: %s", symbol, type(exc).__name__)
+            return None
+        return rate if isinstance(rate, Decimal) else None
 
     def _confirm(
         self,
@@ -523,7 +545,9 @@ class StrategyRunner:
             # Stop jual (long) dibulatkan naik, stop beli (short) turun: terpicu lebih awal.
             stop = round_price(raw_stop, rules.tick_size, side="sell" if side == "long" else "buy")
             equity = self._oms.snapshot().equity
-            sized = position_size(spec.sizing, equity=equity, entry=entry, stop=stop, side=side)
+            sized = position_size(
+                spec.sizing, equity=equity, entry=entry, stop=stop, side=side, candles=step.closed
+            )
         except ValueError as exc:
             return str(exc)
         limits = self._oms.limits_for(step.strategy_id).config

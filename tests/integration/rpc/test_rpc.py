@@ -106,6 +106,8 @@ def test_status_round_trip(daemon: Any) -> None:
 def test_only_read_and_emergency_methods_exist() -> None:
     # Aturan #2: tidak ada metode yang mengubah batas risiko, allowlist, config, atau kunci.
     assert set(METHODS) == {
+        "regime",
+        "trade_review",
         "status",
         "positions",
         "pnl",

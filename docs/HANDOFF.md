@@ -86,6 +86,22 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
   (`simulation_config`) + `signals`/`rejected` di ringkasan; #160 run-now (CLI
   `taos autopilot run-now`, tombol dashboard); #161 `autopilot.dev_mode` (ditolak di uang
   sungguhan, juga saat autopilot mati).
+- #167 tampilan terminal Ringkasan + Monitor Live (aktivitas realtime, `MON`).
+- Adopsi konsep everything-claude-trading (hanya README dibaca; kode ditulis sendiri):
+  - **Anti-overfitting**: Deflated Sharpe (`eval/deflated_sharpe.py`) + Monte Carlo trade
+    bootstrap (`eval/monte_carlo.py`) di hasil backtest (`backtest/overfit.py`). Gerbang
+    `autopilot/overfit_gate.py`: **memblokir hanya di uang sungguhan** (walk-forward ≥90 hari,
+    terburuk dari 3 job terakhir, ≥30 trade, DSR ≥0,95, p95 drawdown ≤25%, bukti ≤30 hari, biaya
+    ≥ venue); di testnet/paper hanya advisori di jurnal + bukti LLM (keputusan operator). Lihat
+    `docs/backtest.md`.
+  - **Sinyal baru** `bollinger_reversion`, `donchian_breakout` (turtle, saluran keluar terpisah),
+    `macd_cross` (`skills/schema_extra.py`, `signals_extra.py`); sizing `vol_target`
+    (`skills/sizing_vol.py`, tetap dipotong `max_order_pct` + Risk Engine); komponen regime
+    `funding_max_pct_hour` (perps saja, tanpa data = tidak membuka; backtest tak punya riwayat
+    funding → tidak membuka). Contoh draft di `skills/examples/`.
+  - **Perintah baca-saja** `/trade_review [n]`, `/market_regime [tf]` (Telegram, balasan async)
+    dan layar dashboard `REV`/`REG` (`review/`, RPC UI `regime` dengan cache 30 dtk +
+    tenggat 6 dtk + slot/backoff sendiri).
 
 ## 5. Masalah diketahui / langkah berikutnya
 

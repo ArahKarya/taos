@@ -15,6 +15,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from taos.autopilot.decision import DecisionError, parse_decision
 from taos.autopilot.evidence import build_evidence
@@ -58,6 +59,9 @@ class CycleDeps:
     clock: Callable[[], datetime] = _utcnow
     # Blok `autopilot` di config.yaml sekarang (None = tak terbaca: pakai config yang berjalan).
     file_config: Callable[[], AutopilotConfig | None] = lambda: None
+    # Fee venue paper profil (dari `backtest.fees`, di luar paket autopilot): lantai biaya bukti
+    # anti-overfitting. None = pakai bawaan konservatif `gather.FALLBACK_FEE_BPS`.
+    min_fee_bps: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -148,7 +152,14 @@ def _audit(audit: ActionStore, action: str, key: str, detail: str) -> None:
 
 def _decide(deps: CycleDeps, cycle: str) -> str:
     with _stage("evidence", cycle) as stage:
-        found = gather(deps.paths, deps.config, deps.store, deps.significance, deps.clock())
+        found = gather(
+            deps.paths,
+            deps.config,
+            deps.store,
+            deps.significance,
+            deps.clock(),
+            min_fee_bps=deps.min_fee_bps,
+        )
         evidence = build_evidence(found.facts, deps.config.risk, found.data, found.previous)
         message = user_message(evidence)
         stage.note(count=len(found.facts.strategies))
@@ -260,8 +271,11 @@ def _apply(
         _record(deps, base, "skipped", "autopilot was turned off during the cycle")
         return f"{verdict.action} skipped (autopilot off)", None
     done = deps.executor.run(verdict, f"{cycle}-{index}")
-    _record(deps, base, done.verdict, done.detail)
-    return f"{verdict.action} {verdict.strategy or ''} {done.verdict}".strip(), done
+    # Advisori gerbang overfitting (kode di depan) ikut tercatat di jurnal dan ringkasan.
+    note = verdict.detail
+    _record(deps, base, done.verdict, f"{note}; {done.detail}" if note else done.detail)
+    tail = f" ({note.split(':', 1)[0]} advisory)" if note else ""
+    return f"{verdict.action} {verdict.strategy or ''} {done.verdict}".strip() + tail, done
 
 
 def _record(deps: CycleDeps, base: Decision, verdict: str, detail: str) -> None:

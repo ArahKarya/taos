@@ -73,3 +73,18 @@ def test_explain_warns_when_the_lookback_exceeds_one_fetch() -> None:
     assert "candles" in notes
     assert "1000" in notes
     assert not any("1000" in n for n in explain(strategy("  - { type: regime, trend_ema: 50 }")))
+
+
+FUNDING = "  - { type: regime, funding_max_pct_hour: '0.01' }"
+
+
+def test_funding_regime_is_refused_on_a_spot_profile_and_explained() -> None:
+    problems = dry_run(strategy(FUNDING), config())
+    assert any("funding" in p and "perp" in p for p in problems)
+
+    perp = TaosConfig.model_validate({
+        "venues": {"paper": {"type": "paper", "market": "perp"}},
+        "risk": {"allowlist": {"paper": ["BTC/USDT"]}},
+    })  # fmt: skip
+    assert dry_run(strategy(FUNDING), perp) == []
+    assert "fail-closed" in " ".join(explain(strategy(FUNDING)))

@@ -169,6 +169,7 @@ def test_unsupervised_daemon_records_a_rejected_restart() -> None:
 
 def test_after_the_restart_no_cycle_runs_until_the_next_interval(c: Cycle) -> None:
     _draft(c, "other")
+    c.seed_overfit()
     deps = c.deps(_activate("other"), _activate("other"))
     job = Job(JOB_NAME, Schedule.parse("360m"), lambda slot: run_cycle(deps, slot))
     now = [SLOT]

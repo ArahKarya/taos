@@ -1,0 +1,53 @@
+{
+  "ok": true,
+  "data": {
+    "timeframe": "1h",
+    "short_capable": false,
+    "spec": {
+      "trend_ema": 50,
+      "atr_period": 14,
+      "vol_lookback": 100,
+      "er_period": 14,
+      "er_min": "0.3",
+      "rsi_period": 14
+    },
+    "symbols": [
+      {
+        "symbol": "BTC/USDT",
+        "ok": true,
+        "error": null,
+        "allowed": [
+          "long"
+        ],
+        "rationale": "regime trend EMA50=324.5 uptrend, ATR14 rank 50%, ER14=1 trending -> long",
+        "trend": "up",
+        "structure": "trend",
+        "close": "349",
+        "rsi": "100",
+        "atr": "3",
+        "atr_pct": "0.85959885",
+        "atr_rank": "50",
+        "er": "1"
+      },
+      {
+        "symbol": "ETH/USDT",
+        "ok": true,
+        "error": null,
+        "allowed": [],
+        "rationale": "regime trend EMA50=100.04 mixed, ATR14 rank 76.77%, ER14=0.14 ranging -> blocked",
+        "trend": "mixed",
+        "structure": "range",
+        "close": "98",
+        "rsi": "45.9",
+        "atr": "3.9485",
+        "atr_pct": "4.02908163",
+        "atr_rank": "76.77",
+        "er": "0.14"
+      }
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-11T05:00:00Z"
+  }
+}

@@ -19,6 +19,7 @@ from taos.llm.types import NormalizedResponse, Usage
 from taos.runtime import TradingRuntime, build_paper_runtime
 from taos.webactions.service import Context
 from taos.webactions.store import Outcome
+from tests.integration.autopilot.cycle_env import seed_overfit
 from tests.integration.dashboard.actions_env import STRATEGY
 from tests.integration.test_operator import FakeSource
 
@@ -107,6 +108,7 @@ def test_without_web_actions_the_u4a_restart_executor_is_used(
     folder = paths.skills / "ema-trend"
     folder.mkdir(parents=True)
     (folder / "SKILL.md").write_text(STRATEGY.replace("status: active", "status: draft"))
+    seed_overfit(paths)
     config = load_config(paths.config)
     runtime.oms.journal.record_pnl("demo", config.equity_allocation, config.equity_allocation)
     calls: list[str] = []

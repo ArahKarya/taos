@@ -11,6 +11,7 @@ import { fail, meta, ok, page, type MockResponse } from "./respond";
 import { auditU45, defWithCreatedU4, readA1, readU45, resetU45, strategiesOverlay, strategyStatusU45, U45_AUDIT_KINDS, validateStrategy } from "./u45";
 import { buildCandles, buildOverview, buildProfile, jobs, type ProfileData } from "./generate";
 import { activityStreamTick, read as readMonitor } from "./monitor";
+import { read as readReview } from "./review";
 import { MOCK_TOKEN, MOCK_TOKEN_SINGLE, PROFILES } from "./profiles";
 import { actionsInfo, auditOverlay, preChecks, backtestsOf, chatTurnsOf, handleAction, jobItem, killOverlay, killsOverlay, resetU3, runsOverlay, sessionU3, statusOverlay, u3State } from "./u3";
 import { agentMemory, agentSessions, audit, AUDIT_KINDS, events, logHead, logMatches, logPage, logTail, pipelineRun, type LogQuery, research, strategyDetail, strategyErrors } from "./u2";
@@ -149,6 +150,9 @@ function profileRoute(name: string, rest: string, q: URLSearchParams, scenario: 
     }
     case "activity":
       return readMonitor(data.def, jobs(data.def, now), rest, q, empty) ?? fail(404, "not_found", "not found");
+    case "trade-review":
+    case "regime":
+      return readReview(data.def, rest, q, empty) ?? fail(404, "not_found", "not found");
     case "jobs":
       return empty ? fail(503, "unavailable", "state.db does not exist yet") : page(data.jobs, q);
     case "pipeline":

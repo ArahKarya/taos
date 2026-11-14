@@ -205,6 +205,8 @@ def _dry_problem(text: str, message: str) -> Problem:
         return Problem("symbols", message, locate(text, ("symbols",)), "symbols")
     if message.startswith("venues"):
         return Problem("venues", message, locate(text, ("venues",)), "venues")
+    if message.startswith("regime funding"):
+        return Problem("funding", message, locate(text, ("signals",)), "signals")
     return Problem("event_source", message, locate(text, ("signals",)), "signals")
 
 

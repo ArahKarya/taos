@@ -1,8 +1,8 @@
 """Registry handler socket UI `rpc-ui.sock` (U3, B60): allowlist tetap untuk dashboard.
 
 Dashboard berjalan sebagai user unix lain dan hanya bisa menyambung ke socket ini. Isinya:
-bacaan U1 (`market`, `candles`), cincin aktivitas Monitor Live (`activity`), `ui.hello`, dan
-satu pintu aksi U3 (`ui.action`, plus
+bacaan U1 (`market`, `candles`), bacaan regime pasar (`regime`), cincin aktivitas Monitor
+Live (`activity`), `ui.hello`, dan satu pintu aksi U3 (`ui.action`, plus
 `ui.refusal` yang hanya mencatat penolakan), plus `ui.config` (U4a: hash config berjalan +
 boolean rahasia, tanpa nilai). Tidak ada `kill`/`panic`/`resume`/`reconcile` mentah. Perubahan
 config/kunci (U4a, B61) hanya lewat aksi operator `ui.action` yang divalidasi ulang daemon
@@ -18,9 +18,9 @@ import taos
 from taos.rpc.handlers import DaemonControl
 
 Handler = Callable[[dict[str, object]], object]
-READ_METHODS = ("market", "candles", "activity")
+READ_METHODS = ("market", "candles", "activity", "regime")
 UI_METHODS = frozenset({
-    "market", "candles", "activity", "ui.hello", "ui.action", "ui.refusal", "ui.config",
+    "market", "candles", "activity", "regime", "ui.hello", "ui.action", "ui.refusal", "ui.config",
     "ui.promotion",
 })  # fmt: skip
 # Dari layanan aksi: pintu aksi, catatan penolakan, (U4a) bacaan hash/boolean rahasia, dan

@@ -1,7 +1,8 @@
 import { s } from "../i18n";
 import { mon } from "../i18n/monitor";
+import { rev } from "../i18n/review";
 
-export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs" | "monitor";
+export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs" | "monitor" | "review" | "regime";
 
 export interface ViewDef {
   id: ViewId;
@@ -29,6 +30,9 @@ export const VIEWS: readonly ViewDef[] = [
   { id: "logs", label: s.nav.logs, key: "0", letter: "l", path: "/log", perProfile: true, soon: false },
   // Monitor Live: no digit left, so `m` (also `g m`) is both its hotkey and its mnemonic.
   { id: "monitor", label: mon.nav, key: "m", letter: "m", path: "/monitor", perProfile: true, soon: false },
+  // Read-only operator screens (REV / REG in the command bar): `g v` and `g x`.
+  { id: "review", label: rev.navReview, key: "v", letter: "v", path: "/tinjau", perProfile: true, soon: false },
+  { id: "regime", label: rev.navRegime, key: "x", letter: "x", path: "/regime", perProfile: true, soon: false },
 ];
 
 export function viewHref(view: ViewDef, profile: string | null): string {
