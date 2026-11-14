@@ -272,3 +272,31 @@ def test_text_output_has_overfit_line() -> None:
         edge=EdgeOptions(record=False),
     )  # fmt: skip
     assert any(line.startswith("Overfit check:") for line in lines)
+
+
+def test_overfit_block_has_costs_and_period() -> None:
+    _profile()
+    code, data = _run(edge=EdgeOptions(seed=9, record=False), fee_bps=D(12), slippage_bps=D(7))
+    assert code == 0, data
+    block = data["overfit"]
+    assert block["fee_bps"] == "12"  # type: ignore[index]
+    assert block["slippage_bps"] == "7"  # type: ignore[index]
+    assert block["period"] == {"from": data["from"], "to": data["to"]}  # type: ignore[index]
+
+
+def test_unexpected_overfit_error_keeps_the_result_and_records_the_trial(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = _profile()
+
+    def boom(*_a: object, **_k: object) -> None:
+        raise OverflowError("too big")
+
+    monkeypatch.setattr("taos.backtest.overfit.resample", boom)
+
+    code, data = _run()
+
+    assert code == 0, data
+    assert data["overfit"]["error"]  # type: ignore[index]
+    assert data["significance"]["trials"] == 1  # type: ignore[index]
+    assert len(_trials(paths)) == 1

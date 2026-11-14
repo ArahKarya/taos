@@ -3,12 +3,15 @@
 import sqlite3
 import time
 from collections.abc import Iterator
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from taos.autopilot.preconditions import Health
+from taos.journal import db
+from taos.journal.db import transaction
 from taos.skills.activation import reviewed
 from taos.skills.loader import parse_strategy
 from tests.integration.autopilot.cycle_env import HEALTHY, Cycle, cycle, reply
@@ -79,6 +82,21 @@ def test_activate_a_draft_does_not_pin_an_operator_review(c: Cycle) -> None:
     text = _file(c, "other")
     assert "status: active" in text
     assert not reviewed(c.rig.paths.state_db, parse_strategy(text, folder / "SKILL.md"))
+
+
+def test_activation_with_failing_overfit_evidence_is_advisory_on_paper(c: Cycle) -> None:
+    """Profil paper: gerbang overfitting tidak memblokir, tetapi kodenya masuk jurnal keputusan."""
+    _draft(c, "other")
+    c.seed_overfit()
+    with closing(db.open_database(c.rig.paths.state_db, "state")) as conn, transaction(conn):
+        conn.execute("UPDATE backtest_jobs SET result = REPLACE(result, '0.9900', '0.5000')")
+
+    c.run(reply({"action": "activate", "strategy": "other", "reason": R}))
+
+    assert "status: active" in _file(c, "other")
+    [decision] = [d for d in c.decisions() if d["action"] == "activate"]
+    assert decision["verdict"] == "applied"
+    assert str(decision["detail"]).startswith("overfit_dsr_low: advisory")
 
 
 def test_backtest_uses_the_web_job_runner(c: Cycle) -> None:

@@ -5,6 +5,14 @@ Pertanyaan: seberapa mungkin Sharpe hasil backtest itu nyata, mengingat strategi
 karena kebetulan (`expected_max_sharpe`). DSR = probabilitas Sharpe teramati melampaui patokan itu,
 dengan koreksi skewness dan kurtosis return serta panjang sampel.
 
+Batasan yang diketahui (jangan dibaca sebagai bukti mutlak):
+- Varians Sharpe ANTAR percobaan tidak tersimpan (registri hanya mencatat jumlah konfigurasi),
+  jadi benchmark memakai varians penaksir Sharpe sendiri sebagai proksi. Bila percobaan sebenarnya
+  lebih beragam, benchmark terlalu rendah dan DSR terlalu optimis. Ada kait `trial_sharpe_var`
+  untuk varians sungguhan bila kelak dicatat.
+- Percobaan dianggap independen dan return per trade i.i.d. Autokorelasi dan klaster volatilitas
+  membuat DSR (dan bootstrap Monte Carlo) lebih optimis dari kenyataan.
+
 Sharpe di sini per trade (rata-rata / simpangan baku sampel return per trade), tanpa anualisasi:
 DSR tidak bergantung pada skala selama patokan dan sampel memakai satuan yang sama. Ini statistik,
 bukan uang, jadi `float` (stdlib `statistics.NormalDist`); keluaran JSON berupa teks desimal.
@@ -16,10 +24,18 @@ from dataclasses import dataclass
 from statistics import NormalDist
 from typing import Literal
 
-__all__ = ["DeflatedSharpe", "deflated_sharpe", "expected_max_sharpe", "sharpe_probability"]
+__all__ = [
+    "DeflatedSharpe",
+    "deflated_sharpe",
+    "expected_max_sharpe",
+    "redeflate",
+    "sharpe_probability",
+]
 
 EULER_GAMMA = 0.5772156649015329
 MIN_OBSERVATIONS = 3
+_NEAR_CONSTANT = 1e-9  # simpangan baku relatif minimum terhadap |rata-rata|
+_TINY = 1e-12
 _NORMAL = NormalDist()
 
 VarianceSource = Literal["given", "estimated"]
@@ -35,6 +51,7 @@ class DeflatedSharpe:
     skewness: float | None
     kurtosis: float | None  # non-excess (normal = 3)
     variance_source: VarianceSource
+    variance: float | None = None  # varians Sharpe antar percobaan yang dipakai untuk benchmark
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -46,11 +63,12 @@ class DeflatedSharpe:
             "skewness": _fmt(self.skewness),
             "kurtosis": _fmt(self.kurtosis),
             "variance_source": self.variance_source,
+            "variance": None if self.variance is None else f"{self.variance:.8f}",
         }
 
 
 def _fmt(value: float | None) -> str | None:
-    return None if value is None else f"{value:.4f}"
+    return None if value is None else f"{value:.6f}"
 
 
 def expected_max_sharpe(trials: int, variance: float) -> float:
@@ -71,24 +89,45 @@ def sharpe_probability(
 
     Suku di bawah akar <= 0 berarti momen tak masuk akal: fail-closed 0.
     """
+    if not all(math.isfinite(v) for v in (sharpe, skewness, kurtosis, benchmark)):
+        return 0.0
     spread = 1 - skewness * sharpe + (kurtosis - 1) / 4 * sharpe * sharpe
-    if spread <= 0 or observations < 2:
+    if not math.isfinite(spread) or spread <= 0 or observations < 2:
         return 0.0
     z = (sharpe - benchmark) * math.sqrt(observations - 1) / math.sqrt(spread)
-    return _NORMAL.cdf(z)
+    return _NORMAL.cdf(z) if math.isfinite(z) else 0.0
+
+
+def redeflate(  # noqa: PLR0913 - momen sampel + varians + jumlah percobaan baru
+    *,
+    sharpe: float,
+    observations: int,
+    skewness: float,
+    kurtosis: float,
+    variance: float,
+    trials: int,
+) -> float:
+    """DSR yang sama dengan `trials` percobaan lain (mis. lebih banyak jendela backtest)."""
+    benchmark = expected_max_sharpe(trials, variance)
+    return sharpe_probability(sharpe, observations, skewness, kurtosis, benchmark=benchmark)
 
 
 def _moments(returns: Sequence[float]) -> tuple[float, float, float, float] | None:
     """(Sharpe, skewness, kurtosis, simpangan baku); None bila datar."""
     n = len(returns)
+    if not all(math.isfinite(r) for r in returns):
+        return None
     mean = math.fsum(returns) / n
     m2 = math.fsum((r - mean) ** 2 for r in returns) / n
-    if m2 <= 0:
+    # Hampir konstan (relatif terhadap rata-rata) = selisih pembulatan, bukan sebaran nyata: Sharpe
+    # raksasa palsu.
+    if not math.isfinite(m2) or m2 <= (_NEAR_CONSTANT * max(abs(mean), _TINY)) ** 2:
         return None
     sd = math.sqrt(m2 * n / (n - 1))
     m3 = math.fsum((r - mean) ** 3 for r in returns) / n
     m4 = math.fsum((r - mean) ** 4 for r in returns) / n
-    return mean / sd, m3 / m2**1.5, m4 / m2**2, sd
+    found = (mean / sd, m3 / m2**1.5, m4 / m2**2, sd)
+    return found if all(math.isfinite(v) for v in found) else None
 
 
 def deflated_sharpe(
@@ -107,7 +146,7 @@ def deflated_sharpe(
     if moments is None:
         var = trial_sharpe_var if trial_sharpe_var is not None else 0.0
         return DeflatedSharpe(None, expected_max_sharpe(count, var), None, count, n, None, None,
-                              source)  # fmt: skip
+                              source, trial_sharpe_var)  # fmt: skip
     sharpe, skew, kurt, _ = moments
     var = (
         trial_sharpe_var
@@ -116,7 +155,7 @@ def deflated_sharpe(
     )
     benchmark = expected_max_sharpe(count, var)
     probability = sharpe_probability(sharpe, n, skew, kurt, benchmark=benchmark)
-    return DeflatedSharpe(sharpe, benchmark, probability, count, n, skew, kurt, source)
+    return DeflatedSharpe(sharpe, benchmark, probability, count, n, skew, kurt, source, var)
 
 
 def _estimator_variance(sharpe: float, skew: float, kurt: float, n: int) -> float:

@@ -8,6 +8,7 @@ from taos.eval.deflated_sharpe import (
     DeflatedSharpe,
     deflated_sharpe,
     expected_max_sharpe,
+    redeflate,
     sharpe_probability,
 )
 
@@ -88,3 +89,41 @@ def test_to_dict_is_json_ready() -> None:
     assert d["trials"] == 4
     assert isinstance(d["probability"], str)
     assert d["variance_source"] == "estimated"
+
+
+def test_near_constant_returns_have_no_probability() -> None:
+    returns = [0.01] * 30 + [0.01 + 1e-17] * 10
+    assert deflated_sharpe(returns, trials=3).probability is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
+def test_non_finite_returns_have_no_probability(bad: float) -> None:
+    out = deflated_sharpe([0.01, bad, 0.02, 0.03], trials=3)
+    assert out.probability is None
+    assert out.sharpe is None
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_non_finite_inputs_to_probability_are_zero(bad: float) -> None:
+    assert sharpe_probability(bad, 50, 0.0, 3.0, benchmark=0.0) == 0.0
+    assert sharpe_probability(0.2, 50, bad, 3.0, benchmark=0.0) == 0.0
+    assert sharpe_probability(0.2, 50, 0.0, 3.0, benchmark=bad) == 0.0
+
+
+def test_redeflate_matches_a_direct_run_with_more_trials() -> None:
+    base = deflated_sharpe(RETURNS, trials=1)
+    assert base.sharpe is not None
+    assert base.skewness is not None
+    assert base.kurtosis is not None
+    var = base.variance
+    assert var is not None
+    again = redeflate(
+        sharpe=base.sharpe, observations=base.observations, skewness=base.skewness,
+        kurtosis=base.kurtosis, variance=var, trials=50,
+    )  # fmt: skip
+    assert again == pytest.approx(deflated_sharpe(RETURNS, trials=50).probability)
+
+
+def test_to_dict_carries_inputs_for_redeflation() -> None:
+    d = deflated_sharpe(RETURNS, trials=5).to_dict()
+    assert {"observations", "variance", "skewness", "kurtosis", "sharpe"} <= set(d)

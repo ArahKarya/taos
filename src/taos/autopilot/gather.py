@@ -24,7 +24,13 @@ from taos.autopilot.evidence import (
     iso,
     numbers,
 )
-from taos.autopilot.overfit_gate import OverfitFacts, parse_overfit
+from taos.autopilot.overfit_gate import (
+    LAST_K,
+    MIN_WINDOW_DAYS,
+    OverfitFacts,
+    parse_overfit,
+    redeflated_probability,
+)
 from taos.autopilot.store import AutopilotStore
 from taos.autopilot.validator import Facts, StrategyView
 from taos.config.autopilot_schema import real_money
@@ -33,6 +39,10 @@ from taos.config.schema import TaosConfig, trading_venue
 from taos.skills.loader import load_strategies
 
 WINDOWS = (30, 180)
+# Lantai biaya bukti anti-overfitting: fee bawaan konservatif bila wiring tak memberi fee venue,
+# dan slippage bawaan CLI backtest. Bukti dengan biaya lebih rendah tidak dihitung.
+FALLBACK_FEE_BPS = Decimal(10)
+MIN_SLIPPAGE_BPS = Decimal(5)
 PREVIOUS = 20
 _CLOSED = (
     "SELECT t.realized_pnl FROM trades t WHERE t.closed_at IS NOT NULL AND t.closed_at >= ?"
@@ -50,6 +60,10 @@ _FINAL = (
 _FAILED = frozenset({"failed", "timeout"})
 MODES = ("run", "walkforward")
 
+_OVERFIT_JOBS = (
+    "SELECT mode, params, finished_at, result FROM backtest_jobs WHERE strategy = ?"
+    " AND status = 'done' ORDER BY created_at DESC LIMIT 200"
+)
 _BUSY = "SELECT 1 FROM backtest_jobs WHERE status IN ('queued', 'running') LIMIT 1"
 
 
@@ -214,19 +228,80 @@ def proofs(conn: sqlite3.Connection | None, name: str) -> tuple[Proof, ...]:
     return tuple(found)
 
 
-def overfit_facts(conn: sqlite3.Connection | None, name: str, sha: str) -> OverfitFacts | None:
-    """Bukti anti-overfitting dari job selesai TERBARU atas teks yang PERSIS sama (sha256);
-    versi lain atau job tanpa blok `overfit` (job lama) = tidak ada bukti (fail-closed)."""
-    rows = [] if conn is None else conn.execute(_JOBS, (name,)).fetchall()
-    for _mode, _params, _finished, _summary, result in rows:
+def _jobs_for(
+    conn: sqlite3.Connection | None, name: str, sha: str
+) -> list[tuple[str, dict[str, object], dict[str, object], datetime | None]]:
+    """Job done (run/walkforward) strategi ini atas teks PERSIS `sha`, terbaru dulu:
+    (mode, params, hasil, waktu selesai). Versi lain tidak pernah ikut (tune = bukti gugur)."""
+    rows = [] if conn is None else conn.execute(_OVERFIT_JOBS, (name,)).fetchall()
+    found: list[tuple[str, dict[str, object], dict[str, object], datetime | None]] = []
+    for mode, params, finished, result in rows:
         loaded = _load(result)
         trial = loaded.get("trial")
-        found = (
-            cast("dict[str, object]", trial).get("spec_sha") if isinstance(trial, dict) else None
+        spec = cast("dict[str, object]", trial).get("spec_sha") if isinstance(trial, dict) else None
+        if mode in MODES and spec == sha:
+            found.append((str(mode), _load(params), loaded, _aware(finished)))
+    return found
+
+
+def _worst(parts: list[OverfitFacts]) -> OverfitFacts:
+    """Agregat konservatif: sisi terburuk tiap angka (angka hilang = hilang di agregat)."""
+
+    def pick(
+        values: list[Decimal | None], best: Callable[[list[Decimal]], Decimal]
+    ) -> Decimal | None:
+        known = [v for v in values if v is not None]
+        return best(known) if len(known) == len(values) else None
+
+    times = [p.finished_at for p in parts]
+    return OverfitFacts(
+        min(p.trades for p in parts),
+        pick([p.dsr_probability for p in parts], min),
+        pick([p.mc_p95_drawdown_pct for p in parts], max),
+        pick([p.fee_bps for p in parts], min),
+        pick([p.slippage_bps for p in parts], min),
+        None if any(t is None for t in times) else min(t for t in times if t is not None),
+    )
+
+
+def overfit_facts(
+    conn: sqlite3.Connection | None, name: str, sha: str, *, real_money: bool
+) -> OverfitFacts | None:
+    """Bukti anti-overfitting untuk teks `sha` (fail-closed: tanpa bukti = None).
+
+    Uang sungguhan: HANYA walk-forward (out-of-sample) dengan jendela >= `MIN_WINDOW_DAYS`, dan
+    yang terburuk dari `LAST_K` job terakhir menentukan. Selain itu (advisori): job run/walkforward
+    terbaru. Tiap jendela backtest berbeda (from, to) untuk sha yang sama di atas satu menambah
+    jumlah percobaan DSR (`redeflated_probability`): mengulang backtest di jendela lain sampai
+    lolos tidak gratis. Hanya 200 job terakhir strategi yang dihitung.
+    """
+    jobs = _jobs_for(conn, name, sha)
+    windows = {(p.get("from"), p.get("to")) for _m, p, _r, _t in jobs}
+    extra = max(0, len(windows) - 1)
+    picked: list[OverfitFacts] = []
+    for mode, params, result, finished in jobs:
+        block = result.get("overfit")
+        parsed = parse_overfit(block)
+        days = _days(params.get("from"), params.get("to"))
+        if parsed is None or (
+            real_money and (mode != "walkforward" or (days or 0) < MIN_WINDOW_DAYS)
+        ):
+            continue
+        again = (
+            redeflated_probability(block, extra)
+            if extra and parsed.dsr_probability is not None
+            else None
         )
-        if found == sha:
-            return parse_overfit(loaded.get("overfit"))
-    return None
+        picked.append(
+            replace(
+                parsed,
+                finished_at=finished,
+                dsr_probability=again if again is not None else parsed.dsr_probability,
+            )
+        )
+        if len(picked) >= (LAST_K if real_money else 1):
+            break
+    return _worst(picked) if picked else None
 
 
 def _when(value: object) -> datetime | None:
@@ -274,12 +349,14 @@ def _live(significance: Significance, name: str) -> Mapping[str, object] | None:
         return None
 
 
-def gather(
+def gather(  # noqa: PLR0913 - fakta siklus + lantai biaya opsional
     paths: ProfilePaths,
     config: TaosConfig,
     store: AutopilotStore,
     significance: Significance,
     now: datetime,
+    *,
+    min_fee_bps: Decimal | None = None,
 ) -> Gathered:
     used = store.usage()  # juga memastikan migrasi state.db sebelum dibaca mode=ro
     views = load_views(paths.skills)
@@ -291,7 +368,11 @@ def gather(
                 latest_backtests(state, name), proofs(state, name),
             )  # fmt: skip
         views = {n: with_baseline(state, v) for n, v in views.items()}
-        overfit = {n: found for n in views if (found := overfit_facts(state, n, views[n].sha256))}
+        money = is_real_money(config)
+        overfit = {
+            n: found for n in views
+            if (found := overfit_facts(state, n, views[n].sha256, real_money=money))
+        }  # fmt: skip
         vetoed = operator_vetoes(state, views)
         busy = _backtest_busy(state)
         failed = failed_recently(state, views, now, config.autopilot.cooldown_hours)
@@ -305,6 +386,8 @@ def gather(
         evidence_ok={n: evidence_ok(d, views[n].sha256, now) for n, d in data.items()}, now=now,
         vetoed=vetoed, backtest_busy=busy, backtest_failed=failed,
         backtest_available=has_paper_venue(config), overfit=overfit,
+        min_fee_bps=FALLBACK_FEE_BPS if min_fee_bps is None else min_fee_bps,
+        min_slippage_bps=MIN_SLIPPAGE_BPS,
     )  # fmt: skip
     return Gathered(facts, data, store.recent(PREVIOUS, cycles_only=True))
 

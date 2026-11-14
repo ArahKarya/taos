@@ -21,13 +21,18 @@ Catalogue (at most {MAX_ACTIONS} actions per cycle):
   operator restarts the daemon). Never more than the max_active limit; the strategy's venue and
   symbols must already be on the allowlist. On a real-money profile the strategy needs Q1 live or
   walk-forward evidence with status strong or suggestive and at least 20 episodes.
-  On EVERY profile (dev_mode too) activation also needs an anti-overfitting check from the latest
-  backtest of the exact strategy text: at least min_trades closed trades (else
-  insufficient_trades), a deflated Sharpe probability of at least min_dsr_probability (else
-  overfit_dsr_low) and a Monte Carlo p95 max drawdown of at most max_mc_p95_drawdown_pct (else
-  overfit_drawdown_high); with no such backtest the code is overfit_unchecked. The limits are in
-  evidence.autopilot.overfit_gate_read_only and cannot be changed. Run a backtest first; tuning
-  changes the text and voids the check.
+  Anti-overfitting check, from the latest backtests of the exact strategy text (the overfit_check
+  in each strategy of the evidence shows the verdict): closed trades >= min_trades
+  (insufficient_trades), deflated Sharpe probability >= min_dsr_probability (overfit_dsr_low),
+  Monte Carlo p95 max drawdown <= max_mc_p95_drawdown_pct (overfit_drawdown_high), backtest no
+  older than max_age_days (overfit_stale), assumed fee and slippage not below the profile's
+  (overfit_costs_low), and some such backtest at all (overfit_unchecked). On a real-money profile
+  a failing check REJECTS the activation, and only walk-forward backtests of at least
+  real_money_min_window_days count (the worst of the last 3 decides; backtesting more windows of
+  the same text lowers the deflated probability). On other profiles the check is advisory: the
+  activation goes through and the code is journaled, but prefer to fix the evidence first. The
+  limits are in evidence.autopilot.overfit_gate_read_only and cannot be changed. Tuning changes
+  the text and voids the check.
 - pause {{strategy, reason}}: an active strategy goes to watch (exits and stops keep working).
 - tune {{strategy, params, reason}}: params maps 1..4 dotted paths to new numbers. Only
   signals.<i>.<number field>, stop.period, stop.mult, stop.pct, sizing.pct. sizing.pct,

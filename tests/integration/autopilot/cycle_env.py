@@ -41,18 +41,20 @@ HEALTHY = Health(
 def seed_overfit(paths: ProfilePaths) -> None:
     """Backtest selesai yang lolos gerbang anti-overfitting untuk teks tiap strategi sekarang
     (test aktivasi tidak sedang menguji gerbang itu; lihat `test_overfit_gate`)."""
-    block = {"trades": 60, "dsr": {"probability": "0.9900"},
+    block = {"trades": 60, "fee_bps": "10", "slippage_bps": "5",
+             "dsr": {"probability": "0.9900", "observations": 60},
              "monte_carlo": {"drawdown_p95_pct": "10.00"}}  # fmt: skip
+    now = datetime.now(UTC).isoformat()
     with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
         for path in sorted(paths.skills.glob("*/SKILL.md")):
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
             result = json.dumps({"overfit": block, "trial": {"spec_sha": sha}})
+            params = json.dumps({"from": "2026-01-01", "to": "2026-06-01"})
             conn.execute(
                 "INSERT OR IGNORE INTO backtest_jobs (id, strategy, mode, params, status,"
-                " created_at, finished_at, summary, result) VALUES (?, ?, 'run', '{}',"
+                " created_at, finished_at, summary, result) VALUES (?, ?, 'walkforward', ?,"
                 " 'done', ?, ?, '{}', ?)",
-                (f"bt-ovf-{sha[:16]}", path.parent.name, SLOT.isoformat(), SLOT.isoformat(),
-                 result),
+                (f"bt-ovf-{sha[:16]}", path.parent.name, params, now, now, result),
             )  # fmt: skip
 
 

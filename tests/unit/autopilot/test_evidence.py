@@ -3,12 +3,14 @@
 import hashlib
 import json
 from contextlib import closing
-from datetime import timedelta
+from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import cast
 
 from taos.autopilot.evidence import build_evidence, iso, previous_row, strong
-from taos.autopilot.gather import gather, is_real_money
+from taos.autopilot.gather import gather, is_real_money, overfit_facts
+from taos.autopilot.overfit_gate import OverfitFacts
 from taos.autopilot.prompt import SYSTEM, user_message
 from taos.autopilot.store import AutopilotStore
 from taos.config.loader import parse_config
@@ -307,26 +309,58 @@ def test_rejected_signals_are_read_from_an_older_job_result() -> None:
     assert "refused every signal" in SYSTEM
 
 
-def _overfit_job(paths: ProfilePaths, job: str, created: str, spec_sha: str, trades: int) -> None:
-    block = {"trades": trades, "dsr": {"probability": "0.9800"},
-             "monte_carlo": {"drawdown_p95_pct": "11.00", "prob_loss_pct": "2.00"}}  # fmt: skip
-    summary = {"dsr_probability": "0.9800", "mc_p95_drawdown_pct": "11.00", "overfit_trades": "x"}
+def _overfit_job(  # noqa: PLR0913 - variasi job test
+    paths: ProfilePaths,
+    job: str,
+    created: str,
+    spec_sha: str,
+    *,
+    mode: str = "run",
+    days: int = 120,
+    start: str = "2026-07-01",
+    trades: int = 45,
+    dsr: str = "0.9800",
+    drawdown: str = "11.00",
+    extra: dict[str, object] | None = None,
+) -> None:
+    end = (date.fromisoformat(start) + timedelta(days=days)).isoformat()
+    block = {
+        "trades": trades,
+        "fee_bps": "10",
+        "slippage_bps": "5",
+        "dsr": {"probability": dsr, "observations": trades, **(extra or {})},
+        "monte_carlo": {"drawdown_p95_pct": drawdown, "prob_loss_pct": "2.00"},
+    }
+    summary = {"dsr_probability": dsr, "mc_p95_drawdown_pct": drawdown, "overfit_trades": "x"}
     with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
         conn.execute(
             "INSERT INTO backtest_jobs (id, strategy, mode, params, status, created_at,"
-            " finished_at, summary, result) VALUES (?, 'ema-trend', 'run', '{}', 'done', ?, ?,"
-            " ?, ?)",
-            (job, created, created, json.dumps(summary),
-             json.dumps({"overfit": block, "trial": {"spec_sha": spec_sha}})),
+            " finished_at, summary, result) VALUES (?, 'ema-trend', ?, ?, 'done', ?, ?, ?, ?)",
+            (job, mode, json.dumps({"from": start, "to": end}), created, created,
+             json.dumps(summary), json.dumps({"overfit": block, "trial": {"spec_sha": spec_sha}})),
         )  # fmt: skip
+
+
+def _facts(paths: ProfilePaths, *, real_money: bool) -> object:
+    text = (paths.skills / "ema-trend" / "SKILL.md").read_bytes()
+    sha = hashlib.sha256(text).hexdigest()
+    with closing(db.open_database(paths.state_db, "state")) as conn:
+        return overfit_facts(conn, "ema-trend", sha, real_money=real_money)
+
+
+def _sha(paths: ProfilePaths) -> str:
+    return hashlib.sha256((paths.skills / "ema-trend" / "SKILL.md").read_bytes()).hexdigest()
+
+
+def _at(hours: int) -> str:
+    return (NOW - timedelta(hours=24) + timedelta(hours=hours)).isoformat()
 
 
 def test_overfit_facts_come_from_latest_backtest_of_same_text() -> None:
     paths = _profile()
-    text = (paths.skills / "ema-trend" / "SKILL.md").read_bytes()
-    sha = hashlib.sha256(text).hexdigest()
-    _overfit_job(paths, "bt-o1", (NOW + timedelta(hours=1)).isoformat(), sha, 45)
-    _overfit_job(paths, "bt-o2", (NOW + timedelta(hours=2)).isoformat(), "e" * 64, 99)
+    sha = _sha(paths)
+    _overfit_job(paths, "bt-o1", _at(1), sha, trades=45)
+    _overfit_job(paths, "bt-o2", _at(2), "e" * 64, trades=99)
     config = parse_config(paths.config.read_text(encoding="utf-8"))
     store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW)
 
@@ -334,7 +368,84 @@ def test_overfit_facts_come_from_latest_backtest_of_same_text() -> None:
 
     facts = found.facts.overfit["ema-trend"]
     assert (facts.trades, str(facts.dsr_probability)) == (45, "0.9800")
+    assert (facts.fee_bps, facts.slippage_bps) == (Decimal(10), Decimal(5))
     assert "agent-made" not in found.facts.overfit
+
+
+def test_gather_sets_the_cost_floor_from_the_profile() -> None:
+    paths = _profile()
+    config = parse_config(paths.config.read_text(encoding="utf-8"))
+    store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW)
+    found = gather(paths, config, store, lambda _n: None, NOW)
+    assert found.facts.min_fee_bps > 0
+    assert found.facts.min_slippage_bps > 0
+
+
+def test_real_money_ignores_single_runs_and_short_windows() -> None:
+    paths = _profile()
+    sha = _sha(paths)
+    _overfit_job(paths, "bt-r", _at(1), sha, mode="run", days=200, start="2026-01-01")
+    _overfit_job(paths, "bt-s", _at(2), sha, mode="walkforward", days=60, start="2026-03-01")
+    assert _facts(paths, real_money=True) is None
+    assert _facts(paths, real_money=False) is not None  # paper: advisori, run/pendek boleh
+
+
+def test_real_money_takes_the_worst_of_the_last_three_walkforwards() -> None:
+    paths = _profile()
+    sha = _sha(paths)
+    _overfit_job(paths, "bt-w0", _at(1), sha, mode="walkforward", start="2026-01-01",
+                 trades=10, dsr="0.5000", drawdown="90.00")  # fmt: skip
+    for i, (start, trades, dsr, dd) in enumerate(
+        [("2026-02-01", 80, "0.9900", "5.00"), ("2026-03-01", 50, "0.9700", "20.00"),
+         ("2026-04-01", 60, "0.9600", "8.00")]
+    ):  # fmt: skip
+        _overfit_job(paths, f"bt-w{i + 1}", _at(2 + i), sha, mode="walkforward", start=start,
+                     trades=trades, dsr=dsr, drawdown=dd)  # fmt: skip
+    found = _facts(paths, real_money=True)
+    assert isinstance(found, OverfitFacts)
+    assert found.trades == 50  # w0 (lama) di luar 3 terakhir
+    assert found.dsr_probability == Decimal("0.9600")
+    assert found.mc_p95_drawdown_pct == Decimal("20.00")
+
+
+def test_more_distinct_backtest_windows_deflate_the_probability() -> None:
+    paths = _profile()
+    sha = _sha(paths)
+    inputs = {"sharpe": "0.5", "skewness": "0.0", "kurtosis": "3.0", "variance": "0.10000000",
+              "trials": 1}  # fmt: skip
+    _overfit_job(paths, "bt-a", _at(1), sha, mode="walkforward", extra=inputs)
+    single = _facts(paths, real_money=True)
+    for i in range(10):
+        _overfit_job(paths, f"bt-x{i}", _at(2 + i), sha, mode="run", start=f"2026-0{1 + i % 9}-01",
+                     days=30 + i, extra=inputs)  # fmt: skip
+    many = _facts(paths, real_money=True)
+    assert isinstance(single, OverfitFacts)
+    assert isinstance(many, OverfitFacts)
+    assert single.dsr_probability is not None
+    assert many.dsr_probability is not None
+    assert many.dsr_probability < single.dsr_probability
+
+
+def test_overfit_job_without_a_spec_sha_match_or_with_an_error_is_ignored() -> None:
+    paths = _profile()
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO backtest_jobs (id, strategy, mode, params, status, created_at,"
+            " finished_at, summary, result) VALUES ('bt-e', 'ema-trend', 'run', '{}', 'done', ?,"
+            " ?, '{}', ?)",
+            (_at(1), _at(1), json.dumps({"overfit": {"error": "x"},
+                                         "trial": {"spec_sha": _sha(paths)}})),
+        )  # fmt: skip
+    assert _facts(paths, real_money=False) is None
+
+
+def test_evidence_shows_the_overfit_verdict_per_strategy() -> None:
+    paths = _profile()
+    _, evidence = _prompt(paths)
+    strategies = {s["name"]: s for s in cast("list[dict[str, object]]", evidence["strategies"])}
+    block = cast("dict[str, object]", strategies["ema-trend"]["overfit_check"])
+    assert block["blocking"] is False  # profil paper: advisori
+    assert block["verdict"] == "overfit_unchecked"
 
 
 def test_evidence_shows_read_only_thresholds() -> None:
@@ -345,12 +456,16 @@ def test_evidence_shows_read_only_thresholds() -> None:
         "min_trades": 30,
         "min_dsr_probability": "0.95",
         "max_mc_p95_drawdown_pct": "25",
+        "max_age_days": 30,
+        "real_money_min_window_days": 90,
     }
 
 
 def test_prompt_explains_the_overfit_gate() -> None:
     for code in ("insufficient_trades", "overfit_dsr_low", "overfit_drawdown_high"):
         assert code in SYSTEM
+    assert "advisory" in SYSTEM
+    assert "every profile" not in SYSTEM
 
 
 def test_new_rejection_codes_are_whitelisted_in_previous_decisions() -> None:

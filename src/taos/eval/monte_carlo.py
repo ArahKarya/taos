@@ -4,6 +4,9 @@ Bootstrap dengan pengembalian: tiap run menarik N trade (N = jumlah trade asli) 
 yang ada, menyusun kurva ekuitas aditif dari ekuitas awal, lalu mencatat max drawdown dan return
 akhir. Pengocokan murni tidak mengubah return akhir, jadi tidak cukup untuk pita return.
 
+Batasan: bootstrap i.i.d. membuang urutan asli (autokorelasi, klaster rugi), jadi pita drawdown
+condong optimis untuk strategi yang rugi beruntun. Baca sebagai batas bawah risiko.
+
 Deterministik: `random.Random(seed)` milik sendiri. CPU dibatasi untuk Raspberry Pi: jumlah run
 diturunkan agar `runs * trades <= MAX_DRAWS` (lantai `MIN_RUNS`).
 """

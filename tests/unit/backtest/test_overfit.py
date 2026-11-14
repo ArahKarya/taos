@@ -4,7 +4,9 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
-from taos.backtest.overfit import Overfit, assess_overfit, overfit_line
+import pytest
+
+from taos.backtest.overfit import Overfit, assess_overfit, guard, overfit_line
 from taos.backtest.results import Trade
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -78,3 +80,42 @@ def test_to_dict_shape_and_line() -> None:
     assert "DSR" in line
     assert "7" in line
     assert "p95" in line
+
+
+def _boom(*_a: object, **_k: object) -> Overfit:
+    raise OverflowError("too big")
+
+
+@pytest.mark.parametrize("error", [ValueError, ArithmeticError, OverflowError])
+def test_guard_turns_unexpected_math_errors_into_an_error_block(error: type[Exception]) -> None:
+    def make() -> Overfit:
+        raise error("x")
+
+    out = guard(make)
+    assert out.error is not None
+    assert out.to_dict()["error"] == out.error
+    assert out.monte_carlo is None
+
+
+def test_guard_passes_a_result_through() -> None:
+    ok = _assess(_trades())
+    assert guard(lambda: ok) is ok
+
+
+def test_block_carries_costs_and_period() -> None:
+    period = (T0, T0 + timedelta(days=90))
+    out = assess_overfit(
+        _trades(), start_equity=START, fee_bps=Decimal(10), slippage_bps=Decimal(5), trials=1,
+        seed=1, period=period,
+    )  # fmt: skip
+    data = out.to_dict()
+    assert data["fee_bps"] == "10"
+    assert data["slippage_bps"] == "5"
+    assert data["period"] == {"from": period[0].isoformat(), "to": period[1].isoformat()}
+
+
+def test_trades_counts_dsr_observations_not_zero_notional_trades() -> None:
+    zero = Trade("BTC/USDT", T0, Decimal(0), Decimal(0), T0 + timedelta(hours=1), Decimal(0),
+                 "signal", Decimal(1))  # fmt: skip
+    out = _assess((*_trades(35), zero))
+    assert out.dsr.observations == 35

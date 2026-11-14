@@ -11,9 +11,9 @@ from taos.autopilot.validator import Facts, StrategyView
 from taos.config.autopilot_schema import AutopilotConfig
 from taos.skills.loader import parse_strategy
 
-# Bukti overfitting yang lolos gerbang: test aktivasi lain tidak perlu mengurusnya.
-PASSING_OVERFIT = OverfitFacts(60, Decimal("0.99"), Decimal(10))
 NOW = datetime(2026, 11, 13, 6, 0, tzinfo=UTC)
+# Bukti overfitting yang lolos gerbang: test aktivasi lain tidak perlu mengurusnya.
+PASSING_OVERFIT = OverfitFacts(60, Decimal("0.99"), Decimal(10), Decimal(10), Decimal(5), NOW)
 
 
 def skill(  # noqa: PLR0913 - variasi strategi test

@@ -83,6 +83,10 @@ class Facts:
     # Bukti overfitting per strategi (DSR + Monte Carlo dari backtest terbaru atas teks yang
     # sama); tanpa entri = belum diperiksa = aktivasi ditolak (`overfit_gate`, fail-closed).
     overfit: Mapping[str, OverfitFacts] = field(default_factory=dict[str, OverfitFacts])
+    # Biaya minimum yang boleh diasumsikan backtest sebagai bukti (fee venue paper profil dan
+    # slippage bawaan CLI); bukti dengan biaya lebih rendah (mis. 0 dari UI web) tidak dihitung.
+    min_fee_bps: Decimal = Decimal(10)
+    min_slippage_bps: Decimal = Decimal(5)
 
     @property
     def active(self) -> frozenset[str]:
@@ -154,7 +158,9 @@ def validate_one(proposal: Proposal, facts: Facts) -> Verdict:
         return _rejected(proposal, shown, "bad_params", f"{type(exc).__name__} while validating")
     found = facts.strategies.get(shown) if shown is not None else None
     sha = None if found is None else found.sha256
-    return Verdict(name, True, "ok", "", shown, params, reason, content, sha)
+    return Verdict(
+        name, True, "ok", _advisory(name, shown, facts), shown, params, reason, content, sha
+    )
 
 
 def _rejected(proposal: Proposal, shown: str | None, code: str, detail: str) -> Verdict:
@@ -258,11 +264,26 @@ def _activate(proposal: Proposal, facts: Facts) -> Checked:
     return {}, None
 
 
+def _overfit_failure(facts: Facts, name: str) -> tuple[str, str] | None:
+    return check(facts.overfit.get(name), now=facts.now, min_fee_bps=facts.min_fee_bps,
+                 min_slippage_bps=facts.min_slippage_bps)  # fmt: skip
+
+
 def _overfit_gate(facts: Facts, name: str) -> None:
-    """Gerbang anti-overfitting: TIDAK dilewati `dev_mode` dan ambangnya bukan input agen."""
-    failed = check(facts.overfit.get(name))
-    if failed is not None:
+    """Uang sungguhan: gerbang anti-overfitting MEMBLOKIR. Ambangnya bukan input agen dan
+    `dev_mode` tidak berpengaruh. Di paper/testnet ia advisori (`_advisory`)."""
+    failed = _overfit_failure(facts, name)
+    if failed is not None and facts.real_money:
         raise Rejected(*failed)
+
+
+def _advisory(action: str, name: str | None, facts: Facts) -> str:
+    """Aktivasi lolos di profil non-uang-sungguhan: kode gerbang yang SEHARUSNYA menolak dicatat
+    di `detail` (jurnal keputusan memuat kode di depan ':')."""
+    if action != "activate" or name is None or facts.real_money:
+        return ""
+    failed = _overfit_failure(facts, name)
+    return "" if failed is None else f"{failed[0]}: advisory, not real money; {failed[1]}"
 
 
 def _allowlisted(spec: StrategySpec, facts: Facts) -> None:

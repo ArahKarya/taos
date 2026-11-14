@@ -12,7 +12,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
-from taos.autopilot.overfit_gate import thresholds
+from taos.autopilot.overfit_gate import evidence_block, thresholds
 from taos.autopilot.validator import Facts, StrategyView, dev_unlimited
 from taos.config.schema import RiskConfig
 
@@ -162,6 +162,10 @@ def build_evidence(
             item["journal"] = dict(found.journal)
             item["live_significance"] = significance_block(found.live)
             item["backtests"] = dict(found.backtests)
+        item["overfit_check"] = evidence_block(
+            facts.overfit.get(name), blocking=facts.real_money, now=facts.now,
+            min_fee_bps=facts.min_fee_bps, min_slippage_bps=facts.min_slippage_bps,
+        )  # fmt: skip
         last = facts.last_change.get(name)
         item["last_change_at"] = None if last is None else iso(last)
         strategies.append(item)
@@ -201,6 +205,7 @@ CODES = frozenset({
     "unknown_path", "not_numeric", "sizing_up", "stop_up", "no_change", "change_too_large",
     "below_floor", "outside_baseline", "bad_mode", "bad_days", "backtest_quota", "bad_grid",
     "insufficient_trades", "overfit_unchecked", "overfit_dsr_low", "overfit_drawdown_high",
+    "overfit_stale", "overfit_costs_low",
     "backtest_failed_recently", "backtest_unavailable", "one_backtest_per_cycle",
     "backtest_slot_busy", "hold", "changed_since_review", "health_changed", "cycle_error",
     "pending_fees",
