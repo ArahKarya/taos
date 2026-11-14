@@ -30,6 +30,7 @@ const ResearchView = lazy(() => import("../views/research/ResearchView"));
 const AgentView = lazy(() => import("../views/agents/AgentView"));
 const SettingsView = lazy(() => import("../views/settings/SettingsView"));
 const PromotionView = lazy(() => import("../views/promotion/PromotionView"));
+const MonitorView = lazy(() => import("../views/monitor/MonitorView"));
 
 interface ShellProps {
   onAddProfile: () => void;
@@ -174,6 +175,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
                   <Route path="/strategi/:profile?/:name?/:tab?" element={<StrategiesView />} />
                   <Route path="/riset/:profile?" element={<ResearchView />} />
                   <Route path="/agent/:profile?" element={<AgentView />} />
+                  <Route path="/monitor/:profile?" element={<MonitorView />} />
                   {VIEWS.filter((v) => v.soon).map((v) => (
                     <Route key={v.id} path={v.path} element={<SoonView view={v} />} />
                   ))}

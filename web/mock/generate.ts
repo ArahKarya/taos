@@ -293,7 +293,7 @@ function strategiesAndSignals(def: ProfileDef, decs: Decision[]): { strategies: 
   return { strategies, signals };
 }
 
-function jobs(def: ProfileDef, now: number): Job[] {
+export function jobs(def: ProfileDef, now: number): Job[] {
   const mk = (name: string, schedule: string, everyMin: number, status: NonNullable<Job["last_run"]>["status"], detail = ""): Job => {
     const slot = Math.floor(now / (everyMin * MIN)) * everyMin * MIN;
     return {

@@ -3,7 +3,7 @@
  * contracts allow "or null"). Objects keyed by data (venue names, status counts, audit fields,
  * signal params, overrides, tool-call counts) are compared by value type only.
  */
-const DYNAMIC = /\.(venues|counts|allowlist|fields|params|risk_overrides|tool_calls|result|summary)$/;
+const DYNAMIC = /\.(venues|counts|allowlist|fields|params|risk_overrides|tool_calls|result|summary|attrs)$/;
 
 export function shapeDiff(a: unknown, b: unknown, path = "$"): string[] {
   if (a === null || b === null) return [];

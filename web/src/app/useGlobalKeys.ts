@@ -66,6 +66,9 @@ function dispatch(key: string, a: KeyActions, startG: () => void): boolean {
     case "g":
       startG();
       return true;
+    case "m": // Monitor Live (no digit left)
+      a.goto("m");
+      return true;
     case "?":
       a.help();
       return true;
