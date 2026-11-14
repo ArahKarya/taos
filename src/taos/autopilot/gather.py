@@ -24,6 +24,7 @@ from taos.autopilot.evidence import (
     iso,
     numbers,
 )
+from taos.autopilot.overfit_gate import OverfitFacts, parse_overfit
 from taos.autopilot.store import AutopilotStore
 from taos.autopilot.validator import Facts, StrategyView
 from taos.config.autopilot_schema import real_money
@@ -213,6 +214,21 @@ def proofs(conn: sqlite3.Connection | None, name: str) -> tuple[Proof, ...]:
     return tuple(found)
 
 
+def overfit_facts(conn: sqlite3.Connection | None, name: str, sha: str) -> OverfitFacts | None:
+    """Bukti anti-overfitting dari job selesai TERBARU atas teks yang PERSIS sama (sha256);
+    versi lain atau job tanpa blok `overfit` (job lama) = tidak ada bukti (fail-closed)."""
+    rows = [] if conn is None else conn.execute(_JOBS, (name,)).fetchall()
+    for _mode, _params, _finished, _summary, result in rows:
+        loaded = _load(result)
+        trial = loaded.get("trial")
+        found = (
+            cast("dict[str, object]", trial).get("spec_sha") if isinstance(trial, dict) else None
+        )
+        if found == sha:
+            return parse_overfit(loaded.get("overfit"))
+    return None
+
+
 def _when(value: object) -> datetime | None:
     try:
         return datetime.fromisoformat(str(value)) if value else None
@@ -275,6 +291,7 @@ def gather(
                 latest_backtests(state, name), proofs(state, name),
             )  # fmt: skip
         views = {n: with_baseline(state, v) for n, v in views.items()}
+        overfit = {n: found for n in views if (found := overfit_facts(state, n, views[n].sha256))}
         vetoed = operator_vetoes(state, views)
         busy = _backtest_busy(state)
         failed = failed_recently(state, views, now, config.autopilot.cooldown_hours)
@@ -287,7 +304,7 @@ def gather(
         last_change=store.last_changes(),
         evidence_ok={n: evidence_ok(d, views[n].sha256, now) for n, d in data.items()}, now=now,
         vetoed=vetoed, backtest_busy=busy, backtest_failed=failed,
-        backtest_available=has_paper_venue(config),
+        backtest_available=has_paper_venue(config), overfit=overfit,
     )  # fmt: skip
     return Gathered(facts, data, store.recent(PREVIOUS, cycles_only=True))
 

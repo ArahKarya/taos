@@ -3,12 +3,16 @@
 import hashlib
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 
+from taos.autopilot.overfit_gate import OverfitFacts
 from taos.autopilot.validator import Facts, StrategyView
 from taos.config.autopilot_schema import AutopilotConfig
 from taos.skills.loader import parse_strategy
 
+# Bukti overfitting yang lolos gerbang: test aktivasi lain tidak perlu mengurusnya.
+PASSING_OVERFIT = OverfitFacts(60, Decimal("0.99"), Decimal(10))
 NOW = datetime(2026, 11, 13, 6, 0, tzinfo=UTC)
 
 
@@ -47,5 +51,6 @@ def facts(*texts: str, **changes: object) -> Facts:
         config=AutopilotConfig(enabled=True), mode="paper", real_money=False, venue="paper",
         allowlist=("BTC/USDT", "ETH/USDT"), strategies=views, actions_used=0, backtests_used=0,
         last_change={}, evidence_ok={}, now=NOW, backtest_available=True,
+        overfit=dict.fromkeys(views, PASSING_OVERFIT),
     )  # fmt: skip
     return replace(base, **changes)  # pyright: ignore[reportArgumentType]

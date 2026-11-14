@@ -21,6 +21,13 @@ Catalogue (at most {MAX_ACTIONS} actions per cycle):
   operator restarts the daemon). Never more than the max_active limit; the strategy's venue and
   symbols must already be on the allowlist. On a real-money profile the strategy needs Q1 live or
   walk-forward evidence with status strong or suggestive and at least 20 episodes.
+  On EVERY profile (dev_mode too) activation also needs an anti-overfitting check from the latest
+  backtest of the exact strategy text: at least min_trades closed trades (else
+  insufficient_trades), a deflated Sharpe probability of at least min_dsr_probability (else
+  overfit_dsr_low) and a Monte Carlo p95 max drawdown of at most max_mc_p95_drawdown_pct (else
+  overfit_drawdown_high); with no such backtest the code is overfit_unchecked. The limits are in
+  evidence.autopilot.overfit_gate_read_only and cannot be changed. Run a backtest first; tuning
+  changes the text and voids the check.
 - pause {{strategy, reason}}: an active strategy goes to watch (exits and stops keep working).
 - tune {{strategy, params, reason}}: params maps 1..4 dotted paths to new numbers. Only
   signals.<i>.<number field>, stop.period, stop.mult, stop.pct, sizing.pct. sizing.pct,

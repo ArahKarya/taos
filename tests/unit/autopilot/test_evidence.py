@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import cast
 
-from taos.autopilot.evidence import build_evidence, iso, strong
+from taos.autopilot.evidence import build_evidence, iso, previous_row, strong
 from taos.autopilot.gather import gather, is_real_money
 from taos.autopilot.prompt import SYSTEM, user_message
 from taos.autopilot.store import AutopilotStore
@@ -305,3 +305,61 @@ def test_rejected_signals_are_read_from_an_older_job_result() -> None:
                                                   "rejected": "16"}  # fmt: skip
     assert "REJECTION-FREE-TEXT" not in text
     assert "refused every signal" in SYSTEM
+
+
+def _overfit_job(paths: ProfilePaths, job: str, created: str, spec_sha: str, trades: int) -> None:
+    block = {"trades": trades, "dsr": {"probability": "0.9800"},
+             "monte_carlo": {"drawdown_p95_pct": "11.00", "prob_loss_pct": "2.00"}}  # fmt: skip
+    summary = {"dsr_probability": "0.9800", "mc_p95_drawdown_pct": "11.00", "overfit_trades": "x"}
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        conn.execute(
+            "INSERT INTO backtest_jobs (id, strategy, mode, params, status, created_at,"
+            " finished_at, summary, result) VALUES (?, 'ema-trend', 'run', '{}', 'done', ?, ?,"
+            " ?, ?)",
+            (job, created, created, json.dumps(summary),
+             json.dumps({"overfit": block, "trial": {"spec_sha": spec_sha}})),
+        )  # fmt: skip
+
+
+def test_overfit_facts_come_from_latest_backtest_of_same_text() -> None:
+    paths = _profile()
+    text = (paths.skills / "ema-trend" / "SKILL.md").read_bytes()
+    sha = hashlib.sha256(text).hexdigest()
+    _overfit_job(paths, "bt-o1", (NOW + timedelta(hours=1)).isoformat(), sha, 45)
+    _overfit_job(paths, "bt-o2", (NOW + timedelta(hours=2)).isoformat(), "e" * 64, 99)
+    config = parse_config(paths.config.read_text(encoding="utf-8"))
+    store = AutopilotStore(paths.state_db, "ap", clock=lambda: NOW)
+
+    found = gather(paths, config, store, lambda _n: None, NOW)
+
+    facts = found.facts.overfit["ema-trend"]
+    assert (facts.trades, str(facts.dsr_probability)) == (45, "0.9800")
+    assert "agent-made" not in found.facts.overfit
+
+
+def test_evidence_shows_read_only_thresholds() -> None:
+    paths = _profile()
+    _, evidence = _prompt(paths)
+    autopilot = cast("dict[str, object]", evidence["autopilot"])
+    assert autopilot["overfit_gate_read_only"] == {
+        "min_trades": 30,
+        "min_dsr_probability": "0.95",
+        "max_mc_p95_drawdown_pct": "25",
+    }
+
+
+def test_prompt_explains_the_overfit_gate() -> None:
+    for code in ("insufficient_trades", "overfit_dsr_low", "overfit_drawdown_high"):
+        assert code in SYSTEM
+
+
+def test_new_rejection_codes_are_whitelisted_in_previous_decisions() -> None:
+    for code in (
+        "insufficient_trades",
+        "overfit_dsr_low",
+        "overfit_drawdown_high",
+        "overfit_unchecked",
+        "backtest_failed_recently",
+    ):
+        row = previous_row({"detail": f"{code}: whatever"}, frozenset())
+        assert row["detail"] == code

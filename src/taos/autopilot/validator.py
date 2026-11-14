@@ -17,6 +17,7 @@ from types import MappingProxyType
 from typing import cast
 
 from taos.autopilot.decision import Proposal
+from taos.autopilot.overfit_gate import OverfitFacts, check
 from taos.autopilot.tune import MAX_PATHS, TuneError, check_change, tuned_text
 from taos.config.autopilot_schema import AutopilotConfig
 from taos.skills.loader import StrategyError, parse_strategy
@@ -79,6 +80,9 @@ class Facts:
     # (strategi, mode) yang job terakhirnya gagal dalam cooldown: job gagal tidak memakan kuota,
     # jadi pengulangan yang sama dibatasi di sini.
     backtest_failed: frozenset[tuple[str, str]] = field(default_factory=frozenset[tuple[str, str]])
+    # Bukti overfitting per strategi (DSR + Monte Carlo dari backtest terbaru atas teks yang
+    # sama); tanpa entri = belum diperiksa = aktivasi ditolak (`overfit_gate`, fail-closed).
+    overfit: Mapping[str, OverfitFacts] = field(default_factory=dict[str, OverfitFacts])
 
     @property
     def active(self) -> frozenset[str]:
@@ -250,7 +254,15 @@ def _activate(proposal: Proposal, facts: Facts) -> Checked:
     if facts.real_money and not facts.evidence_ok.get(view.name, False):
         raise Rejected("no_evidence", "real money needs Q1 live or walk-forward evidence"
                        " (strong/suggestive, >= 20 episodes)")  # fmt: skip
+    _overfit_gate(facts, view.name)
     return {}, None
+
+
+def _overfit_gate(facts: Facts, name: str) -> None:
+    """Gerbang anti-overfitting: TIDAK dilewati `dev_mode` dan ambangnya bukan input agen."""
+    failed = check(facts.overfit.get(name))
+    if failed is not None:
+        raise Rejected(*failed)
 
 
 def _allowlisted(spec: StrategySpec, facts: Facts) -> None:
