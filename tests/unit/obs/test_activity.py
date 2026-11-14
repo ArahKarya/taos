@@ -87,8 +87,9 @@ FREE_TEXT = "SECRET PROMPT: buy everything now"
 def test_free_text_and_unknown_attrs_never_enter_the_ring() -> None:
     rec = Recorder()
     rec.point("llm", FREE_TEXT, "ok")  # nama dengan spasi: ditolak
-    rec.point("research", "web.read", FREE_TEXT, error=FREE_TEXT, prompt=FREE_TEXT,
-              items=3, model="m-1")  # fmt: skip
+    # Kunci di luar allowlist dibuang walau nilainya berbentuk kode.
+    rec.point("research", "web.read", FREE_TEXT, error=FREE_TEXT, prompt="PLANTED-token-1",
+              api_key="k-123", items=3, model="m-1")  # fmt: skip
     rec.point("nonsense", "x", "ok")
     rec.point("data", "candles", "TOKEN-7f3a9")  # status mirip kode tetapi bukan kata kode
 
