@@ -300,15 +300,17 @@ class StrategyRunner:
         for symbol in strategy.spec.symbols:
             span = activity.start("strategy", strategy.spec.name, symbol=symbol,
                                   timeframe=strategy.spec.timeframe)  # fmt: skip
+            error: str | None = None
             try:
                 result = self._run_symbol(strategy, strategy_id, symbol, now)
             except Exception as exc:
                 # Satu simbol yang error tidak menghentikan simbol/strategi lain.
                 _log.exception("strategy %s on %s failed", strategy.spec.name, symbol)
-                result = StepResult(strategy.spec.name, symbol, "error", type(exc).__name__)
-            # Status = kode langkah (no_signal, entered, ...); `detail` teks bebas tidak dikirim.
-            failed = result.status == "error"
-            activity.end(span, result.status, error=result.detail if failed else None)
+                error = type(exc).__name__
+                result = StepResult(strategy.spec.name, symbol, "error", error)
+            # Status = kode langkah (no_signal, entered, ...); `detail` teks bebas TIDAK pernah
+            # dikirim (review L): error hanya nama tipe exception.
+            activity.end(span, result.status, error=error)
             results.append(result)
         return results
 

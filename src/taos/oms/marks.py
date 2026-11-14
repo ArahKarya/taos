@@ -22,6 +22,11 @@ def sent(intent: OrderIntent, role: OrderRole, send: Callable[[], OrderStatus]) 
     """Span `order` di sekitar `Oms._send` (yang sendiri tidak pernah melempar)."""
     span = activity.start("order", role, symbol=intent.symbol, side=intent.side, qty=intent.qty,
                           venue=intent.venue)  # fmt: skip
-    status = send()
+    try:
+        status = send()
+    except BaseException:
+        # Review L: span tidak boleh tertinggal "berjalan" bila `_send` melempar (mis. DB).
+        activity.end(span, "error")
+        raise
     activity.end(span, status)
     return status

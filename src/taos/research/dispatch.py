@@ -123,11 +123,19 @@ class ResearchService:
     ) -> Envelope:
         """Monitor Live: satu panggilan = satu span (saluran.aksi, backend, jumlah item, kode
         error); argumen, URL, dan isi hasil riset tidak pernah dikirim."""
-        with activity.span("research", f"{channel_name}.{action_name}") as span:
+        with activity.span("research", self._span_name(channel_name, action_name)) as span:
             envelope = self._run(channel_name, action_name, raw_args, backend=backend)
             span.status = "ok" if envelope.ok else (envelope.error_code or "error")
             span.note(backend=envelope.backend, items=len(envelope.items), cached=envelope.cached)
         return envelope
+
+    def _span_name(self, channel_name: str, action_name: str) -> str:
+        """Kosakata tertutup (review M): argumen agent baru dipakai sebagai nama setelah saluran
+        DAN aksinya terbukti ada; selain itu konstanta, agar tidak jadi kanal teks bebas."""
+        for channel in self.channels:
+            if channel.name == channel_name and _has(channel, action_name):
+                return f"{channel_name}.{action_name}"
+        return UNKNOWN_SPAN
 
     def _run(
         self,
@@ -249,6 +257,9 @@ class ResearchService:
             while len(self._cache) >= MAX_CACHE_ENTRIES:
                 del self._cache[next(iter(self._cache))]  # yang paling lama disimpan
             self._cache[key] = (now + ttl_s, envelope)
+
+
+UNKNOWN_SPAN = "research.unknown"
 
 
 def _has(channel: Channel, action: str) -> bool:

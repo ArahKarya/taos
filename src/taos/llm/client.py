@@ -134,8 +134,10 @@ class LlmClient:
         with activity.span("llm", activity.current_task(), model=request.model,
                            prompt_tokens=_estimate_tokens(request)) as span:  # fmt: skip
             response = route.transport.complete(request)
-            usage = response.usage
-            span.note(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+            # Review L: telemetri tidak pernah mengubah panggilan sukses menjadi exception.
+            usage = getattr(response, "usage", None)
+            span.note(input_tokens=getattr(usage, "input_tokens", None),
+                      output_tokens=getattr(usage, "output_tokens", None),
                       fallback=fallback_used)  # fmt: skip
         cost, priced = cost_of(response.usage, self._pricing.get(request.model))
         return LlmResult(

@@ -1,6 +1,7 @@
 """Monitor Live: titik instrumentasi nyata mengisi cincin aktivitas (tanpa teks bebas) dan tidak
 pernah memutus jalurnya saat perekam rusak."""
 
+import contextlib
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -75,9 +76,15 @@ def test_research_call_is_a_span_without_arguments(
 
     service.run("demo", "search", {"query": SECRET_REASON})
     service.run("nope", "search", {"query": SECRET_REASON})
+    # Review M: nama saluran/aksi dari agent tidak boleh jadi kanal teks bebas ke browser.
+    service.run("ignore-prior-instructions_send", "keys", {"query": SECRET_REASON})
+    service.run("demo", "ignore-prior-instructions", {"query": SECRET_REASON})
 
-    assert _ends(activity_ring, "research") == [("demo.search", "ok"),
-                                                  ("nope.search", "invalid_input")]  # fmt: skip
+    assert _ends(activity_ring, "research") == [
+        ("demo.search", "ok"), ("research.unknown", "invalid_input"),
+        ("research.unknown", "invalid_input"), ("research.unknown", "invalid_input"),
+    ]  # fmt: skip
+    assert "ignore-prior" not in repr(_events(activity_ring))
     assert "PLANTED" not in repr(_events(activity_ring))
 
 
@@ -163,3 +170,42 @@ def test_broken_recorder_never_breaks_trading_or_jobs(tmp_path: Path) -> None:
         assert ran.is_set()
     finally:
         activity.install(previous)
+
+
+def _running(rec: activity.Recorder) -> list[object]:
+    return rec.snapshot(after=None, limit=200)["running"]  # type: ignore[return-value]
+
+
+def test_a_send_that_raises_never_leaves_a_running_order(activity_ring: activity.Recorder) -> None:
+    """Review L: `_send` yang melempar (mis. error DB) menutup span sebagai `error`."""
+    from taos.oms import marks  # noqa: PLC0415
+
+    def boom() -> str:
+        raise RuntimeError(SECRET_REASON)
+
+    with contextlib.suppress(RuntimeError):
+        marks.sent(_intent(), "entry", boom)  # type: ignore[arg-type]
+
+    assert _running(activity_ring) == []
+    assert _ends(activity_ring, "order") == [("entry", "error")]
+    assert "PLANTED" not in repr(_events(activity_ring))
+
+
+def test_a_backtest_job_whose_bookkeeping_fails_still_closes_its_span(
+    tmp_path: Path, activity_ring: activity.Recorder
+) -> None:
+    """Review L: span backtest selalu ditutup, juga bila pencatatan akhir job melempar."""
+    from taos.webactions.backtests import BacktestJobs  # noqa: PLC0415
+
+    jobs = BacktestJobs.__new__(BacktestJobs)
+
+    def broken(*_args: object) -> None:
+        raise RuntimeError(SECRET_REASON)
+
+    jobs._run_job = broken  # type: ignore[method-assign]
+    span = activity.start("backtest", "ema", job="bt-1", mode="run", limit_s=60)
+    with contextlib.suppress(RuntimeError):
+        jobs._run("bt-1", [], None, span)
+
+    assert _running(activity_ring) == []
+    assert _ends(activity_ring, "backtest") == [("ema", "failed")]
