@@ -27,6 +27,11 @@ from taos.runtime import running_pid
 
 READ_METHODS = frozenset({"market", "candles", "activity", "regime"})
 RPC_TIMEOUT_S = 2.0
+# `regime` mengambil candle dari bursa di daemon (tenggat total daemon 6 detik): timeout-nya
+# sendiri di atas itu, dan kunci + backoff-nya terpisah dari bacaan hidup (market, candles,
+# activity), supaya regime yang lambat tidak membekukan atau meracuni Monitor Live.
+REGIME_TIMEOUT_S = 9.0
+SLOW_METHODS = frozenset({"regime"})
 BACKOFF_S = 15.0  # daemon gagal/timeout: profil itu tidak ditanya lagi selama ini
 type Caller = Callable[..., dict[str, Any]]
 
@@ -59,21 +64,22 @@ class DaemonReader:
         if method not in READ_METHODS:
             raise ValueError(f"rpc method {method!r} is not a dashboard read method")
         key = (paths.name, method, repr(sorted((params or {}).items())))
-        lock = self._lock(paths.name)
-        with lock:  # satu panggilan per profil; yang lain menunggu lalu memakai cache
+        scope = f"{paths.name}:slow" if method in SLOW_METHODS else paths.name
+        lock = self._lock(scope)
+        with lock:  # satu panggilan per profil dan jalur; yang lain menunggu lalu memakai cache
             cached = self._cache.get(key)
             ttl = self.ttl_s if ttl_s is None else ttl_s
             if cached is not None and self.clock() - cached[0] < ttl:
                 return cached[1]
-            self._check_backoff(paths.name)
+            self._check_backoff(scope)
             try:
                 result = self._call(paths, method, dict(params or {}))
             except DaemonReadError as exc:
                 with self._guard:
-                    self._failed[paths.name] = (self.clock(), str(exc))
+                    self._failed[scope] = (self.clock(), str(exc))
                 raise
             with self._guard:
-                self._failed.pop(paths.name, None)
+                self._failed.pop(scope, None)
             with self._guard:
                 self._prune()
                 self._cache[key] = (self.clock(), result)
@@ -99,7 +105,10 @@ class DaemonReader:
 
     def _call(self, paths: ProfilePaths, method: str, params: dict[str, object]) -> dict[str, Any]:
         try:
-            return self.caller(ui_socket_path(paths), method, params, timeout_s=self.timeout_s,
+            timeout = (
+                max(self.timeout_s, REGIME_TIMEOUT_S) if method in SLOW_METHODS else self.timeout_s
+            )
+            return self.caller(ui_socket_path(paths), method, params, timeout_s=timeout,
                                owner=daemon_owner(paths))  # fmt: skip
         except NoDaemonError:
             raise DaemonReadError(no_daemon_reason(paths)) from None

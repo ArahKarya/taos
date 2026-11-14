@@ -6,9 +6,12 @@ alasan keluar dari order penutup terakhir). Hasil berupa objek beku; tidak ada y
 
 import sqlite3
 from collections import defaultdict
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from typing import Literal
 
 from taos.journal.decimal_codec import from_db
@@ -56,6 +59,18 @@ class ClosedTrade:
     @property
     def hold(self) -> timedelta:
         return self.closed_at - self.opened_at
+
+
+@contextmanager
+def open_readonly(path: Path, *, timeout_s: float = 2.0) -> Generator[sqlite3.Connection]:
+    """Koneksi hanya-baca singkat ke trades.db untuk daemon: bacaan tinjauan tidak boleh memakai
+    lock order-flow OMS (WAL: pembaca tidak menghalangi penulis dan sebaliknya)."""
+    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True, timeout=timeout_s)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        yield conn
+    finally:
+        conn.close()
 
 
 def load_closed_trades(conn: sqlite3.Connection, *, limit: int) -> list[ClosedTrade]:

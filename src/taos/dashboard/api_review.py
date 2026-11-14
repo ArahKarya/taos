@@ -12,7 +12,7 @@ import re
 from typing import Any, cast
 
 from taos.dashboard.api_journal import Json, Result
-from taos.dashboard.apictx import ProfileContext, unavailable
+from taos.dashboard.apictx import ProfileContext, ProfileFiles, unavailable
 from taos.dashboard.apijson import ApiError, iso
 from taos.dashboard.daemon import DaemonReader, DaemonReadError
 from taos.marketdata.source import TIMEFRAMES
@@ -38,7 +38,7 @@ def trade_review(ctx: ProfileContext) -> Result:
     return {**data, "trades": trades}, {}
 
 
-def regime(ctx: ProfileContext, reader: DaemonReader) -> Result:
+def regime(ctx: ProfileFiles, reader: DaemonReader) -> Result:
     timeframe = ctx.query.get("timeframe") or DEFAULT_TIMEFRAME
     if timeframe not in TIMEFRAMES:
         raise ApiError(400, "bad_request", f"timeframe must be one of {', '.join(TIMEFRAMES)}")

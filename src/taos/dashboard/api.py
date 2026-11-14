@@ -90,7 +90,6 @@ PROFILE_ROUTES: Mapping[str, Route] = {
     "activity": lambda ctx, app: api_activity.activity(ctx, app.daemon),
     # Tinjauan operator (hanya baca): ledger trades + regime pasar dari daemon
     "trade-review": lambda ctx, _app: api_review.trade_review(ctx),
-    "regime": lambda ctx, app: api_review.regime(ctx, app.daemon),
 }
 # Route yang hanya membaca berkas profil (bukan journal): tetap jalan saat trades.db belum
 # dimigrasi, justru saat operator paling butuh log.
@@ -219,6 +218,8 @@ def profile_result(
     files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
     if files is not None:
         return files(open_files(name, now=now, query=query))
+    if parts == ("regime",):  # hanya bertanya ke daemon: tidak butuh trades.db atau config
+        return api_review.regime(open_files(name, now=now, query=query), app.daemon)
     if api_u4.is_u4_route(parts):  # U4b (B62): editor strategi
         with open_profile(name, now=now, query=query, timeout_s=app.collect.timeout_s) as ctx:
             return api_u4.route(ctx, parts)

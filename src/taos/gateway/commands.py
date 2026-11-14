@@ -9,6 +9,7 @@
 
 import logging
 import secrets
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -17,6 +18,7 @@ from typing import Any, Protocol, cast
 from taos.config.profile import ProfilePaths
 from taos.gateway.base import IncomingMessage
 from taos.gateway.memory_command import memory_command
+from taos.marketdata.source import TIMEFRAMES
 from taos.pipeline.views import board_summary
 from taos.review.regime_view import regime_text
 from taos.review.render import review_text
@@ -59,7 +61,7 @@ class _Pending:
 
 
 class CommandRouter:
-    def __init__(
+    def __init__(  # noqa: PLR0913 - titik perakitan, semua keyword-only kecuali dua pertama
         self,
         control: DaemonControl,
         paths: ProfilePaths,
@@ -67,6 +69,7 @@ class CommandRouter:
         allowed_user_ids: tuple[int, ...],
         desk: Desk | None = None,
         clock: Callable[[], float] = time.time,
+        reply: Callable[[int, str], object] | None = None,
     ) -> None:
         self._control = control
         self._paths = paths
@@ -76,6 +79,11 @@ class CommandRouter:
         self._pending: dict[tuple[int, str], _Pending] = {}
         self._strangers: dict[int, float] = {}
         self._regime_at: float | None = None
+        # Pembacaan regime memanggil bursa: dengan `reply`, ia jalan di thread sendiri supaya
+        # /kill dan /panic di thread gateway tidak menunggu bursa yang lambat.
+        self._reply = reply
+        self._regime_running = False
+        self._regime_guard = threading.Lock()
 
     def handle(self, message: IncomingMessage) -> str | None:
         """Balasan untuk pesan ini, atau None bila pesan diabaikan (bukan operator)."""
@@ -114,7 +122,7 @@ class CommandRouter:
             return "Ignored: message time is ahead of this machine's clock; check NTP on the Pi."
         return None
 
-    def _dispatch(self, message: IncomingMessage) -> str | None:
+    def _dispatch(self, message: IncomingMessage) -> str | None:  # noqa: PLR0911 - satu cabang per perintah
         text = message.text.strip()
         if not text.startswith("/"):
             if self._desk is None:
@@ -136,10 +144,11 @@ class CommandRouter:
             "memory": lambda _a: memory_command(self._paths.state_db, args),
             "board": lambda _a: board_summary(self._paths.state_db),
             "trade_review": self._trade_review,
-            "market_regime": self._market_regime,
         }
         if name in simple:
             return simple[name](arg)
+        if name == "market_regime":
+            return self._market_regime(message.chat_id, arg)
         if name in {"panic", "resume"}:
             return self._ask(message.user_id, name, arg)
         if name == "confirm":
@@ -201,14 +210,46 @@ class CommandRouter:
             params["limit"] = int(count)
         return review_text(_json(self._control.trade_review)(params))
 
-    def _market_regime(self, timeframe: str | None) -> str:
+    def _market_regime(self, chat: int, timeframe: str | None) -> str:
+        if timeframe is not None and timeframe not in TIMEFRAMES:
+            raise ValueError(f"timeframe must be one of {', '.join(TIMEFRAMES)}")
         now = self._clock()
         if self._regime_at is not None and now - self._regime_at < REGIME_COOLDOWN_S:
             wait = int(REGIME_COOLDOWN_S - (now - self._regime_at)) + 1
             return f"Tunggu {wait} detik sebelum /market_regime berikutnya."
         self._regime_at = now
+        if self._reply is None:
+            return self._regime_text(timeframe)
+        with self._regime_guard:
+            if self._regime_running:
+                return "Pembacaan regime sebelumnya masih berjalan; hasilnya menyusul."
+            self._regime_running = True
+        threading.Thread(
+            target=self._regime_job, args=(chat, timeframe), name="taos-gateway-regime",
+            daemon=True,
+        ).start()  # fmt: skip
+        return "Membaca regime pasar (paling lama 6 detik), hasilnya menyusul..."
+
+    def _regime_text(self, timeframe: str | None) -> str:
         params: dict[str, object] = {"timeframe": timeframe} if timeframe else {}
         return regime_text(_json(self._control.regime)(params))
+
+    def _regime_job(self, chat: int, timeframe: str | None) -> None:
+        try:
+            text = self._regime_text(timeframe)
+        except ValueError as exc:
+            text = f"Refused: {exc}"
+        except Exception:
+            _log.exception("gateway regime read failed")
+            text = "Command failed; see the daemon log."
+        finally:
+            with self._regime_guard:
+                self._regime_running = False
+        try:
+            if self._reply is not None:
+                self._reply(chat, text)
+        except Exception:
+            _log.exception("gateway regime reply failed")
 
     # --- kendali ---------------------------------------------------------------------------
 

@@ -1,5 +1,7 @@
 """`/trade_review` dan `/market_regime`: perintah operator hanya-baca lewat gateway Telegram."""
 
+import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -9,6 +11,7 @@ import pytest
 
 from taos.config.profile import init_profile
 from taos.domain.types import Candle
+from taos.gateway.base import IncomingMessage
 from taos.gateway.commands import HELP, CommandRouter
 from taos.gateway.service import GatewayService
 from taos.gateway.telegram import TelegramAdapter
@@ -59,8 +62,6 @@ def _say(service: GatewayService, telegram: FakeTelegram, text: str, **kw: Any) 
 
 
 def _now() -> list[float]:
-    import time  # noqa: PLC0415
-
     return [time.time()]
 
 
@@ -142,3 +143,105 @@ def test_commands_do_not_write(runtime: TradingRuntime) -> None:
     _say(service, telegram, "/trade_review")
     _say(service, telegram, "/market_regime")
     assert conn.total_changes == before
+
+
+# --- M1: /market_regime di luar thread gateway; L2: batas panjang Telegram ---------------------
+
+
+class _GateSource(_TrendSource):
+    """Candle ditahan sampai `gate` dilepas (saat `armed`): bursa yang lambat."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.gate = threading.Event()
+        self.armed = False
+
+    def candles(
+        self, symbol: str, timeframe: str, since: object = None, limit: int = 500
+    ) -> list[Candle]:
+        if self.armed:
+            self.gate.wait(20)
+        return super().candles(symbol, timeframe, since, limit)
+
+
+def _msg(text: str) -> IncomingMessage:
+    return IncomingMessage(OPERATOR, OPERATOR, "private", text, int(time.time()))
+
+
+def test_kill_is_handled_while_a_slow_regime_read_is_in_progress() -> None:
+    paths = init_profile("demo").paths
+    paths.config.write_text(
+        "equity_allocation: 1000\nrisk:\n  allowlist:\n    paper: [BTC/USDT]\n", encoding="utf-8"
+    )
+    source = _GateSource()
+    runtime = build_paper_runtime("demo", source=source, with_cache=False)
+    replies: list[tuple[int, str]] = []
+    router = CommandRouter(DaemonControl(runtime), runtime.paths, allowed_user_ids=(OPERATOR,),
+                           reply=lambda chat, text: replies.append((chat, text)))  # fmt: skip
+    try:
+        source.armed = True
+        started = time.monotonic()
+        ack = router.handle(_msg("/market_regime"))
+        assert ack is not None
+        assert "Membaca regime" in ack
+        killed = router.handle(_msg("/kill"))
+        assert time.monotonic() - started < 2.0  # gateway tidak menunggu bursa
+        assert killed is not None
+        assert "Kill switch ON" in killed
+        assert replies == []  # hasil regime belum ada: bursa masih menahan
+        source.gate.set()
+        deadline = time.monotonic() + 10
+        while not replies and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert replies
+        assert replies[0][0] == OPERATOR
+        assert "Regime pasar" in replies[0][1]
+    finally:
+        source.gate.set()
+        runtime.close()
+
+
+def test_regime_background_job_failure_is_reported_not_swallowed(runtime: TradingRuntime) -> None:
+    replies: list[tuple[int, str]] = []
+
+    class Broken(DaemonControl):
+        def regime(self, params: dict[str, object]) -> dict[str, object]:
+            raise RuntimeError("boom secret detail")
+
+    router = CommandRouter(Broken(runtime), runtime.paths, allowed_user_ids=(OPERATOR,),
+                           reply=lambda chat, text: replies.append((chat, text)))  # fmt: skip
+    router.handle(_msg("/market_regime"))
+    deadline = time.monotonic() + 5
+    while not replies and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert replies
+    assert "Command failed" in replies[0][1]
+    assert "boom" not in replies[0][1]
+
+
+def test_replies_fit_one_telegram_message_with_many_trades_and_strategies(
+    runtime: TradingRuntime,
+) -> None:
+    conn = runtime.oms.journal.connection
+    for i in range(60):
+        add_trade(conn, name=f"strategy-with-a-long-name-{i}", opened_min=i * 100)
+    telegram = FakeTelegram()
+    reply = _say(_service(telegram, runtime, _now()), telegram, "/trade_review 200")
+    assert len(reply) < 4000
+    assert "strategi lain" in reply
+
+
+def test_regime_text_is_cut_on_a_line_boundary_when_too_long() -> None:
+    from taos.review.regime_view import read_regimes, regime_text  # noqa: PLC0415
+
+    class Flat:
+        def candles(self, symbol: str, timeframe: str, limit: int) -> list[Candle]:
+            return _TrendSource().candles(symbol, timeframe, None, limit)
+
+    symbols = [f"COIN{i}/USDT" for i in range(60)]
+    text = regime_text(read_regimes(Flat(), symbols, "1h", short_capable=False))
+    assert len(text) < 4000
+    assert text.endswith("selengkapnya di dashboard)")
+    assert "Catatan: venue spot" in text  # catatan penting tidak ikut terpotong
+    body = text.rsplit("\n", 1)[0]
+    assert not body.endswith(" ")  # tidak berhenti di tengah baris

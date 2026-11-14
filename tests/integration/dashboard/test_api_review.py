@@ -132,3 +132,11 @@ def test_reads_do_not_modify_the_journal() -> None:
         conn = sqlite3.connect(r.paths.trades_db)
         assert conn.execute("SELECT count(*) FROM trades").fetchone() == (3,)
         conn.close()
+
+
+def test_regime_does_not_need_the_journal_but_trade_review_does() -> None:
+    with rig() as r:
+        for name in ("trades.db", "trades.db-wal", "trades.db-shm"):
+            (r.paths.root / name).unlink(missing_ok=True)
+        assert r.get("regime").status_code == 200
+        assert r.get("trade-review").status_code == 503

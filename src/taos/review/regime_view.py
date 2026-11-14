@@ -7,13 +7,15 @@ tidak ada rumus regime kedua. Data gagal = tidak ada sisi (fail-closed) dengan k
 """
 
 import logging
-from collections.abc import Sequence
+import time
+from collections.abc import Callable, Sequence
 from decimal import Decimal
 from typing import Any, Protocol
 
 from taos.domain.types import Candle
 from taos.marketdata import indicators as ind
 from taos.marketdata.source import TIMEFRAMES
+from taos.review.render import fit_text
 from taos.skills.regime import efficiency_ratio, evaluate_regime, volatility_rank
 from taos.skills.schema import Regime
 
@@ -42,11 +44,34 @@ def _num(value: Decimal | None) -> str | None:
     return format(value.quantize(_PLACES).normalize(), "f")
 
 
-def read_regimes(
-    market: MarketReader, symbols: Sequence[str], timeframe: str, *, short_capable: bool
+def read_regimes(  # noqa: PLR0913 - keyword-only konfigurasi pembacaan
+    market: MarketReader,
+    symbols: Sequence[str],
+    timeframe: str,
+    *,
+    short_capable: bool,
+    deadline_s: float | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    rows_out: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
+    """Baca tiap simbol berurutan. Setelah `deadline_s` (dari awal) simbol sisa = `no_data`,
+    tanpa mengambil candle lagi; `rows_out` diisi langsung agar pemanggil di thread lain bisa
+    mengambil hasil sebagian bila tenggat kerasnya habis lebih dulu."""
     if timeframe not in TIMEFRAMES:
         raise ValueError(f"timeframe must be one of {', '.join(TIMEFRAMES)}")
+    rows = rows_out if rows_out is not None else []
+    cutoff = None if deadline_s is None else clock() + deadline_s
+    for symbol in symbols:
+        late = cutoff is not None and clock() >= cutoff
+        rows.append(_empty(symbol, "no_data") if late else _row(market, symbol, timeframe))
+    return regime_payload(rows, symbols, timeframe, short_capable=short_capable)
+
+
+def regime_payload(
+    rows: Sequence[dict[str, Any]], symbols: Sequence[str], timeframe: str, *, short_capable: bool
+) -> dict[str, Any]:
+    """Bentuk jawaban; simbol yang belum punya baris diisi `no_data` (fail-closed)."""
+    done = {r["symbol"]: r for r in rows}
     return {
         "timeframe": timeframe,
         "short_capable": short_capable,
@@ -58,7 +83,7 @@ def read_regimes(
             "er_min": _num(_FULL.er_min),
             "rsi_period": RSI_PERIOD,
         },
-        "symbols": [_row(market, s, timeframe) for s in symbols],
+        "symbols": [done.get(s) or _empty(s, "no_data") for s in symbols],
     }
 
 
@@ -129,11 +154,11 @@ def regime_text(data: dict[str, Any]) -> str:
     if not rows:
         return "Regime pasar: allowlist kosong, tidak ada simbol untuk dibaca."
     lines = [f"Regime pasar (timeframe {data['timeframe']}, candle tertutup)"]
+    if not data["short_capable"]:  # di atas: tidak boleh ikut terpotong
+        lines.append("Catatan: venue spot, sisi short tidak pernah dibuka.")
     for row in rows:
         lines.extend(_row_lines(row))
-    if not data["short_capable"]:
-        lines.append("Catatan: venue spot, sisi short tidak pernah dibuka.")
-    return "\n".join(lines)
+    return fit_text("\n".join(lines))
 
 
 def _row_lines(row: dict[str, Any]) -> list[str]:

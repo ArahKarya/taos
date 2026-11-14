@@ -14,6 +14,9 @@ from taos.review.trades import ClosedTrade, load_closed_trades
 DEFAULT_LIMIT = 50
 SHOWN_IN_TEXT = 10
 _PLACES = Decimal("1e-8")
+TELEGRAM_SAFE = 3500  # batas Telegram 4096; sisa ruang untuk awalan/akhiran
+MAX_STRATEGY_LINES = 8
+TRUNCATED = "... (dipotong; selengkapnya di dashboard)"
 EMPTY_TEXT = "Belum ada trade tertutup di profil ini."
 REASONS = {
     "stop": "stop",
@@ -102,6 +105,17 @@ def _trade(t: ClosedTrade) -> dict[str, Any]:
 # --- teks Telegram --------------------------------------------------------------------------
 
 
+def fit_text(text: str, limit: int = TELEGRAM_SAFE) -> str:
+    """Potong di batas baris agar satu balasan muat di satu pesan Telegram."""
+    if len(text) <= limit:
+        return text
+    room = limit - len(TRUNCATED) - 1
+    head = text[:room]
+    if "\n" in head:
+        head = head[: head.rindex("\n")]
+    return f"{head}\n{TRUNCATED}"
+
+
 def hold_text(seconds: int) -> str:
     days, rest = divmod(max(seconds, 0), 86_400)
     hours, rest = divmod(rest, 3_600)
@@ -152,14 +166,17 @@ def review_text(data: dict[str, Any]) -> str:
     if s["avg_hold_s"] is not None:
         lines.append(f"tahan rata-rata {hold_text(s['avg_hold_s'])}")
     lines.append("Per strategi:")
+    shown = data["by_strategy"][:MAX_STRATEGY_LINES]
     lines.extend(
         f"- {r['name']}: {r['count']} trade | win {_short(r['win_rate_pct'], 0, sign=False)}%"
         f" | PnL {_short(r['total_pnl'])}"
-        for r in data["by_strategy"]
+        for r in shown
     )
+    if len(data["by_strategy"]) > len(shown):
+        lines.append(f"- ... {len(data['by_strategy']) - len(shown)} strategi lain")
     lines.append(f"Trade terakhir ({min(SHOWN_IN_TEXT, data['count'])}):")
     lines.extend(_trade_line(t) for t in data["trades"][:SHOWN_IN_TEXT])
-    return "\n".join(lines)
+    return fit_text("\n".join(lines))
 
 
 def _trade_line(t: dict[str, Any]) -> str:

@@ -15,8 +15,9 @@ from taos.oms.journal import WIB
 from taos.oms.panic import enforce, open_positions
 from taos.oms.reconcile import reconcile
 from taos.operator import OPERATOR_ACTOR, position_rows, resume_in, status_from
-from taos.review.regime_view import read_regimes
+from taos.review.regime_service import RegimeService
 from taos.review.render import DEFAULT_LIMIT, review_json
+from taos.review.trades import open_readonly
 from taos.risk.snapshot import KillMode
 from taos.rpc import reads
 from taos.runtime import TradingRuntime
@@ -37,6 +38,7 @@ class DaemonControl:
         self._runtime = runtime
         self._actor = actor
         self._started = time.monotonic()
+        self._regime = RegimeService(runtime.market)
 
     def handlers(self) -> dict[str, Handler]:
         return {name: getattr(self, name) for name in METHODS}
@@ -126,9 +128,9 @@ class DaemonControl:
         limit = params.get("limit", DEFAULT_LIMIT)
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_REVIEW:
             raise ValueError(f"limit must be an integer 1..{MAX_REVIEW}")
-        oms = self._runtime.oms
-        with oms.lock:
-            return dict(review_json(oms.journal.connection, limit=limit))
+        # Koneksi hanya-baca sendiri: bacaan ini tidak menunggu (atau menahan) lock order-flow.
+        with open_readonly(self._runtime.paths.trades_db) as conn:
+            return dict(review_json(conn, limit=limit))
 
     def regime(self, params: dict[str, object]) -> dict[str, object]:
         """Bacaan regime tiap simbol allowlist lewat jalur candle yang sama dengan strategi."""
@@ -139,7 +141,7 @@ class DaemonControl:
         symbols = runtime.config.risk.allowlist.get(runtime.venue.name, ())
         with runtime.oms.lock:
             perp = runtime.venue.capabilities().perp
-        return dict(read_regimes(runtime.market, symbols, timeframe, short_capable=perp))
+        return dict(self._regime.read(symbols, timeframe, short_capable=perp))
 
     # --- kendali darurat -------------------------------------------------------------------
 
