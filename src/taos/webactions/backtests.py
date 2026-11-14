@@ -356,7 +356,12 @@ def summary(result: dict[str, Any]) -> dict[str, str]:
         return {}
     found = cast("dict[str, object]", metrics)
     out = {k: str(found[k]) for k in SUMMARY_KEYS if found.get(k) is not None}
-    return {**out, **_rejection_summary(result), **_edge_summary(result.get("significance"))}
+    return {
+        **out,
+        **_rejection_summary(result),
+        **_edge_summary(result.get("significance")),
+        **_overfit_summary(result.get("overfit")),
+    }
 
 
 def _rejection_summary(result: dict[str, Any]) -> dict[str, str]:
@@ -370,6 +375,23 @@ def _rejection_summary(result: dict[str, Any]) -> dict[str, str]:
     ):
         return {}
     return {"signals": str(signals), "rejected": str(len(cast("list[object]", rejections)))}
+
+
+def _overfit_summary(block: object) -> dict[str, str]:
+    """DSR + Monte Carlo (anti-overfitting) untuk daftar job dan bukti autopilot."""
+    if not isinstance(block, dict):
+        return {}
+    data = cast("dict[str, object]", block)
+    dsr, mc = data.get("dsr"), data.get("monte_carlo")
+    pairs = (("overfit_trades", data.get("trades")),
+             ("dsr_probability", _field(dsr, "probability")),
+             ("mc_p95_drawdown_pct", _field(mc, "drawdown_p95_pct")),
+             ("mc_prob_loss_pct", _field(mc, "prob_loss_pct")))  # fmt: skip
+    return {k: str(v) for k, v in pairs if v is not None}
+
+
+def _field(block: object, key: str) -> object:
+    return cast("dict[str, object]", block).get(key) if isinstance(block, dict) else None
 
 
 def _edge_summary(block: object) -> dict[str, str]:

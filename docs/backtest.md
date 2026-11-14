@@ -132,6 +132,46 @@ initializer. Urutan dan hasil identik dengan `--jobs 1`.
   `lone_spike`, `set_changed`), lalu satu baris `kind=holdout` bila ada. Decimal sebagai string
   biasa.
 
+## Pemeriksaan overfitting: Deflated Sharpe dan Monte Carlo
+
+Setiap `run` dan `walkforward` menambah blok JSON `overfit` (dan satu baris `Overfit check:` di
+terminal); `sweep` tidak, karena seleksi in-sample membuat nilainya tak bermakna.
+
+- **Deflated Sharpe Ratio** (Bailey & López de Prado 2014): peluang Sharpe per trade itu nyata,
+  dikoreksi jumlah percobaan (registri `strategy_trials`), skewness, kurtosis, dan panjang sampel.
+- **Monte Carlo**: bootstrap 1000 kali atas trade tertutup (seed deterministik, CPU dibatasi):
+  pita p5/p50/p95 max drawdown dan return, plus peluang rugi.
+- Blok juga memuat `fee_bps`, `slippage_bps`, dan `period`. Galat tak terduga saat menghitung tidak
+  membuang hasil backtest atau pencatatan percobaan: blok berisi `error`.
+
+Batasan yang harus dipahami (DSR bukan bukti mutlak):
+
+- Varians Sharpe ANTAR percobaan tidak tersimpan, jadi benchmark memakai varians penaksir Sharpe
+  sendiri sebagai proksi. Bila percobaan sebenarnya lebih beragam, DSR terlalu optimis. Kait
+  `trial_sharpe_var` siap dipakai bila varians sungguhan kelak dicatat.
+- Percobaan dianggap independen dan return per trade i.i.d. Bootstrap membuang urutan asli
+  (autokorelasi, klaster rugi), jadi pita drawdown condong optimis; baca sebagai batas bawah risiko.
+- Registri menghitung konfigurasi, bukan jendela waktu. Gerbang autopilot menutup celah ini sebagian:
+  tiap jendela backtest berbeda untuk teks strategi yang sama menambah jumlah percobaan DSR.
+
+### Gerbang aktivasi autopilot
+
+Konstanta kode di `src/taos/autopilot/overfit_gate.py` (agen/LLM tidak bisa mengubahnya; `dev_mode`
+tidak berpengaruh). Di profil UANG SUNGGUHAN gerbang memblokir, di paper/testnet advisori (aktivasi
+lolos, kode tercatat di jurnal keputusan dan terlihat di bukti LLM):
+
+| Kode | Syarat lolos |
+|---|---|
+| `overfit_unchecked` | ada backtest atas teks yang PERSIS sama dengan blok `overfit` |
+| `overfit_stale` | backtest selesai <= 30 hari lalu |
+| `overfit_costs_low` | fee/slippage backtest >= fee venue paper profil / 5 bps |
+| `insufficient_trades` | >= 30 observasi DSR |
+| `overfit_dsr_low` | probabilitas DSR >= 0,95 |
+| `overfit_drawdown_high` | p95 max drawdown Monte Carlo <= 25% |
+
+Uang sungguhan: hanya walk-forward dengan jendela >= 90 hari yang dihitung, dan yang TERBURUK dari 3
+job terakhir menentukan.
+
 ## Peringatan overfit
 
 - **Multiple testing.** Makin banyak kombinasi dicoba, makin besar peluang set terbaik hanya

@@ -3,10 +3,11 @@
 Yang dipalsukan: model (skrip), fakta kesehatan (nilai tetap), signifikansi live, Telegram (daftar).
 """
 
+import hashlib
 import json
 import threading
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -18,6 +19,9 @@ from taos.autopilot.preconditions import Health
 from taos.autopilot.store import AutopilotStore, sync_state
 from taos.config.autopilot_schema import AutopilotConfig
 from taos.config.loader import load_config
+from taos.config.profile import ProfilePaths
+from taos.journal import db
+from taos.journal.db import transaction
 from taos.llm.scripted import ScriptedModelClient
 from taos.llm.types import LlmResult, Message, NormalizedResponse, ToolSpec, Usage
 from taos.settings.store import SettingsStore
@@ -32,6 +36,26 @@ HEALTHY = Health(
     kill_scopes=(), reconciliation=(), pending_fees=0, daily_loss_pct=Decimal(0),
     drawdown_pct=Decimal(0), budget_reason=None,
 )  # fmt: skip
+
+
+def seed_overfit(paths: ProfilePaths) -> None:
+    """Backtest selesai yang lolos gerbang anti-overfitting untuk teks tiap strategi sekarang
+    (test aktivasi tidak sedang menguji gerbang itu; lihat `test_overfit_gate`)."""
+    block = {"trades": 60, "fee_bps": "10", "slippage_bps": "5",
+             "dsr": {"probability": "0.9900", "observations": 60},
+             "monte_carlo": {"drawdown_p95_pct": "10.00"}}  # fmt: skip
+    now = datetime.now(UTC).isoformat()
+    with closing(db.open_database(paths.state_db, "state")) as conn, transaction(conn):
+        for path in sorted(paths.skills.glob("*/SKILL.md")):
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            result = json.dumps({"overfit": block, "trial": {"spec_sha": sha}})
+            params = json.dumps({"from": "2026-01-01", "to": "2026-06-01"})
+            conn.execute(
+                "INSERT OR IGNORE INTO backtest_jobs (id, strategy, mode, params, status,"
+                " created_at, finished_at, summary, result) VALUES (?, ?, 'walkforward', ?,"
+                " 'done', ?, ?, '{}', ?)",
+                (f"bt-ovf-{sha[:16]}", path.parent.name, params, now, now, result),
+            )  # fmt: skip
 
 
 def reply(*actions: dict[str, Any], summary: str = "cycle") -> str:
@@ -82,7 +106,11 @@ class Cycle:
                          lambda: datetime.now(UTC) + self.shift,
                          lambda: self.file_autopilot or autopilot)  # fmt: skip
 
+    def seed_overfit(self) -> None:
+        seed_overfit(self.rig.paths)
+
     def run(self, *texts: str, before: Callable[[], object] | None = None) -> str:
+        self.seed_overfit()
         return run_cycle(self.deps(*texts, before=before), SLOT)
 
     def ui_actions(self) -> list[tuple[Any, ...]]:
