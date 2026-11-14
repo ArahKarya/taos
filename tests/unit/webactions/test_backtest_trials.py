@@ -218,3 +218,15 @@ def test_summary_counts_signals_rejected_by_the_risk_engine() -> None:
 
     assert (found["signals"], found["rejected"]) == ("16", "16")
     assert "signals" not in summary({"metrics": {"trades": 0}, "signals": True, "rejections": []})
+
+
+def test_summary_exposes_overfit_numbers() -> None:
+    result = {**_result(), "overfit": {"trades": 45, "dsr": {"probability": "0.9712"},
+                                       "monte_carlo": {"drawdown_p95_pct": "12.50",
+                                                       "prob_loss_pct": "3.10"}}}  # fmt: skip
+    found = summary(result)
+    assert found["dsr_probability"] == "0.9712"
+    assert found["mc_p95_drawdown_pct"] == "12.50"
+    assert found["mc_prob_loss_pct"] == "3.10"
+    assert found["overfit_trades"] == "45"
+    assert "dsr_probability" not in summary(_result())

@@ -237,3 +237,38 @@ def test_cli_rejects_bad_mc_runs(runs: str, monkeypatch: pytest.MonkeyPatch) -> 
 
     assert code != 0
     assert "mc-runs" in out
+
+
+def test_run_json_has_overfit_block_with_trial_count_and_seed() -> None:
+    _profile()
+
+    code, data = _run(edge=EdgeOptions(seed=9))
+
+    assert code == 0, data
+    block = data["overfit"]
+    assert isinstance(block, dict)
+    assert block["trades"] == 1
+    assert block["dsr"]["trials"] == data["significance"]["trials"]  # type: ignore[index]
+    assert block["dsr"]["probability"] is None  # satu trade: terlalu pendek  # type: ignore[index]
+    assert block["monte_carlo"]["runs"] == 1000  # type: ignore[index]
+    assert block["monte_carlo"]["seed"] == "9"  # type: ignore[index]
+    assert D(block["monte_carlo"]["return_p50_pct"]) < 0  # type: ignore[index]
+
+
+def test_overfit_is_deterministic_across_runs() -> None:
+    _profile()
+    _, first = _run(edge=EdgeOptions(seed=9, record=False))
+    _, second = _run(edge=EdgeOptions(seed=9, record=False))
+    assert first["overfit"] == second["overfit"]
+
+
+def test_text_output_has_overfit_line() -> None:
+    _profile()
+    lines: list[str] = []
+    backtest_profile(
+        BacktestRequest(profile="demo", strategy="tiny-breakout", start=sc.START,
+                        end=sc.T0 + sc.HOUR * 24, slippage_bps=D(0)),
+        source=ScenarioSource(sc.stop_case()), write=lines.append, now=lambda: NOW,
+        edge=EdgeOptions(record=False),
+    )  # fmt: skip
+    assert any(line.startswith("Overfit check:") for line in lines)

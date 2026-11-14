@@ -34,6 +34,7 @@ from taos.backtest.harness import (
 from taos.backtest.harness_csv import write_walkforward_csv
 from taos.backtest.harness_report import render_sweep, render_walkforward, write_csv
 from taos.backtest.harness_results import EXPLICIT_FEE
+from taos.backtest.overfit import overfit_for_walkforward, overfit_line
 from taos.backtest.results import BacktestData, BacktestOptions
 from taos.backtest.trial_log import TrialLogError
 from taos.config.profile import ProfilePaths
@@ -156,15 +157,25 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
             write_walkforward_csv(csv_path, result)
         sig, trial = assess_walkforward(setup.paths, setup.variants[0].strategy, result, data,
                                         grid=setup.grid, edge=edge)  # fmt: skip
+        overfit = overfit_for_walkforward(result, sig)
         record_plan(setup.paths, trial, edge, now)
     except (*_ERRORS, OSError) as exc:
         write(f"Error: {exc}")
         return 1
     if as_json:
-        payload = {**result.to_dict(), "significance": sig.to_dict(), "trial": trial.to_dict()}
+        payload = {
+            **result.to_dict(),
+            "significance": sig.to_dict(),
+            "trial": trial.to_dict(),
+            "overfit": overfit.to_dict(),
+        }
         write(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        for line in [*render_walkforward(result, setup.config.base_currency), edge_line(sig)]:
+        for line in [
+            *render_walkforward(result, setup.config.base_currency),
+            edge_line(sig),
+            overfit_line(overfit),
+        ]:
             write(line)
         if note:
             write(f"Note: {note}")

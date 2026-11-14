@@ -20,6 +20,7 @@ from taos.backtest.edge import EdgeOptions, edge_line
 from taos.backtest.edge_command import assess_run, record_plan
 from taos.backtest.engine import BacktestError, run_backtest
 from taos.backtest.market import ATR_PERIOD, ATR_TIMEFRAME
+from taos.backtest.overfit import overfit_for_run, overfit_line
 from taos.backtest.report import render
 from taos.backtest.results import BacktestData, BacktestOptions, BacktestResult
 from taos.backtest.trial_log import TrialLogError
@@ -85,6 +86,7 @@ def backtest_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti
         result, data = _execute(paths, config, strategy, request, source=market_source, now=now())
         sig, plan = assess_run(paths, strategy, result, data, timeframe=request.timeframe,
                                edge=edge)  # fmt: skip
+        overfit = overfit_for_run(result, sig)
         record_plan(paths, plan, edge, now)
     except (BacktestError, RuntimeConfigError, TrialLogError) as exc:
         write(f"Error: {exc}")
@@ -92,10 +94,15 @@ def backtest_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti
     finally:
         shutdown_logging()
     if as_json:
-        payload = {**result.to_dict(), "significance": sig.to_dict(), "trial": plan.to_dict()}
+        payload = {
+            **result.to_dict(),
+            "significance": sig.to_dict(),
+            "trial": plan.to_dict(),
+            "overfit": overfit.to_dict(),
+        }
         write(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
-        for line in [*render(result, config.base_currency), edge_line(sig)]:
+        for line in [*render(result, config.base_currency), edge_line(sig), overfit_line(overfit)]:
             write(line)
     return 0
 
