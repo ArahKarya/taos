@@ -1,0 +1,211 @@
+/*
+ * Monitor Live. One grid that never leaves an empty cell: 4 columns on a desktop (running + feed
+ * span 4, cycle + schedule span 2 each), 2 on a tablet (everything spans 2), 1 on a phone.
+ * Colours are the theme tokens; the kind label text carries the meaning, colour only helps.
+ */
+.mon-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  column-gap: 2ch;
+  align-items: stretch;
+}
+.mon-s4 {
+  grid-column: span 4;
+}
+.mon-s2 {
+  grid-column: span 2;
+}
+@media (max-width: 79.99rem) {
+  .mon-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .mon-s4,
+  .mon-s2 {
+    grid-column: span 2;
+  }
+}
+@media (max-width: 47.99rem) {
+  .mon-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .mon-s4,
+  .mon-s2 {
+    grid-column: auto;
+  }
+}
+
+.mon-live {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 1ch;
+}
+.mon-dot {
+  display: inline-block;
+  width: 1ch;
+  height: 1ch;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.mon-live[data-transport="stream"] {
+  color: var(--profit);
+}
+.mon-live[data-transport="stream"] .mon-dot {
+  background: var(--profit);
+  box-shadow: 0 0 6px var(--profit);
+}
+.mon-live[data-transport="polling"] {
+  color: var(--warn-text);
+}
+.mon-live[data-transport="polling"] .mon-dot {
+  background: var(--warn-text);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .mon-live[data-transport="stream"] .mon-dot {
+    animation: mon-pulse 2s ease-in-out infinite;
+  }
+}
+@keyframes mon-pulse {
+  50% {
+    opacity: 0.4;
+  }
+}
+
+.mon-kind {
+  font-weight: 700;
+  white-space: nowrap;
+}
+.mon-k-llm {
+  color: var(--info);
+}
+.mon-k-data {
+  color: var(--profit);
+}
+.mon-k-strategy {
+  color: var(--bright);
+}
+.mon-k-risk {
+  color: var(--loss);
+}
+.mon-k-order {
+  color: var(--pri);
+}
+.mon-k-autopilot {
+  color: var(--warn-text);
+}
+.mon-k-backtest {
+  color: var(--info);
+}
+.mon-k-research,
+.mon-k-scheduler {
+  color: var(--fg);
+}
+
+/* Running cards: as many columns as fit, each at least 30 cells wide. */
+.mon-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(36ch, 100%), 1fr));
+  gap: 0.25lh 2ch;
+}
+.mon-card {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border-left: 2px solid var(--line-strong);
+  padding-left: 1ch;
+}
+.mon-card[data-kind="llm"] {
+  border-left-color: var(--info);
+}
+.mon-card[data-kind="backtest"] {
+  border-left-color: var(--info);
+}
+.mon-bar {
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+/* Autopilot cycle: five stages, wrapping to fewer per row on narrow panes. */
+.mon-stages {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16ch, 100%), 1fr));
+  gap: 0.25lh 1ch;
+}
+.mon-stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--line);
+  padding: 0.15lh 1ch;
+  overflow-wrap: anywhere;
+}
+.mon-stage[data-state="done"] {
+  border-color: var(--profit);
+  color: var(--profit);
+}
+.mon-stage[data-state="running"] {
+  border: 2px solid var(--pri);
+  color: var(--pri);
+}
+.mon-stage[data-state="failed"] {
+  border-color: var(--loss);
+  color: var(--loss);
+}
+.mon-stage[data-state="waiting"],
+.mon-stage[data-state="skipped"] {
+  color: var(--muted);
+}
+
+.mon-schedule {
+  white-space: normal;
+}
+.mon-schedule td {
+  vertical-align: top;
+}
+.mon-wrap {
+  overflow-wrap: anywhere;
+}
+
+.mon-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.25lh 2ch;
+  padding-bottom: 0.25lh;
+  border-bottom: 1px dashed var(--line);
+}
+.mon-chip[aria-pressed="true"] {
+  background: var(--pri);
+  border-color: var(--pri);
+  color: var(--pri-ink);
+  font-weight: 700;
+}
+
+/* Feed rows: time, kind, text on one line; on a phone the text drops below. */
+.mon-feed {
+  max-height: 60vh;
+  overflow-y: auto;
+}
+.mon-row {
+  display: grid;
+  grid-template-columns: 12ch 11ch minmax(0, 1fr);
+  gap: 0 1ch;
+  padding: 0.1lh 0;
+  border-bottom: 1px dashed var(--line);
+}
+.mon-row:last-child {
+  border-bottom: 0;
+}
+.mon-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 47.99rem) {
+  .mon-row {
+    grid-template-columns: 12ch minmax(0, 1fr);
+  }
+  .mon-text {
+    grid-column: 1 / -1;
+  }
+}

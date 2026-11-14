@@ -12,6 +12,7 @@ lalu eksekutor yang sama dengan web. Galat tak terduga di mana pun = baris `skip
 import logging
 import secrets
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 
@@ -30,10 +31,13 @@ from taos.config.autopilot_schema import AutopilotConfig
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
 from taos.llm.types import Message, ModelClient
+from taos.obs import activity
+from taos.obs.activity import Span
 from taos.webactions.store import ActionStore, Outcome
 
 _log = logging.getLogger("taos.autopilot")
 Notify = Callable[[str, str], None]  # (level errors|trades, teks)
+STAGES = ("preconditions", "evidence", "llm", "validate", "execute")
 
 
 def _utcnow() -> datetime:
@@ -106,11 +110,14 @@ def _crashed(deps: CycleDeps, cycle: str, exc: Exception) -> str:
 
 
 def _gated(deps: CycleDeps, cycle: str) -> str:
-    try:
-        gate = check(deps.health(), deps.config.autopilot)
-    except Exception as exc:  # fakta kesehatan tak terbaca = tidak aman untuk bertindak
-        _log.exception("autopilot health probe failed")
-        gate = Gate("skip", "health_unknown", type(exc).__name__)
+    with _stage("preconditions", cycle) as stage:
+        try:
+            gate = check(deps.health(), deps.config.autopilot)
+        except Exception as exc:  # fakta kesehatan tak terbaca = tidak aman untuk bertindak
+            _log.exception("autopilot health probe failed")
+            gate = Gate("skip", "health_unknown", type(exc).__name__)
+        stage.status = gate.kind
+        stage.note(code=gate.code)
     if gate.kind == "halt":
         return halt(deps, cycle, gate)
     if gate.kind == "skip":
@@ -140,28 +147,42 @@ def _audit(audit: ActionStore, action: str, key: str, detail: str) -> None:
 
 
 def _decide(deps: CycleDeps, cycle: str) -> str:
-    found = gather(deps.paths, deps.config, deps.store, deps.significance, deps.clock())
-    evidence = build_evidence(found.facts, deps.config.risk, found.data, found.previous)
-    message = user_message(evidence)
-    call = _ask(deps, cycle, message)
+    with _stage("evidence", cycle) as stage:
+        found = gather(deps.paths, deps.config, deps.store, deps.significance, deps.clock())
+        evidence = build_evidence(found.facts, deps.config.risk, found.data, found.previous)
+        message = user_message(evidence)
+        stage.note(count=len(found.facts.strategies))
+    with _stage("llm", cycle) as stage:
+        call = _ask(deps, cycle, message)
+        stage.status = "ok" if call is not None else "llm_error"
     if call is None:
         return "skipped: llm_error"
-    try:
-        decision = parse_decision(call.text)
-    except DecisionError as exc:
-        deps.store.record(Decision(cycle, "invalid_output", "rejected", detail=str(exc)[:300],
-                                   llm_model=call.model, prompt_sha=call.sha))  # fmt: skip
-        deps.notify("trades", f"Autopilot {deps.paths.name}: model output refused ({exc}); no"
-                    " action taken.")  # fmt: skip
-        return "no actions: invalid model output"
-    verdicts = validate_all(decision.proposals, found.facts)
-    applied = _apply_all(deps, cycle, verdicts, call, found.facts)
-    lines = [line for line, _done in applied]
-    if needs_restart(done for _line, done in applied):
-        # Sesudah SEMUA keputusan tercatat; satu kali per siklus apa pun jumlah aksinya.
-        lines.append(_restart(deps, cycle, applied))
+    with _stage("validate", cycle) as stage:
+        try:
+            decision = parse_decision(call.text)
+        except DecisionError as exc:
+            stage.status = "invalid_output"
+            deps.store.record(Decision(cycle, "invalid_output", "rejected", detail=str(exc)[:300],
+                                       llm_model=call.model, prompt_sha=call.sha))  # fmt: skip
+            deps.notify("trades", f"Autopilot {deps.paths.name}: model output refused ({exc});"
+                        " no action taken.")  # fmt: skip
+            return "no actions: invalid model output"
+        verdicts = validate_all(decision.proposals, found.facts)
+        stage.note(count=len(verdicts))
+    with _stage("execute", cycle) as stage:
+        applied = _apply_all(deps, cycle, verdicts, call, found.facts)
+        lines = [line for line, _done in applied]
+        if needs_restart(done for _line, done in applied):
+            # Sesudah SEMUA keputusan tercatat; satu kali per siklus apa pun jumlah aksinya.
+            lines.append(_restart(deps, cycle, applied))
+        stage.note(count=sum(1 for _line, done in applied if done is not None))
     _report(deps, decision.summary, verdicts, lines)
     return f"{len(verdicts)} proposal(s): " + "; ".join(lines)[:400]
+
+
+def _stage(name: str, cycle: str) -> AbstractContextManager[Span]:
+    """Monitor Live: satu tahap siklus (prasyarat, bukti, LLM, validasi, eksekusi) = satu span."""
+    return activity.span("autopilot", name, cycle=cycle, stage=STAGES.index(name) + 1)
 
 
 def _restart(deps: CycleDeps, cycle: str, applied: list[tuple[str, Executed | None]]) -> str:
@@ -175,8 +196,9 @@ def _restart(deps: CycleDeps, cycle: str, applied: list[tuple[str, Executed | No
 def _ask(deps: CycleDeps, cycle: str, message: str) -> _Call | None:
     sha = prompt_sha(SYSTEM, message)
     try:
-        result = deps.model.complete(system=SYSTEM, messages=(Message("user", message),),
-                                     max_tokens=MAX_TOKENS)  # fmt: skip
+        with activity.task("autopilot"):
+            result = deps.model.complete(system=SYSTEM, messages=(Message("user", message),),
+                                         max_tokens=MAX_TOKENS)  # fmt: skip
     except Exception as exc:
         _log.warning("autopilot LLM call failed: %s", type(exc).__name__)
         deps.store.record(Decision(cycle, "skip", "skipped", detail=f"llm_error: "

@@ -34,6 +34,7 @@ from taos.config.profile import ProfilePaths, taos_home
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.marketdata.source import timeframe_delta
+from taos.obs import activity
 from taos.obs.redaction import redact_log
 from taos.skills.loader import Strategy, load_strategies
 from taos.webactions.backtest_trials import record_web_trial
@@ -193,7 +194,11 @@ class BacktestJobs:
             self._insert(job_id, stored, ctx)
             self._running = _Running(job_id, str(params["strategy"]), str(params["mode"]))
             argv = build_argv(ctx.profile, {**params, "skills_dir": staging})
-            self._thread = threading.Thread(target=self._run, args=(job_id, argv, staging),
+            # Monitor Live: span dibuka di sini (strategi/mode sudah diketahui), bukan di thread
+            # job, agar thread job tidak menunggu lock hanya untuk telemetri.
+            span = activity.start("backtest", str(params["strategy"]), job=job_id,
+                                  mode=str(params["mode"]), limit_s=int(self._wall_s))  # fmt: skip
+            self._thread = threading.Thread(target=self._run, args=(job_id, argv, staging, span),
                                             name="taos-backtest-job", daemon=True)  # fmt: skip
             self._thread.start()
         return Outcome("accepted", "queued", {"job_id": job_id})
@@ -226,7 +231,7 @@ class BacktestJobs:
 
     # --- jalannya job ----------------------------------------------------------------------
 
-    def _run(self, job_id: str, argv: list[str], staging: str | None = None) -> None:
+    def _run(self, job_id: str, argv: list[str], staging: str | None = None, span: int = 0) -> None:
         try:
             self._update(job_id, status="running", started_at=self._clock().isoformat())
             status, fields = self._execute(job_id, argv)
@@ -243,6 +248,7 @@ class BacktestJobs:
         if status == "done" and running is not None:
             fields = self._with_trial(running, fields)
         self._update(job_id, status=status, finished_at=self._clock().isoformat(), **fields)
+        activity.end(span, status)  # kode status saja; keluaran/stderr anak tidak pernah
 
     def _with_trial(self, running: _Running, fields: Mapping[str, object]) -> dict[str, object]:
         """Mencatat percobaan; hasilnya (`trial_recorded`) masuk ringkasan job (review L2)."""

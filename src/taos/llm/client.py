@@ -22,6 +22,7 @@ from taos.llm.types import (
     TransientLlmError,
     Transport,
 )
+from taos.obs import activity
 
 _log = logging.getLogger("taos.llm")
 DEFAULT_MAX_TOKENS = 4096
@@ -129,7 +130,13 @@ class LlmClient:
         return self.complete(system=system, messages=messages, model=model, max_tokens=max_tokens)
 
     def _call(self, route: Route, request: CompletionRequest, *, fallback_used: bool) -> LlmResult:
-        response = route.transport.complete(request)
+        # Monitor Live: hanya tugas, model, perkiraan token, dan durasi; teks tidak pernah.
+        with activity.span("llm", activity.current_task(), model=request.model,
+                           prompt_tokens=_estimate_tokens(request)) as span:  # fmt: skip
+            response = route.transport.complete(request)
+            usage = response.usage
+            span.note(input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+                      fallback=fallback_used)  # fmt: skip
         cost, priced = cost_of(response.usage, self._pricing.get(request.model))
         return LlmResult(
             response=response,
@@ -139,6 +146,12 @@ class LlmClient:
             priced=priced,
             fallback_used=fallback_used,
         )
+
+
+def _estimate_tokens(request: CompletionRequest) -> int:
+    """Perkiraan kasar (4 karakter/token) untuk kartu "berpikir": tanpa tokenizer, murah."""
+    chars = len(request.system) + sum(len(m.content) for m in request.messages)
+    return chars // 4
 
 
 def make_transport(

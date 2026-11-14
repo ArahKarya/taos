@@ -1,0 +1,130 @@
+{
+  "ok": true,
+  "data": {
+    "boot": "809c19e7",
+    "cursor": "WyJhY3Rpdml0eSIsWyI4MDljMTllNyIsNDFdXQ",
+    "reset": false,
+    "gap": false,
+    "more": false,
+    "capacity": 500,
+    "daemon": {
+      "available": true,
+      "code": null
+    },
+    "events": [
+      {
+        "seq": 36,
+        "span": 12,
+        "phase": "end",
+        "kind": "data",
+        "name": "candles",
+        "at": "2026-11-14T09:30:00.612Z",
+        "status": "ok",
+        "duration_ms": 182,
+        "attrs": {
+          "count": 60
+        }
+      },
+      {
+        "seq": 37,
+        "span": 0,
+        "phase": "point",
+        "kind": "strategy",
+        "name": "rsi-reversion-1m-aggressive",
+        "at": "2026-11-14T09:30:01.104Z",
+        "status": "no_signal",
+        "duration_ms": null,
+        "attrs": {
+          "symbol": "BTC/USDT",
+          "timeframe": "1m"
+        }
+      },
+      {
+        "seq": 38,
+        "span": 0,
+        "phase": "point",
+        "kind": "risk",
+        "name": "R18",
+        "at": "2026-11-14T09:30:01.410Z",
+        "status": "rejected",
+        "duration_ms": null,
+        "attrs": {
+          "symbol": "BTC/USDT",
+          "side": "buy",
+          "role": "entry",
+          "qty": "0.00008",
+          "venue": "binance"
+        }
+      },
+      {
+        "seq": 39,
+        "span": 13,
+        "phase": "end",
+        "kind": "autopilot",
+        "name": "evidence",
+        "at": "2026-11-14T09:30:02.412Z",
+        "status": "ok",
+        "duration_ms": 604,
+        "attrs": {
+          "count": 9
+        }
+      },
+      {
+        "seq": 40,
+        "span": 14,
+        "phase": "start",
+        "kind": "autopilot",
+        "name": "llm",
+        "at": "2026-11-14T09:30:02.990Z",
+        "status": null,
+        "duration_ms": null,
+        "attrs": {
+          "cycle": "ap-20261114T0930-3fa9c1",
+          "stage": 3
+        }
+      },
+      {
+        "seq": 41,
+        "span": 15,
+        "phase": "start",
+        "kind": "llm",
+        "name": "autopilot",
+        "at": "2026-11-14T09:30:03.001Z",
+        "status": null,
+        "duration_ms": null,
+        "attrs": {
+          "model": "cc/claude-sonnet-5-5",
+          "prompt_tokens": 8404
+        }
+      }
+    ],
+    "running": [
+      {
+        "seq": 41,
+        "span": 15,
+        "phase": "start",
+        "kind": "llm",
+        "name": "autopilot",
+        "at": "2026-11-14T09:30:03.001Z",
+        "status": null,
+        "duration_ms": null,
+        "attrs": {
+          "model": "cc/claude-sonnet-5-5",
+          "prompt_tokens": 8404
+        }
+      }
+    ],
+    "schedule": [
+      {
+        "name": "autopilot",
+        "schedule": "5m [UTC]",
+        "next_run_at": "2026-11-14T09:35:00Z",
+        "last_status": "ok"
+      }
+    ]
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-14T09:30:07Z"
+  }
+}

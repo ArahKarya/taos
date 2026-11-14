@@ -10,6 +10,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from taos.llm.types import LlmResult, Message, ModelClient, ToolSpec
+from taos.obs import activity
 from taos.oms.costs import LlmCostLedger
 
 _log = logging.getLogger("taos.costs")
@@ -33,9 +34,10 @@ class CostRecordingModel:
         model: str | None = None,
         max_tokens: int | None = None,
     ) -> LlmResult:
-        result = self.inner.complete(
-            system=system, messages=messages, tools=tools, model=model, max_tokens=max_tokens
-        )
+        with activity.task(self._activity_task()):
+            result = self.inner.complete(
+                system=system, messages=messages, tools=tools, model=model, max_tokens=max_tokens
+            )
         try:
             self._record(result, self.strategy_id, self.signal_id)
         except sqlite3.IntegrityError:
@@ -46,6 +48,10 @@ class CostRecordingModel:
         except Exception:
             _log.exception("recording LLM cost for session %s failed", self.session_id)
         return result
+
+    def _activity_task(self) -> str:
+        """Label Monitor Live; sesi strategi LLM (task bawaan + strategi) = `strategy`."""
+        return "strategy" if self.strategy_id and self.task == "agent" else self.task
 
     def _safe_record(self, result: LlmResult) -> None:
         try:

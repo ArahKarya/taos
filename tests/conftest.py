@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from taos.obs import activity
 from taos.obs import logging as obs_logging
 from tests import network_guard
 
@@ -22,6 +23,20 @@ def _clean_secret_registry() -> Iterator[None]:
     obs_logging.clear_registered_secrets()
     yield
     obs_logging.clear_registered_secrets()
+
+
+@pytest.fixture(autouse=True)
+def _fresh_activity() -> Iterator[activity.Recorder]:
+    """Cincin aktivitas per proses: tiap test mendapat perekam kosong sendiri."""
+    mine = activity.Recorder()
+    previous = activity.install(mine)
+    yield mine
+    activity.install(previous)
+
+
+@pytest.fixture
+def activity_ring(_fresh_activity: activity.Recorder) -> activity.Recorder:
+    return _fresh_activity
 
 
 @pytest.fixture

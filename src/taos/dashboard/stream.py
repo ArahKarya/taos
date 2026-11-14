@@ -1,5 +1,9 @@
 """`GET /api/v1/stream` (U1): Server-Sent Events `overview` per profil + `heartbeat`.
 
+`?logs=<p>` (U2) menambah event `log`; `?activity=<p>` (Monitor Live) menambah event `activity`
+(potongan cincin aktivitas daemon sejak kursor sesi ini, tiap `activity_interval_s`, hanya bila
+ada yang berubah). Keduanya divalidasi sebelum stream dibuka dan memakai kuota stream yang sama.
+
 Terbatas: kuota stream sendiri di `BoundedServer`, umur maksimum per stream (lalu `bye`, browser
 menyambung ulang sendiri), berhenti bersih saat server shutdown, dan klien yang berhenti membaca
 diputus oleh timeout tulis socket. Sesi cookie diperiksa ulang tiap tick: sesi kedaluwarsa = `bye`.
@@ -10,7 +14,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from taos.dashboard.api import profile_result
 from taos.dashboard.apictx import Query
@@ -32,6 +36,9 @@ class StreamSettings:
     max_duration_s: int = 900
     max_streams: int = 8  # stream punya kuota sendiri, di luar kuota koneksi biasa
     max_streams_per_ip: int = 4  # = 4 tab per perangkat
+    # Monitor Live: satu bacaan RPC per stream per tick (daemon melayani paling banyak 2 bacaan
+    # sekaligus; DaemonReader satu per profil), jadi 2 s x 8 stream tetap ringan untuk Pi.
+    activity_interval_s: int = 2
 
     @property
     def hard_deadline_s(self) -> float:
@@ -48,6 +55,7 @@ class StreamSession:
     gone: Callable[[], bool] = lambda: False  # klien menutup koneksi?
     clock: Callable[[], float] = time.monotonic
     log_tail: tuple[str, LogTail] | None = None  # U2: `?logs=<profil>`
+    activity: "ActivityFeed | None" = None  # Monitor Live: `?activity=<profil>`
     _next_id: int = 0
 
     def event(self, name: str, data: object) -> None:
@@ -77,6 +85,26 @@ class StreamSession:
             self.event("log", {"profile": name, "lines": lines, "dropped": batch.dropped,
                                "rotated": batch.rotated})  # fmt: skip
 
+    def _activity(self, profiles: tuple[str, ...]) -> None:
+        feed = self.activity
+        if feed is None or feed.profile not in profiles:
+            return
+        query = Query({"cursor": [feed.cursor]} if feed.cursor else {})
+        try:
+            data, _meta = profile_result(self.app, feed.profile, "activity", query,
+                                         self.app.clock())  # fmt: skip
+        except ApiError as exc:
+            payload: dict[str, object] = {"profile": feed.profile, **error_body(exc)}
+            if feed.changed(repr(payload), has_events=False):
+                self.event("activity", payload)
+            return
+        found: dict[str, object] = cast("dict[str, object]", data) if isinstance(data, dict) else {}
+        cursor = found.get("cursor")
+        feed.cursor = cursor if isinstance(cursor, str) else feed.cursor
+        state = repr({k: v for k, v in found.items() if k not in {"events", "cursor"}})
+        if feed.changed(state, has_events=bool(found.get("events"))):
+            self.event("activity", {"profile": feed.profile, **found})
+
     def run(self) -> None:
         settings = self.app.stream
         profiles = self.profiles()
@@ -87,6 +115,7 @@ class StreamSession:
                              "logs": self.log_tail[0] if self.log_tail else None})  # fmt: skip
         start = self.clock()
         next_overview, next_beat = start, start + settings.heartbeat_s
+        next_activity = start
         while True:
             reason = self._stop_reason(start)
             if reason is not None:
@@ -97,10 +126,14 @@ class StreamSession:
                 self._overviews(self.profiles())
                 self._logs(self.profiles())
                 next_overview = now + settings.interval_s
+            if self.activity is not None and now >= next_activity:
+                self._activity(self.profiles())
+                next_activity = now + settings.activity_interval_s
             if now >= next_beat:
                 self.event("heartbeat", {"server_time": iso(self.app.clock())})
                 next_beat = now + settings.heartbeat_s
-            wait = max(min(next_overview, next_beat) - self.clock(), 0.0)
+            due = [next_overview, next_beat] + ([next_activity] if self.activity else [])
+            wait = max(min(due) - self.clock(), 0.0)
             if self._sleep(min(wait, settings.interval_s)):
                 return  # klien sudah pergi: slot stream langsung dilepas
 
@@ -122,6 +155,22 @@ class StreamSession:
         if self.clock() - start >= self.app.stream.max_duration_s:
             return "max_duration"
         return None
+
+
+@dataclass
+class ActivityFeed:
+    """Kursor aktivitas satu stream; event hanya dikirim bila ada event baru atau keadaan
+    (yang berjalan, jadwal, daemon) berubah."""
+
+    profile: str
+    cursor: str | None = None
+    _last: str | None = None
+
+    def changed(self, state: str, *, has_events: bool) -> bool:
+        if not has_events and state == self._last:
+            return False
+        self._last = state
+        return True
 
 
 def busy_body() -> bytes:

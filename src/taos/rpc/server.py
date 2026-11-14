@@ -37,7 +37,7 @@ DRAIN_TIMEOUT_S = 20
 REFUSAL_LOG_INTERVAL_S = 60.0
 # B58: metode baca dashboard (cache candle, salinan quote) paling banyak sekian sekaligus, agar
 # `status`/`kill`/`panic` selalu punya slot walau bacaan UI tersendat.
-READ_METHODS = frozenset({"market", "candles"})
+READ_METHODS = frozenset({"market", "candles", "activity"})
 MAX_READ_HANDLERS = 2
 
 Handler = Callable[[dict[str, object]], object]
