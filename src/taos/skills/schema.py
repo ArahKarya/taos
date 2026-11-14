@@ -4,13 +4,15 @@ Sinyal, stop, dan sizing hanya boleh merujuk blok bawaan; skrip strategi tetap t
 (B32). Semua model frozen dan menolak kunci tak dikenal, agar salah ketik tidak diam-diam
 mengubah perilaku strategi.
 
-Sumber sinyal (B9, B52): pemicu `script` (ema_cross, rsi_reversion, breakout), filter `regime`
+Sumber sinyal (B9, B52): pemicu `script` (ema_cross, rsi_reversion, breakout,
+bollinger_reversion, donchian_breakout, macd_cross), filter `regime`
 (deterministik), dan `event` (dari kanal riset, diklasifikasi model aux; filter atau pemicu).
 `regime` dan `event` berperan filter tidak pernah membuka posisi sendiri.
 """
 
+from collections.abc import Callable
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
@@ -22,6 +24,20 @@ from pydantic import (
 )
 
 from taos.marketdata.source import TIMEFRAMES
+from taos.skills.schema_extra import (
+    BollingerReversion,
+    DonchianBreakout,
+    MacdCross,
+    VolTarget,
+    decimal_text,
+)
+
+__all__ = [
+    "BollingerReversion",
+    "DonchianBreakout",
+    "MacdCross",
+    "VolTarget",
+]
 
 _STRICT = ConfigDict(frozen=True, extra="forbid")
 Positive = Annotated[Decimal, Field(gt=0)]
@@ -89,19 +105,29 @@ class Regime(BaseModel):
     vol_max_pct: Annotated[Decimal, Field(ge=0, le=100, strict=True)] = Decimal(100)
     er_period: int | None = Field(default=None, ge=2, le=500)
     er_min: Annotated[Ratio, Field(strict=True)] = Decimal("0.3")
+    # Funding perps (persen per jam, sama dengan monitor `funding_abs_gte`): long dilarang bila
+    # funding > batas (long membayar terlalu mahal), short dilarang bila funding < -batas.
+    funding_max_pct_hour: Annotated[Decimal, Field(gt=0, le=10, strict=True)] | None = None
 
-    @field_validator("vol_min_pct", "vol_max_pct", "er_min", mode="before")
+    @field_validator("vol_min_pct", "vol_max_pct", "er_min", "funding_max_pct_hour", mode="before")
     @classmethod
     def _no_float(cls, value: object) -> object:
         return _decimal_text(value)
 
     @model_validator(mode="after")
     def _usable(self) -> "Regime":
-        if self.trend_ema is None and self.vol_lookback is None and self.er_period is None:
-            raise ValueError("regime needs at least one of trend_ema, vol_lookback, er_period")
+        if not self._components():
+            raise ValueError(
+                "regime needs at least one of trend_ema, vol_lookback, er_period,"
+                " funding_max_pct_hour"
+            )
         if self.vol_min_pct >= self.vol_max_pct:
             raise ValueError("regime needs vol_min_pct < vol_max_pct")
         return self
+
+    def _components(self) -> list[object]:
+        parts = (self.trend_ema, self.vol_lookback, self.er_period, self.funding_max_pct_hour)
+        return [p for p in parts if p is not None]
 
 
 class EventSource(BaseModel):
@@ -135,19 +161,12 @@ class EventSignal(BaseModel):
         return _decimal_text(value)
 
 
-def _decimal_text(value: object) -> object:
-    """Angka rasio dari YAML/JSON: int dan teks diterima, float ditolak (CLAUDE.md aturan 3)."""
-    if isinstance(value, (bool, float)):
-        raise ValueError("use a quoted decimal string, not a float")
-    if isinstance(value, (int, str)):
-        try:
-            return Decimal(str(value).strip())
-        except ArithmeticError:
-            raise ValueError("not a decimal number") from None
-    return value
+_decimal_text = decimal_text
 
 
-ScriptSignal = EmaCross | RsiReversion | Breakout
+ScriptSignal = (
+    EmaCross | RsiReversion | Breakout | BollingerReversion | DonchianBreakout | MacdCross
+)
 AnySignal = ScriptSignal | Regime | EventSignal
 SignalSpec = Annotated[AnySignal, Field(discriminator="type")]
 
@@ -192,7 +211,7 @@ class FixedPct(BaseModel):
     pct: Percent
 
 
-SizingSpec = Annotated[RiskPerTrade | FixedPct, Field(discriminator="type")]
+SizingSpec = Annotated[RiskPerTrade | FixedPct | VolTarget, Field(discriminator="type")]
 DecisionMode = Literal["script", "llm_filter", "llm_full"]
 Symbol = Annotated[
     str, StringConstraints(pattern=r"^[A-Z0-9]{2,15}/[A-Z0-9]{2,10}(:[A-Z0-9]{2,10})?$")
@@ -233,7 +252,8 @@ class StrategySpec(BaseModel):
     def _has_trigger(self) -> "StrategySpec":
         if all(is_filter(s) for s in self.signals):
             raise ValueError(
-                "signals need at least one script trigger (ema_cross, rsi_reversion, breakout);"
+                "signals need at least one script trigger (ema_cross, rsi_reversion, breakout,"
+                " bollinger_reversion, donchian_breakout, macd_cross);"
                 " regime and event only confirm and never open a position"
             )
         if sum(isinstance(s, EventSignal) for s in self.signals) > 1:
@@ -246,19 +266,25 @@ class StrategySpec(BaseModel):
         needs = [_signal_lookback(s) for s in self.signals]
         if isinstance(self.stop, AtrStop):
             needs.append(self.stop.period + 2)
+        if isinstance(self.sizing, VolTarget):
+            needs.append(self.sizing.period + 2)
         return max(needs) + 2
 
 
+_SCRIPT_LOOKBACK: dict[type, Callable[[Any], int]] = {
+    EmaCross: lambda s: s.slow + 1,
+    RsiReversion: lambda s: s.period + 2,
+    Breakout: lambda s: s.lookback + 1,
+    BollingerReversion: lambda s: s.period + 2,
+    DonchianBreakout: lambda s: s.entry_lookback + 1,
+    MacdCross: lambda s: s.slow + s.signal,
+}
+
+
 def _signal_lookback(signal: AnySignal) -> int:
-    if isinstance(signal, EmaCross):
-        return signal.slow + 1
-    if isinstance(signal, RsiReversion):
-        return signal.period + 2
-    if isinstance(signal, Breakout):
-        return signal.lookback + 1
     if isinstance(signal, Regime):
         return _regime_lookback(signal)
-    return 1  # event tidak membaca candle
+    return _SCRIPT_LOOKBACK.get(type(signal), lambda _s: 1)(signal)  # event tidak membaca candle
 
 
 def _regime_lookback(spec: Regime) -> int:

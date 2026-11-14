@@ -18,6 +18,7 @@ from typing import Literal
 
 from taos.domain.types import Candle
 from taos.marketdata import indicators as ind
+from taos.skills import signals_extra
 from taos.skills.regime import BOTH, NONE, evaluate_regime
 from taos.skills.schema import (
     AnySignal,
@@ -31,7 +32,10 @@ from taos.skills.schema import (
     RiskPerTrade,
     RsiReversion,
     Side,
+    VolTarget,
 )
+from taos.skills.signals_extra import EXTRA_TYPES
+from taos.skills.sizing_vol import vol_target_qty
 
 __all__ = ["BOTH", "Direction", "Side", "SignalOutcome"]
 
@@ -47,15 +51,21 @@ class SignalOutcome:
     filter: bool = False  # filter tidak ikut "semua pemicu setuju"
 
 
-def evaluate_signal(spec: AnySignal, candles: Sequence[Candle]) -> SignalOutcome:
+def evaluate_signal(
+    spec: AnySignal, candles: Sequence[Candle], funding: Decimal | None = None
+) -> SignalOutcome:
+    """`funding` hanya dibaca filter `regime` (perps); sinyal lain mengabaikannya."""
     if isinstance(spec, EmaCross):
         return _ema_cross(spec, candles)
     if isinstance(spec, RsiReversion):
         return _rsi_reversion(spec, candles)
     if isinstance(spec, Breakout):
         return _breakout(spec, candles)
+    if isinstance(spec, EXTRA_TYPES):
+        direction, rationale = signals_extra.event(spec, candles)
+        return SignalOutcome(direction, rationale)
     if isinstance(spec, Regime):
-        reading = evaluate_regime(spec, candles)
+        reading = evaluate_regime(spec, candles, funding)
         return SignalOutcome(None, reading.rationale, reading.allowed, filter=True)
     # Event butuh penyedia di runner; tanpanya sumber nonaktif dan tidak ada sisi (fail-closed).
     return inactive_event(spec, "event source not available")
@@ -94,9 +104,7 @@ def exit_holds(spec: AnySignal, candles: Sequence[Candle]) -> str | None:
     closes = [c.close for c in candles]
     if isinstance(spec, EmaCross):
         fast, slow = ind.ema(closes, spec.fast), ind.ema(closes, spec.slow)
-        if slow and fast[-1] < slow[-1]:
-            return f"EMA{spec.fast} below EMA{spec.slow}"
-        return None
+        return f"EMA{spec.fast} below EMA{spec.slow}" if slow and fast[-1] < slow[-1] else None
     if isinstance(spec, RsiReversion):
         series = ind.rsi(closes, spec.period)
         return (
@@ -104,6 +112,8 @@ def exit_holds(spec: AnySignal, candles: Sequence[Candle]) -> str | None:
             if series and series[-1] > spec.high
             else None
         )
+    if isinstance(spec, EXTRA_TYPES):
+        return signals_extra.long_exit(spec, candles)
     if len(candles) < spec.lookback + 1:
         return None
     low = min(c.low for c in candles[-spec.lookback - 1 : -1])
@@ -120,9 +130,11 @@ def bullish_holds(spec: AnySignal, candles: Sequence[Candle]) -> str | None:
         return f"EMA{spec.fast} above EMA{spec.slow}" if slow and fast[-1] > slow[-1] else None
     if isinstance(spec, RsiReversion):
         series = ind.rsi(closes, spec.period)
-        if series and series[-1] < spec.low:
-            return f"RSI{spec.period} below {_fmt(spec.low)}"
-        return None
+        return (
+            f"RSI{spec.period} below {_fmt(spec.low)}" if series and series[-1] < spec.low else None
+        )
+    if isinstance(spec, EXTRA_TYPES):
+        return signals_extra.short_exit(spec, candles)
     if len(candles) < spec.lookback + 1:
         return None
     high = max(c.high for c in candles[-spec.lookback - 1 : -1])
@@ -186,15 +198,20 @@ def stop_price(
     return stop
 
 
-def position_size(
-    spec: RiskPerTrade | FixedPct,
+def position_size(  # noqa: PLR0913 - semua keyword-only
+    spec: RiskPerTrade | FixedPct | VolTarget,
     *,
     equity: Decimal,
     entry: Decimal,
     stop: Decimal,
     side: Side = "long",
+    candles: Sequence[Candle] = (),
 ) -> Decimal:
-    """Qty base asset sebelum pembulatan lot. Risk Engine tetap memeriksa R8/R19."""
+    """Qty base asset sebelum pembulatan lot. Risk Engine tetap memeriksa R8/R19.
+
+    `candles` (tertutup) hanya dibaca oleh `vol_target`."""
+    if isinstance(spec, VolTarget):
+        return vol_target_qty(spec, equity=equity, entry=entry, candles=candles)
     if isinstance(spec, FixedPct):
         return equity * spec.pct / _HUNDRED / entry
     distance = entry - stop if side == "long" else stop - entry
