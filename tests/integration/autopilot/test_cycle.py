@@ -1,6 +1,7 @@
 """A1 §2 + §6: siklus autopilot lewat eksekutor web sungguhan (audit actor `autopilot`)."""
 
 import sqlite3
+import time
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -84,6 +85,9 @@ def test_backtest_uses_the_web_job_runner(c: Cycle) -> None:
     c.run(reply({"action": "backtest", "strategy": NAME, "mode": "walkforward", "days": 90,
                  "grid": ["signals.0.fast=10,20"], "reason": R}))  # fmt: skip
 
+    deadline = time.monotonic() + 10  # anak di-spawn oleh thread job, sesudah aksi diterima
+    while not c.rig.spawner.argv and time.monotonic() < deadline:
+        time.sleep(0.01)
     argv = c.rig.spawner.argv[0]
     assert argv[argv.index("backtest") + 1] == "walkforward"
     assert argv[argv.index("--train") + 1] == "45d"
