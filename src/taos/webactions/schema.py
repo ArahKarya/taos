@@ -292,6 +292,7 @@ RATE_LIMITS: Mapping[str, tuple[int, int]] = {
     "validate": (60, 60),  # U4b: `POST strategies/validate` per peer (bukan aksi)
     "promotion": (6, 3600),
     "promotion_read": (30, 60),  # review L2: `GET promotion` per peer (evaluasi di daemon)
+    "regime_read": (12, 60),  # `GET regime`: tiap kunci cache baru = ambil candle dari bursa
     "significance_read": (30, 60),  # review M4: `GET strategies/{n}/significance` (Monte Carlo)
 }  # fmt: skip
 # Body maksimum per aksi (dashboard); aksi yang membawa SKILL.md lebih besar dari 8 KiB.

@@ -369,7 +369,9 @@ def _serve_gateway(  # noqa: PLR0913 - titik perakitan proses
         desk.start()
         stack.callback(desk.stop)
     control = DaemonControl(runtime, actor="operator:telegram")
-    router = CommandRouter(control, paths, allowed_user_ids=telegram.allowed_user_ids, desk=desk)
+    router = CommandRouter(
+        control, paths, allowed_user_ids=telegram.allowed_user_ids, desk=desk, reply=adapter.send
+    )
     # Kursor notifier dibuat sebelum gateway mulai polling: /kill pertama tidak boleh dianggap
     # riwayat lama (start pertama mulai dari baris terakhir journal).
     _serve_notifier(paths, config, runtime, stack, send=adapter.send, write=write)

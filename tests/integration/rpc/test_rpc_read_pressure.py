@@ -117,3 +117,47 @@ def test_reader_backs_off_after_a_failure() -> None:
     with pytest.raises(DaemonReadError):
         reader.read(paths, "market")
     assert calls == ["x", "x"]
+
+
+def test_slow_regime_reads_have_their_own_single_slot_and_spare_the_live_reads() -> None:
+    paths = _profile()
+    release = threading.Event()
+    entered = threading.Event()
+
+    def slow_regime(_params: dict[str, object]) -> object:
+        entered.set()
+        release.wait(10)
+        return {"symbols": []}
+
+    handlers = {
+        "regime": slow_regime,
+        "market": lambda _p: {"quotes": []},
+        "candles": lambda _p: {"candles": []},
+        "kill": lambda _p: {"mode": "kill"},
+    }
+    server = RpcServer(socket_path(paths), handlers)
+    server.start()
+    outcomes: list[str] = []
+
+    def regime() -> None:
+        try:
+            call(socket_path(paths), "regime", {}, timeout_s=10)
+            outcomes.append("ok")
+        except RemoteError as exc:
+            outcomes.append(str(exc))
+
+    first = threading.Thread(target=regime)
+    try:
+        first.start()
+        assert entered.wait(5)
+        regime()  # regime kedua saat yang pertama berjalan: ditolak cepat
+        assert any("busy" in o for o in outcomes)
+        # bacaan hidup memakai slot sendiri: tetap terlayani
+        for method in ("market", "candles"):
+            assert call(socket_path(paths), method, {}, timeout_s=3)
+        assert call(socket_path(paths), "kill", {}, timeout_s=3) == {"mode": "kill"}
+    finally:
+        release.set()
+        first.join(10)
+        server.stop()
+    assert outcomes.count("ok") == 1
