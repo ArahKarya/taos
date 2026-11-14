@@ -53,7 +53,7 @@ def test_registry_is_exactly_the_allowlist(runtime: Any) -> None:
     _paths, built = runtime
     registry = ui_handlers(DaemonControl(built))
 
-    assert set(registry) == {"market", "candles", "ui.hello"}
+    assert set(registry) == {"market", "candles", "activity", "ui.hello"}
     assert set(registry) <= UI_METHODS
     assert not set(FORBIDDEN) & UI_METHODS
     with pytest.raises(ValueError, match="not a UI action method"):
@@ -89,7 +89,7 @@ def test_hello_and_reads_work(runtime: Any) -> None:
         hello = call(ui_socket_path(paths), "ui.hello")
         market = call(ui_socket_path(paths), "market")
 
-    assert hello["methods"] == ["candles", "market", "ui.hello"]
+    assert hello["methods"] == ["activity", "candles", "market", "ui.hello"]
     assert market["venue"] == "paper"
 
 

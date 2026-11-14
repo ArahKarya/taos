@@ -34,6 +34,7 @@ from taos.config.profile import ProfilePaths, taos_home
 from taos.journal import db
 from taos.journal.db import transaction
 from taos.marketdata.source import timeframe_delta
+from taos.obs import activity
 from taos.obs.redaction import redact_log
 from taos.skills.loader import Strategy, load_strategies
 from taos.webactions.backtest_trials import record_web_trial
@@ -227,6 +228,7 @@ class BacktestJobs:
     # --- jalannya job ----------------------------------------------------------------------
 
     def _run(self, job_id: str, argv: list[str], staging: str | None = None) -> None:
+        span = self._monitor_start(job_id)
         try:
             self._update(job_id, status="running", started_at=self._clock().isoformat())
             status, fields = self._execute(job_id, argv)
@@ -243,6 +245,16 @@ class BacktestJobs:
         if status == "done" and running is not None:
             fields = self._with_trial(running, fields)
         self._update(job_id, status=status, finished_at=self._clock().isoformat(), **fields)
+        activity.end(span, status)  # kode status saja; keluaran/stderr anak tidak pernah
+
+    def _monitor_start(self, job_id: str) -> int:
+        """Monitor Live: job backtest = span (strategi, mode, batas waktu); tanpa progres, karena
+        anak CLI tidak melaporkannya."""
+        with self._lock:
+            running = self._running
+        name = running.strategy if running is not None else "backtest"
+        mode = running.mode if running is not None else None
+        return activity.start("backtest", name, job=job_id, mode=mode, limit_s=int(self._wall_s))
 
     def _with_trial(self, running: _Running, fields: Mapping[str, object]) -> dict[str, object]:
         """Mencatat percobaan; hasilnya (`trial_recorded`) masuk ringkasan job (review L2)."""

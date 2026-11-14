@@ -112,6 +112,7 @@ def test_only_read_and_emergency_methods_exist() -> None:
         "why",
         "market",
         "candles",
+        "activity",
         "kill",
         "panic",
         "resume",

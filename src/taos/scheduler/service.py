@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from taos.journal.db import transaction
+from taos.obs import activity
 from taos.oms.periodic import Periodic, utcnow
 from taos.scheduler.ledger import RunLedger
 from taos.scheduler.schedule import Schedule, catch_up_window
@@ -153,11 +154,16 @@ class Scheduler(Periodic):
     def _dispatch(self, job: Job, slot: datetime) -> None:
         def work() -> None:
             status, detail = "ok", ""
+            # Monitor Live: nama job + status; `detail` (teks bebas) tidak dikirim.
+            span = activity.start("scheduler", job.name, slot=slot.isoformat(timespec="minutes"))
             try:
                 detail = job.run(slot)
             except Exception as exc:
                 _log.exception("job %s failed for slot %s", job.name, slot.isoformat())
                 status, detail = "error", f"{type(exc).__name__}: {exc}"
+                activity.end(span, status, error=type(exc).__name__)
+            else:
+                activity.end(span, status)
             finally:
                 with self._db:
                     self._active.discard(job.name)
