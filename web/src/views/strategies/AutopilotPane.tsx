@@ -198,7 +198,7 @@ function Decisions({ items }: { items: readonly AutopilotDecision[] }) {
   );
 }
 
-function OffButton({ profile, ap }: { profile: string; ap: Autopilot | null }) {
+export function OffButton({ profile, ap }: { profile: string; ap: Autopilot | null }) {
   const actions = useActions();
   const actor = useActor(profile);
   const { pollS } = useCurrentProfile();
@@ -216,7 +216,7 @@ function OffButton({ profile, ap }: { profile: string; ap: Autopilot | null }) {
   );
 }
 
-function RunNowButton({ profile, ap }: { profile: string; ap: Autopilot }) {
+export function RunNowButton({ profile, ap }: { profile: string; ap: Autopilot }) {
   const actions = useActions();
   const actor = useActor(profile);
   const { pollS } = useCurrentProfile();

@@ -15,6 +15,8 @@ import { toggledScheme, usePrefs, type Scheme } from "./prefs";
 import { ProfileContext } from "./profile";
 import { Rail } from "./Rail";
 import { StatusLine } from "./StatusLine";
+import { fkeyTarget } from "./terminal";
+import { useTerminalNav } from "./useTerminalNav";
 import { useGlobalKeys } from "./useGlobalKeys";
 import { profileFromPath, VIEWS, viewForPath, viewHref } from "./views";
 import { OverviewView } from "../views/overview/OverviewView";
@@ -74,6 +76,14 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
   const [palette, setPalette] = useState<{ open: boolean; query: string }>({ open: false, query: "" });
   const [help, setHelp] = useState(false);
   const actions = useActions();
+  const terminalGo = useTerminalNav(current);
+  const onFKey = useCallback(
+    (key: string) => {
+      const target = fkeyTarget(key);
+      if (target) terminalGo(target);
+    },
+    [terminalGo],
+  );
 
   const openPalette = useCallback((query = "") => setPalette({ open: true, query }), []);
   const goView = useCallback(
@@ -143,6 +153,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
     kill: () => {
       if (current) actions.kill(current);
     },
+    fkey: onFKey,
   });
 
   const ctx = useMemo(() => ({ current, all: profiles, pollS, select }), [current, profiles, pollS, select]);
@@ -154,7 +165,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
       </a>
       <div className="flex min-h-dvh flex-col">
         <div className="sticky top-0 z-10">
-          <StatusLine onSwitchProfile={() => openPalette(`${s.palette.profile} `)} />
+          <StatusLine />
           <Banners />
         </div>
         <div className="flex min-h-0 flex-1">
@@ -192,6 +203,7 @@ export function Shell({ onAddProfile, onLoggedOut }: ShellProps) {
           onKill={() => {
             if (current) actions.kill(current);
           }}
+          onFKey={onFKey}
         />
         <MobileTabs onMore={() => openPalette()} />
       </div>

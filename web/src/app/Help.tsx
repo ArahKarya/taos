@@ -1,11 +1,14 @@
 import { useEffect, useRef } from "react";
 import { s } from "../i18n";
+import { term } from "../i18n/term";
 
 const ROWS: { group: keyof typeof s.help.groups; keys: string; text: string }[] = [
   { group: "nav", keys: "0 … 9", text: s.help.rows.views },
   { group: "nav", keys: "g + huruf", text: s.help.rows.goto },
   { group: "nav", keys: "p", text: s.help.rows.profile },
   { group: "nav", keys: "[", text: s.help.rows.rail },
+  { group: "nav", keys: "F1 … F8", text: term.help.fkeys },
+  { group: "nav", keys: "F9 F10", text: term.help.f9f10 },
   { group: "list", keys: "j k ↓ ↑", text: s.help.rows.rows },
   { group: "list", keys: "Enter", text: s.help.rows.open },
   { group: "list", keys: "Home End", text: s.help.rows.ends },

@@ -15,7 +15,7 @@ describe("LLM token usage (operator 14 Nov: the local gateway is free, so cost s
     expect(fmtTokens(undefined)).toBe("-");
   });
 
-  it("the profile card shows today's tokens next to the LLM budget", async () => {
+  it("the LLM panel of the overview shows today's tokens next to the budget", async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     render(
       <PrefsProvider>
@@ -26,7 +26,9 @@ describe("LLM token usage (operator 14 Nov: the local gateway is free, so cost s
         </QueryClientProvider>
       </PrefsProvider>,
     );
-    const found = await screen.findAllByText(/token hari ini: 10 masuk · 10 keluar · 1 panggilan/);
-    expect(found.length).toBeGreaterThan(0);
+    const rows = await screen.findByTestId("llm-tokens");
+    expect(rows).toHaveTextContent(/Token masuk\s*10/);
+    expect(rows).toHaveTextContent(/Token keluar\s*10/);
+    expect(rows).toHaveTextContent(/Panggilan\s*1/);
   });
 });
