@@ -76,7 +76,10 @@
     "llm": {
       "spent_today_usd": "0.1234",
       "budget_today_usd": "5",
-      "unpriced_calls_today": 0
+      "unpriced_calls_today": 0,
+      "calls_today": 1,
+      "input_tokens_today": 10,
+      "output_tokens_today": 10
     },
     "counts": {
       "open_positions": 2,

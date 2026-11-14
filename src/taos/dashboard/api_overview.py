@@ -95,12 +95,19 @@ def _count_diffs(raw: object) -> int:
 
 def llm_today(ctx: ProfileContext, equity: Decimal | None) -> LlmToday:
     rows = ctx.conn.execute(
-        "SELECT cost_usd, priced FROM llm_costs WHERE at >= ?", (day_start(ctx.now).isoformat(),)
+        "SELECT cost_usd, priced, input_tokens, output_tokens FROM llm_costs WHERE at >= ?",
+        (day_start(ctx.now).isoformat(),),
     ).fetchall()
-    spent = sum((from_db(str(c)) for c, priced in rows if priced), Decimal(0))
+    spent = sum((from_db(str(r[0])) for r in rows if r[1]), Decimal(0))
     current = equity if equity is not None else ctx.config.equity_allocation
     budget = RiskLimits.from_config(ctx.config).llm_budget(ctx.config.mode, current)
-    return LlmToday(spent, sum(1 for _c, priced in rows if not priced), budget)
+    return LlmToday(spent, sum(1 for r in rows if not r[1]), budget, calls=len(rows),
+                    input_tokens=sum(_tokens(r[2]) for r in rows),
+                    output_tokens=sum(_tokens(r[3]) for r in rows))  # fmt: skip
+
+
+def _tokens(raw: object) -> int:
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
 
 
 def market_data(ctx: ProfileContext, reader: DaemonReader, running: bool) -> Json:
@@ -197,6 +204,9 @@ def overview(ctx: ProfileContext, reader: DaemonReader) -> Json:
             "spent_today_usd": dec(llm.spent),
             "budget_today_usd": dec(llm.budget),
             "unpriced_calls_today": llm.unpriced,
+            "calls_today": llm.calls,
+            "input_tokens_today": llm.input_tokens,
+            "output_tokens_today": llm.output_tokens,
         },
         "counts": {
             "open_positions": len(rows),

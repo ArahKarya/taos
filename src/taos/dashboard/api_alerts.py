@@ -53,6 +53,10 @@ class LlmToday:
     spent: Decimal
     unpriced: int
     budget: Decimal
+    # Pemakaian hari ini, juga saat harga 0 (gateway lokal gratis; operator 14 Nov).
+    calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
 
 
 @dataclass(frozen=True)

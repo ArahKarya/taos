@@ -4,7 +4,7 @@ import type { Result } from "../../api/client";
 import { useEquity } from "../../api/queries";
 import type { Overview } from "../../api/types";
 import { fmt, s } from "../../i18n";
-import { fmtAmount, fmtPct, fmtUsdSmall } from "../../lib/decimal";
+import { fmtAmount, fmtPct, fmtTokens, fmtUsdSmall } from "../../lib/decimal";
 import { feedHealth, killText, pnlTodayPct, reconHealth } from "../../lib/health";
 import { fmtAgeSeconds } from "../../lib/time";
 import { Meter } from "../../ui/Meter";
@@ -105,6 +105,11 @@ function Health({ ov }: { ov: Overview }) {
           caption={`${fmtUsdSmall(ov.llm.spent_today_usd)}/${fmtUsdSmall(ov.llm.budget_today_usd)} USD`}
         />
         {ov.llm.unpriced_calls_today > 0 ? <span className="ml-1 text-warn">{fmt(s.overview.unpriced, { n: ov.llm.unpriced_calls_today })}</span> : null}
+        {ov.llm.calls_today !== undefined ? (
+          <div className="text-muted" data-testid="llm-tokens">
+            {fmt(s.overview.tokens, { in: fmtTokens(ov.llm.input_tokens_today), out: fmtTokens(ov.llm.output_tokens_today), n: ov.llm.calls_today })}
+          </div>
+        ) : null}
       </dd>
     </dl>
   );

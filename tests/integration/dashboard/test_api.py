@@ -228,6 +228,15 @@ def test_overview_alerts_and_daemon_market_data(url: str) -> None:
     assert {"kill_switch_active", "reconciliation_mismatch", "unbooked_tx_fee"} <= codes
 
 
+def test_overview_counts_llm_tokens_today_even_when_free(url: str) -> None:
+    """Operator 14 Nov: gateway LLM lokal gratis (harga 0) jadi anggaran selalu 0; jumlah
+    token dan panggilan hari ini tetap terlihat."""
+    data = httpx.get(f"{url}/api/v1/profiles/demo/overview", headers=_auth()).json()["data"]
+
+    assert data["llm"]["calls_today"] == 1
+    assert (data["llm"]["input_tokens_today"], data["llm"]["output_tokens_today"]) == (10, 10)
+
+
 def test_daemon_down_means_unavailable_never_invented(tmp_path: Path) -> None:
     paths = make_profile("solo")
     seed_api(paths)

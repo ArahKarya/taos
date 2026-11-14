@@ -118,3 +118,11 @@ export function widthPct(pct: Big | null): number {
   if (pct.gt(100)) return 100;
   return Number(pct.toFixed(2));
 }
+
+const TOKENS = new Intl.NumberFormat("id-ID", { notation: "compact", maximumSignificantDigits: 3 });
+
+/** Token counts are plain integers (not money): 97658 -> "97,7 rb", 1016882 -> "1,02 jt". */
+export function fmtTokens(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "-";
+  return TOKENS.format(value);
+}
