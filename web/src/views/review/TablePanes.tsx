@@ -46,7 +46,7 @@ export function TradesPane({ rows }: { rows: readonly ReviewTrade[] }) {
   return (
     <Pane title={rev.trades} id="rev-trades" className="mon-s4">
       <div className="term-scroll">
-        <table className="tbl">
+        <table className="tbl tbl-stack">
           <caption className="sr-only">{rev.trades}</caption>
           <thead>
             <tr>
@@ -64,19 +64,19 @@ export function TradesPane({ rows }: { rows: readonly ReviewTrade[] }) {
           <tbody>
             {rows.map((t) => (
               <tr key={t.id} data-testid="rev-trade">
-                <td>
+                <td data-primary>
                   <span className={t.side === "long" ? "up" : "down"}>{t.side}</span> <span className="text-bright">{t.symbol}</span>
                 </td>
-                <td className="text-muted">{t.strategy ?? rev.noStrategy}</td>
-                <td className="num">{fmtNum(t.entry_price)}</td>
-                <td className="num">{fmtNum(t.exit_price)}</td>
-                <td className="num">
+                <td data-label={rev.colStrategy} className="text-muted">{t.strategy ?? rev.noStrategy}</td>
+                <td data-label={rev.colEntry} className="num">{fmtNum(t.entry_price)}</td>
+                <td data-label={rev.colExit} className="num">{fmtNum(t.exit_price)}</td>
+                <td data-label={rev.colPnl} className="num">
                   <Signed value={t.pnl} />
                 </td>
-                <td className="num">{rLabel(t.r_multiple)}</td>
-                <td className="num">{holdText(t.hold_s)}</td>
-                <td>{reasonLabel(t.exit_reason)}</td>
-                <td className="text-muted">{fmtDateTime(t.closed_at)}</td>
+                <td data-label={rev.colR} className="num">{rLabel(t.r_multiple)}</td>
+                <td data-label={rev.colHold} className="num">{holdText(t.hold_s)}</td>
+                <td data-label={rev.colReason}>{reasonLabel(t.exit_reason)}</td>
+                <td data-label={rev.closedAt} className="text-muted">{fmtDateTime(t.closed_at)}</td>
               </tr>
             ))}
           </tbody>

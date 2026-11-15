@@ -41,6 +41,19 @@ describe("Tinjauan trade (REV)", () => {
     expect(list.getAllByText(/take profit|stop|tutup agent/).length).toBeGreaterThan(0);
   });
 
+  it("trade table reflows to labelled stacked records on a phone: every field keeps a label", async () => {
+    wrap(<App />, "/tinjau/demo");
+    const list = await region(/trade terakhir/i);
+    const rows = await list.findAllByTestId("rev-trade");
+    expect(rows[0]?.closest("table")).toHaveClass("tbl-stack");
+    const labels = [rev.colStrategy, rev.colEntry, rev.colExit, rev.colPnl, rev.colR, rev.colHold, rev.colReason, rev.closedAt];
+    for (const row of rows) {
+      const cells = Array.from(row.querySelectorAll("td"));
+      expect(cells[0]).toHaveAttribute("data-primary");
+      expect(cells.slice(1).map((c) => c.getAttribute("data-label"))).toEqual(labels);
+    }
+  });
+
   it("is read-only: no buttons that act", async () => {
     wrap(<App />, "/tinjau/demo");
     await region(/ringkasan/i);
