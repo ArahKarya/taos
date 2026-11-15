@@ -36,7 +36,7 @@ WALL_LIMIT_S = 16 * 60
 CPU_LIMIT_S = 900
 MEMORY_LIMIT = 1536 * 1024 * 1024
 NICE = 10
-EXIT_OK, EXIT_BUSY, EXIT_COOLDOWN = 0, 3, 4
+EXIT_OK, EXIT_SERIES_ERRORS, EXIT_BUSY, EXIT_COOLDOWN = 0, 1, 3, 4
 _KINDS = frozenset({"month", "series"})
 _KEYS = frozenset({"kind", "symbol", "timeframe", "month", "status", "rows", "error"})
 MAX_ROWS = 10**9
@@ -140,6 +140,7 @@ def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
         return None
     schedule = Schedule.parse(CRON, timezone="UTC")
     running: list[Child] = []
+    stopping = threading.Event()  # shutdown daemon: kematian anak karena sinyal kita bukan galat
     lock = threading.Lock()
 
     def signal_group(child: Child, sig: signal.Signals) -> None:
@@ -176,11 +177,16 @@ def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
             return "another writer holds the hub; skipped"
         if code == EXIT_COOLDOWN:
             return "cooling down after a rate limit or ban; skipped"
+        if code == EXIT_SERIES_ERRORS:  # sudah tampil sebagai kejadian aktivitas; bukan traceback
+            return f"finished with series errors (exit 1); {seen} progress event(s)"
+        if code < 0 and stopping.is_set():  # anak dihentikan SIGTERM/SIGKILL kita saat shutdown
+            return "interrupted by daemon shutdown; resumes on the next run"
         if code != EXIT_OK:
             raise RuntimeError(f"data hub sync exited with code {code}")
         return f"synced; {seen} progress event(s)"
 
     def stop() -> None:
+        stopping.set()
         for child in list(running):
             terminate(child)
 

@@ -137,10 +137,45 @@ def test_busy_child_is_a_skip_and_failure_is_an_error() -> None:
     busy = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=3)))
     assert busy is not None
     assert "skipped" in _run(busy)
-    failing = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([_line()], code=1)))
-    assert failing is not None
-    with pytest.raises(RuntimeError, match="code 1"):
-        _run(failing)
+    crashed = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([_line()], code=2)))
+    assert crashed is not None
+    with pytest.raises(RuntimeError, match="code 2"):
+        _run(crashed)
+
+
+def test_series_errors_exit_1_are_reported_not_raised_as_a_traceback() -> None:
+    """Jaringan putus = exit 1 tiap 15 menit: kegagalan seri sudah tampil di aktivitas; tidak
+    boleh jadi traceback berulang di errors.log."""
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([_line()], code=1)))
+    assert job is not None
+    assert "series errors" in _run(job)
+
+
+def test_a_child_stopped_by_daemon_shutdown_is_a_quiet_interruption(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Restart daemon saat backfill berjalan: anak mati karena SIGTERM kita sendiri (exit -15)."""
+    monkeypatch.setattr(hub_job_module.os, "killpg", lambda _pid, _sig: None)
+    release = threading.Event()
+    child = FakeChild([], code=-signal.SIGTERM, block=release)
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(child), grace_s=60)
+    assert job is not None
+    results: list[str] = []
+    worker = threading.Thread(target=lambda: results.append(_run(job)))
+    worker.start()
+    time.sleep(0.1)
+    job.stop()
+    release.set()
+    worker.join(5)
+    assert results
+    assert "interrupted" in results[0]
+
+
+def test_an_unrequested_sigterm_exit_is_still_an_error() -> None:
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=-15)))
+    assert job is not None
+    with pytest.raises(RuntimeError, match="code -15"):
+        _run(job)
 
 
 def test_wall_limit_sends_sigterm_then_sigkill_after_the_grace_period(

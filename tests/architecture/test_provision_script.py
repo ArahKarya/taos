@@ -72,7 +72,8 @@ def _run(
     env = {
         "PATH": f"{_shims(tmp_path / 'bin')}:/usr/bin:/bin", "TAOS_HOME": str(home),
         "TAOS_USER": getpass.getuser(), "SHIM_USER": getpass.getuser(), "SHIM_LOG": str(log),
-        "SHIM_ACTIVE": active, "PROVISION_TRUSTED_UID": str(os.getuid()), **(extra or {}),
+        "SHIM_ACTIVE": active, "PROVISION_TRUSTED_UID": str(os.getuid()),
+        "PROVISION_TRUSTED_GID": str(os.getgid()), **(extra or {}),
     }  # fmt: skip
     done = subprocess.run(  # noqa: S603 - skrip repo, argumen tetap
         [str(BASH), str(script), *args], env=env, capture_output=True, text=True, check=False
