@@ -238,3 +238,18 @@ def test_stale_temp_files_are_cleaned(store: HubStore) -> None:
     assert store.clean_stale_temps(max_age_s=3600) == 1
     assert not stale.exists()
     assert fresh.exists()
+
+
+def test_a_corrupt_month_is_skipped_by_infos_and_repaired_by_the_next_write(
+    store: HubStore,
+) -> None:
+    store.write_month("binance", "BTC/USDT", "1m", JAN, _rows(5), seal=None)
+    feb = Month(2024, 2)
+    path = store.write_month(
+        "binance", "BTC/USDT", "1m", feb, _rows(5, start=ms_of(2024, 2)), seal=None
+    )
+    path.write_bytes(b"junk")
+    infos = store.month_infos("binance", "BTC/USDT", "1m")
+    assert list(infos) == [JAN]  # bulan rusak tidak membunuh seri; sinkron berikut menulis ulang
+    store.write_month("binance", "BTC/USDT", "1m", feb, _rows(5, start=ms_of(2024, 2)), seal=None)
+    assert sorted(store.month_infos("binance", "BTC/USDT", "1m")) == [JAN, feb]

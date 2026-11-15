@@ -12,6 +12,7 @@ from typing import Protocol, cast
 
 from taos.config.profile import ProfilePaths
 from taos.config.schema import TaosConfig
+from taos.datahub.job import hub_job
 from taos.gateway.agent_chat import AGENT_BUSY, RESTRICTED_UNAVAILABLE
 from taos.gateway.notices import Notice, wanted
 from taos.gateway.outbox import queue_texts
@@ -54,6 +55,12 @@ def serve_scheduler(  # noqa: PLR0913 - titik perakitan proses
         curator = curator_job(paths, config, on_status_change)
         if curator is not None:
             jobs.append(curator)
+        hub = hub_job(
+            paths, config
+        )  # Data Hub: proses anak berprioritas rendah, tak menyentuh trading
+        if hub is not None:
+            jobs.append(hub.job)
+            stack.callback(hub.stop)
         if not jobs:
             return None
         scheduler = Scheduler(paths.state_db, jobs)

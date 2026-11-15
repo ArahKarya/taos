@@ -94,3 +94,14 @@ def test_scan_ignores_foreign_files_and_unsafe_folders(store: HubStore) -> None:
     (store.root / "binance" / "BTC-USDT" / "1h" / "notes.txt").write_text("x")
     (store.root / "binance" / "BTC-USDT" / "9z").mkdir()
     assert [(s.symbol, s.timeframe) for s in scan_coverage(store.root)] == [("BTC/USDT", "1h")]
+
+
+def test_scan_skips_an_unreadable_month_instead_of_failing(store: HubStore) -> None:
+    store.write_month("binance", "BTC/USDT", "1h", Month(2024, 1), [_row(START)], seal=None)
+    bad = store.write_month(
+        "binance", "BTC/USDT", "1h", Month(2024, 2), [_row(ms_of(2024, 2))], seal=None
+    )
+    bad.write_bytes(b"junk")
+    series = scan_coverage(store.root)[0]
+    assert series.candles == 1
+    assert series.months == 1

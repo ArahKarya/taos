@@ -21,7 +21,7 @@ from taos.datahub.names import (
     fs_symbol,
     step_ms,
 )
-from taos.datahub.store import connect
+from taos.datahub.store import connect, readable_paths
 
 _GAPS = (
     "WITH t AS (SELECT CAST(epoch_ms(open_time) AS BIGINT) AS ms FROM read_parquet(?)),"
@@ -88,6 +88,10 @@ def _empty(source: str, symbol: str, timeframe: str) -> SeriesCoverage:
 
 def _series(source: str, symbol: str, timeframe: str, files: list[Path]) -> SeriesCoverage:
     step = step_ms(timeframe)
+    good = {Path(p) for p in readable_paths([str(f) for f in files])}
+    files = [f for f in files if f in good]
+    if not files:
+        return _empty(source, symbol, timeframe)
     stats = [f.stat() for f in files]
     conn = connect()
     try:

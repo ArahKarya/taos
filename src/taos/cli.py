@@ -22,6 +22,7 @@ from taos.chat import ChatOptions, run_chat
 from taos.config.loader import ConfigError
 from taos.config.profile import ProfileError, init_profile, profile_paths
 from taos.dashboard import command as dashboard
+from taos.datahub.cli import data_app
 from taos.doctor import render_table, report_to_dict, run_doctor
 from taos.eval.compare import (
     SignalDecision,
@@ -124,6 +125,7 @@ def run_command(
 app.add_typer(backtest_app, name="backtest")
 app.add_typer(journal_app, name="journal")
 app.add_typer(autopilot_app, name="autopilot")  # A1 (B66)
+app.add_typer(data_app, name="data")  # Data Hub
 
 
 @app.command("report")

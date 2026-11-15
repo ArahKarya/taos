@@ -10,6 +10,7 @@ arsip resmi; celah di dalamnya adalah celah bursa dan tidak dicoba ulang tiap ru
 """
 
 import contextlib
+import logging
 import os
 import secrets
 import tempfile
@@ -33,6 +34,7 @@ from taos.datahub.names import (
 from taos.datahub.perms import ensure_dir, finalize_file
 from taos.datahub.rows import Row, check_row, check_series
 
+_log = logging.getLogger("taos.datahub")
 SEAL_KEY = "taos_seal"
 TMP_MARK = ".tmp-"
 _THREADS = "SET threads=1"
@@ -179,12 +181,19 @@ class HubStore:
 
     # --- baca ------------------------------------------------------------------------------
 
+    def month_files(self, source: str, symbol: str, timeframe: str) -> list[Month]:
+        """Bulan yang punya berkas (menurut nama saja, tanpa membuka parquet), urut."""
+        series = self.series_dir(source, symbol, timeframe)
+        return sorted(m for p in _parquet_files(series) if (m := _month_of(p)) is not None)
+
     def month_infos(self, source: str, symbol: str, timeframe: str) -> dict[Month, MonthInfo]:
         series = self.series_dir(source, symbol, timeframe)
         files = {m: p for p in _parquet_files(series) if (m := _month_of(p)) is not None}
         if not files:
             return {}
-        paths = [str(p) for p in files.values()]
+        paths = readable_paths([str(p) for p in files.values()])
+        if not paths:
+            return {}
         conn = connect()
         try:
             stats = {
@@ -237,6 +246,29 @@ class HubStore:
     def read_month_rows(self, source: str, symbol: str, timeframe: str, month: Month) -> list[Row]:
         start, end = month.span()
         return self.read_rows(source, symbol, timeframe, start, end)
+
+
+def readable_paths(paths: list[str]) -> list[str]:
+    """Berkas yang bisa dibuka DuckDB. Berkas rusak dilewati (tidak membunuh seluruh seri): sinkron
+    berikutnya menulis ulang bulan itu, `status --verify` melaporkannya."""
+    conn = connect()
+    try:
+        try:
+            conn.execute("SELECT count(*) FROM read_parquet(?)", [paths]).fetchone()
+        except duckdb.Error:
+            return [p for p in paths if _opens(conn, p)]
+        return paths
+    finally:
+        conn.close()
+
+
+def _opens(conn: duckdb.DuckDBPyConnection, path: str) -> bool:
+    try:
+        conn.execute("SELECT count(*) FROM read_parquet(?)", [path]).fetchone()
+    except duckdb.Error:
+        _log.warning("data hub: skipping unreadable parquet file %s", Path(path).name)
+        return False
+    return True
 
 
 def _text(value: object) -> str:
