@@ -80,6 +80,7 @@ def may(path: Path, who: Principal, want: int, *, stat_fn: StatFn = os.stat) -> 
 
 
 SHARED_TREES = ("skills", "logs", "pipelines")
+HUB_TREE = "data"  # Data Hub: TAOS_HOME/data/market (bersama semua profil), dibaca dashboard
 TREE_CAP = 2000  # per pohon: satu folder log besar tidak menahan start daemon (ExecStartPre)
 type WalkFn = Callable[[Path], list[Path] | tuple[list[Path], bool]]
 
@@ -89,8 +90,9 @@ def walk_shared_capped(root: Path, cap: int = TREE_CAP) -> tuple[list[Path], boo
     pohon (dihitung per entri). Symlink tidak diikuti maupun dilaporkan. (entri, terpotong)."""
     found: list[Path] = []
     truncated = False
-    for tree in SHARED_TREES:
-        top = root / tree
+    tops = [root / tree for tree in SHARED_TREES]
+    tops.append(root.parent.parent / HUB_TREE)  # root = TAOS_HOME/profiles/<profil>
+    for top in tops:
         if top.is_symlink() or not top.is_dir():
             continue
         found.append(top)
@@ -128,6 +130,14 @@ def _printable(text: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in text)
 
 
+def _shown(path: Path, root: Path) -> str:
+    """Nama relatif terhadap profil; pohon hub (di luar profil) relatif terhadap TAOS_HOME."""
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path.relative_to(root.parent.parent))
+
+
 def _tree_finding(
     root: Path, who: Principal, entries: list[Path], stat_fn: StatFn, *, truncated: bool
 ) -> Finding:
@@ -141,13 +151,13 @@ def _tree_finding(
             continue
         need = READ | EXEC if is_dir else READ
         if not may(path, who, need, stat_fn=stat_fn):
-            blocked.append(_printable(str(path.relative_to(root))))
+            blocked.append(_printable(_shown(path, root)))
     note = f" (checked the first {TREE_CAP} entries per folder)" if truncated else ""
     if not blocked:
-        return Finding("shared_trees_readable", True, f"skills/logs/pipelines readable{note}")
+        return Finding("shared_trees_readable", True, f"skills/logs/pipelines/data readable{note}")
     shown = ", ".join(blocked[:3]) + (f" (+{len(blocked) - 3} more)" if len(blocked) > 3 else "")
     detail = (f"not readable by the dashboard user: {shown}; shared folders need setgid 2750"
-              f" group taos-ui (files 0640){note}")  # fmt: skip
+              f" group taos-ui (files 0640): run provision-dashboard-user.sh{note}")  # fmt: skip
     return Finding("shared_trees_readable", False, detail)
 
 

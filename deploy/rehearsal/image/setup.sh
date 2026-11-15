@@ -46,7 +46,9 @@ chmod 700 /var/lib/taos
 
 say "kode di /opt/taos (git archive) + uv sync --frozen --no-dev --python /usr/bin/python3"
 mkdir -p /opt/taos && chown admin /opt/taos
-sudo -u admin tar -xf - -C /opt/taos <"$ARCHIVE"
+# Seperti deploy di Pi (`git archive | sudo tar -x -C /opt/taos`): kode milik root, hanya .venv
+# milik admin. Skrip provisi (dijalankan root) menolak kode yang bukan milik root.
+tar -xf - --no-same-owner -C /opt/taos <"$ARCHIVE"
 (cd /opt/taos && sudo -u admin env UV_OFFLINE=1 UV_CACHE_DIR=/var/cache/uv \
     UV_PYTHON_DOWNLOADS=never uv sync --frozen --no-dev --python /usr/bin/python3 -q)
 CERTIFI="$(/opt/taos/.venv/bin/python -c 'import certifi; print(certifi.where())')"

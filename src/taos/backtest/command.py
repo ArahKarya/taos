@@ -27,6 +27,9 @@ from taos.backtest.trial_log import TrialLogError
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, ProfilePaths, profile_paths
 from taos.config.schema import TaosConfig
+from taos.datahub.history import HubHistory
+from taos.datahub.names import SOURCE_BINANCE, hub_root
+from taos.datahub.store import HubStore
 from taos.domain.types import Candle, MarketRules
 from taos.marketdata.cache import MarketCache
 from taos.marketdata.source import MarketDataError, timeframe_delta
@@ -161,14 +164,16 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
         start=request.start, end=end, fee_bps=request.fee_bps, slippage_bps=request.slippage_bps
     )
     cache, note = open_cache(paths)
+    hub = open_hub(source)
     try:
-        data = load_data(cache, source, strategy, options)
+        data = load_data(cache, source, strategy, options, hub)
     except (MarketDataError, LookupError, ValueError) as exc:
         raise BacktestError(f"market data unavailable: {exc}") from None
     finally:
         cache.close()
     result = run_backtest(strategy, config, data, options)
-    return (replace(result, notes=(*result.notes, note)) if note else result), data
+    notes = (*result.notes, *([note] if note else []), source_note(hub))
+    return replace(result, notes=notes), data
 
 
 def open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
@@ -180,8 +185,24 @@ def open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
         return MarketCache.in_memory(), note
 
 
+def open_hub(source: BacktestSource) -> HubHistory | None:
+    """Data Hub hanya untuk sumber Binance spot (data pasar nyata, juga untuk profil testnet)."""
+    return HubHistory(HubStore(hub_root())) if source.venue == SOURCE_BINANCE else None
+
+
+def source_note(hub: HubHistory | None) -> str:
+    """Catatan hasil: dari mana riwayat berasal (hub lokal atau API publik bursa)."""
+    return (hub.note() if hub is not None else None) or (
+        "data source: exchange public API (market cache)"
+    )
+
+
 def load_data(
-    cache: MarketCache, source: BacktestSource, strategy: Strategy, options: BacktestOptions
+    cache: MarketCache,
+    source: BacktestSource,
+    strategy: Strategy,
+    options: BacktestOptions,
+    hub: HubHistory | None = None,
 ) -> BacktestData:
     spec = strategy.spec
     warmup = timeframe_delta(spec.timeframe) * spec.lookback * FETCH_FACTOR
@@ -193,7 +214,13 @@ def load_data(
     for symbol in spec.symbols:
         rules[symbol] = source.market_rules(symbol)
         series[(symbol, spec.timeframe)] = load_history(
-            cache, source, symbol, spec.timeframe, start=options.start - warmup, end=options.end
+            cache,
+            source,
+            symbol,
+            spec.timeframe,
+            start=options.start - warmup,
+            end=options.end,
+            hub=hub,
         )
         if spec.timeframe != ATR_TIMEFRAME:
             series[(symbol, ATR_TIMEFRAME)] = load_history(
@@ -203,6 +230,7 @@ def load_data(
                 ATR_TIMEFRAME,
                 start=options.start - atr_warmup,
                 end=options.end,
+                hub=hub,
             )
     return BacktestData(series, rules)
 

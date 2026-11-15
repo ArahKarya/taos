@@ -11,6 +11,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
 
+from taos.datahub.errors import DataHubError
+from taos.datahub.names import from_ms, hub_root, step_ms, to_ms
+from taos.datahub.store import HubStore
 from taos.domain.types import Candle, PriceQuote
 from taos.marketdata.source import TIMEFRAMES, timeframe_delta
 from taos.obs.activity import MAX_LIMIT as MAX_ACTIVITY
@@ -105,13 +108,66 @@ def candles(
         )  # fmt: skip
     except TimeoutError:
         raise ValueError("candle cache busy; try again") from None
-    closed = [c for c in rows if c.closed and c.open_time + step <= end][-limit:]
+    closed = [c for c in rows if c.closed and c.open_time + step <= end]
+    real = _is_mainnet(runtime.market)
+    merged, origin = _with_hub(venue, symbol, timeframe, closed, (end, limit), real_market=real)
     return {
         "venue": venue,
         "symbol": symbol,
         "timeframe": timeframe,
-        "candles": [_candle(c) for c in closed],
+        "source": origin,
+        "candles": [_candle(c) for c in merged[-limit:]],
     }
+
+
+MAINNET_URLS = frozenset({"https://data-api.binance.vision", "https://api.binance.com"})
+
+
+def _is_mainnet(market: object) -> bool:
+    """Cache daemon berasal dari pasar nyata hanya bila sumbernya mainnet publik Binance."""
+    url = getattr(market, "source_base_url", None)
+    return isinstance(url, str) and url.rstrip("/") in MAINNET_URLS
+
+
+def _with_hub(  # noqa: PLR0913 - rentang + jenis pasar
+    venue: str,
+    symbol: str,
+    timeframe: str,
+    cached: list[Candle],
+    window: tuple[datetime, int],
+    *,
+    real_market: bool,
+) -> tuple[list[Candle], str]:
+    """Cache kurang dari `limit`: lengkapi dari Data Hub (parquet lokal, TANPA jaringan).
+
+    Satu seri TIDAK PERNAH mencampur testnet dan mainnet: hub = pasar nyata, jadi hanya digabung
+    bila cache daemon juga dari mainnet. Sumber testnet/tak dikenal: cache saja bila ada isinya;
+    bila cache kosong, seluruh seri dari hub (berlabel `hub`). Cache menang atas hub untuk candle
+    yang sama; hub gagal/rusak = cache saja."""
+    end, limit = window
+    if len(cached) >= limit or (cached and not real_market):
+        return cached, "cache"
+    step = timeframe_delta(timeframe)
+    try:
+        # open + step <= end  <=>  open < end - step + 1ms: hanya candle yang sudah tertutup.
+        rows = HubStore(hub_root()).read_rows(
+            venue,
+            symbol,
+            timeframe,
+            to_ms(end - step * (limit + 1)),
+            to_ms(end) - step_ms(timeframe) + 1,
+        )
+    except DataHubError:
+        return cached, "cache"
+    if not rows:
+        return cached, "cache"
+    found = {
+        (at := from_ms(r.open_ms)): Candle(venue, symbol, timeframe, at, r.open, r.high, r.low,
+                                           r.close, r.volume)
+        for r in rows
+    }  # fmt: skip
+    found.update((c.open_time, c) for c in cached)  # `cached` kosong bila bukan pasar nyata
+    return [found[t] for t in sorted(found)], "cache+hub" if cached else "hub"
 
 
 def _candle(c: Candle) -> dict[str, object]:

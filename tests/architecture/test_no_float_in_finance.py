@@ -82,6 +82,13 @@ FINANCE_MODULES = (
     "src/taos/eval/live_significance.py",
     "src/taos/eval/live_prices.py",
     "src/taos/dashboard/api_significance.py",
+    "src/taos/datahub/rows.py",  # Data Hub: harga/volume eksak, waktu integer
+    "src/taos/datahub/archive.py",
+    "src/taos/datahub/store.py",
+    "src/taos/datahub/restfill.py",
+    "src/taos/datahub/history.py",
+    "src/taos/datahub/coverage.py",
+    "src/taos/datahub/names.py",
 )
 
 

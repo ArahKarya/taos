@@ -61,6 +61,7 @@ uv run python scripts/audit_deps.py      # pip-audit atas uv.lock (FR-SEC-06); o
 | `scheduler/ gateway/` | penjadwal, Telegram | F4 |
 | `memory/ skills/ agents/` | memori, strategi komposabel, sub-agent | F5 |
 | `review/` | tinjauan trade tertutup + bacaan regime pasar (hanya baca; `/trade_review`, `/market_regime`, dashboard REV/REG) | - |
+| `datahub/` | Data Hub: riwayat pasar Binance (parquet per bulan, arsip + REST), `taos data`, job daemon, sumber backtest/chart (`docs/data-hub.md`) | - |
 | `pipeline/` | papan tugas multi-agent (DAG, lease, pemutus sirkuit), hanya usulan | F8 |
 
 ## Gaya

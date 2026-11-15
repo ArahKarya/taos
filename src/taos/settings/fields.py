@@ -31,7 +31,7 @@ LOOSEN_DELAY_S = 1800
 DELAY_MODES = frozenset({"live", "live_micro"})
 CLI_ONLY = (
     "mode", "base_currency", "venues", "signer", "dashboard", "webhook", "scheduler",
-    "marketdata", "research", "memory", "heartbeat", "llm.provider", "llm.model",
+    "marketdata", "datahub", "research", "memory", "heartbeat", "llm.provider", "llm.model",
     "llm.base_url", "llm.pricing", "llm.fallback", "llm.aux", "llm.live_budget_usd",
     "gateway.telegram.allowed_user_ids", "gateway.telegram.toolsets", "gateway.telegram.base_url",
     "agent.toolsets",

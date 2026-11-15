@@ -252,3 +252,53 @@ def test_reported_names_are_escaped() -> None:
 
     detail = {f.name: f for f in found}["shared_trees_readable"].detail
     assert "\n" not in detail
+
+
+# Data Hub: pohon TAOS_HOME/data (bersama semua profil) ikut diperiksa doctor.
+HUB_DIR = ROOT.parent.parent / "data" / "market" / "binance" / "BTC-USDT" / "1h"
+HUB_FILE = HUB_DIR / "2024-01.parquet"
+
+
+def _hub_findings(file_stat: os.stat_result) -> dict[str, Finding]:
+    table = _table()
+    table[Path("/srv/data")] = _dir(0o2750)
+    for folder in (HUB_DIR, *HUB_DIR.parents):
+        if folder.is_relative_to(Path("/srv/data")):
+            table[folder] = _dir(0o2750)
+    table[HUB_FILE] = file_stat
+    paths = ProfilePaths(name="p", root=ROOT)
+    found = static_findings(
+        paths, DASH_USER, stat_fn=_stat_fn(table), walk_fn=lambda _root: [HUB_DIR, HUB_FILE]
+    )
+    return {f.name: f for f in found}
+
+
+def test_hub_file_in_the_wrong_group_is_reported_with_a_home_relative_name() -> None:
+    wrong = _hub_findings(_st(0o640, gid=DAEMON))["shared_trees_readable"]
+    right = _hub_findings(_st(0o640))["shared_trees_readable"]
+
+    assert wrong.ok is False
+    assert "data/market/binance/BTC-USDT/1h/2024-01.parquet" in wrong.detail
+    assert right.ok is True
+    assert "data" in right.detail
+
+
+def test_hub_file_without_group_read_is_reported() -> None:
+    assert _hub_findings(_st(0o600))["shared_trees_readable"].ok is False
+
+
+def test_real_walk_includes_the_hub_tree_next_to_the_profiles(tmp_path: Path) -> None:
+    from taos import privsep  # noqa: PLC0415
+
+    profile = tmp_path / "profiles" / "p"
+    (profile / "logs").mkdir(parents=True)
+    hub = tmp_path / "data" / "market" / "binance" / "BTC-USDT" / "1h"
+    hub.mkdir(parents=True)
+    (hub / "2024-01.parquet").write_bytes(b"x")
+    (hub / ".hidden.tmp").write_bytes(b"x")  # berkas tersembunyi: tidak dibagi
+
+    found, _ = privsep.walk_shared_capped(profile)
+
+    assert hub / "2024-01.parquet" in found
+    assert hub / ".hidden.tmp" not in found
+    assert tmp_path / "data" in found

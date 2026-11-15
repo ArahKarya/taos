@@ -19,6 +19,8 @@ from taos.runtime import running_pid
 CANDLE_TTL_S = 10
 MAX_CANDLES = 1000
 _ENTRY_ROLES = {"entry"}
+# Asal candle dari daemon (RPC `candles`): cache pasar daemon dan/atau Data Hub lokal.
+_SOURCES = {"cache": "daemon_cache", "hub": "data_hub", "cache+hub": "daemon_cache+data_hub"}
 _MARKERS = (
     "SELECT f.at, f.price, f.qty, i.side, o.role, o.id FROM fills f"
     " JOIN orders o ON o.id = f.order_id JOIN order_intents i ON i.id = o.intent_id"
@@ -139,7 +141,7 @@ def candles(ctx: ProfileContext, reader: DaemonReader) -> Result:
         "venue": str(result.get("venue") or venue or ""),
         "symbol": symbol,
         "timeframe": timeframe,
-        "source": "daemon_cache",
+        "source": _SOURCES.get(str(result.get("source")), "daemon_cache"),
         "candles": rows,
         "markers": _markers(ctx, symbol, rows),
     }

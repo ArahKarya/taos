@@ -1,8 +1,9 @@
 import { s } from "../i18n";
 import { mon } from "../i18n/monitor";
+import { dat } from "../i18n/data";
 import { rev } from "../i18n/review";
 
-export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs" | "monitor" | "review" | "regime";
+export type ViewId = "overview" | "trading" | "risk" | "system" | "strategies" | "agents" | "research" | "settings" | "audit" | "logs" | "monitor" | "review" | "regime" | "data";
 
 export interface ViewDef {
   id: ViewId;
@@ -33,6 +34,8 @@ export const VIEWS: readonly ViewDef[] = [
   // Read-only operator screens (REV / REG in the command bar): `g v` and `g x`.
   { id: "review", label: rev.navReview, key: "v", letter: "v", path: "/tinjau", perProfile: true, soon: false },
   { id: "regime", label: rev.navRegime, key: "x", letter: "x", path: "/regime", perProfile: true, soon: false },
+  // Data Hub coverage (DATA in the command bar): `d` (also `g d`).
+  { id: "data", label: dat.nav, key: "d", letter: "d", path: "/data", perProfile: true, soon: false },
 ];
 
 export function viewHref(view: ViewDef, profile: string | null): string {

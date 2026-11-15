@@ -128,6 +128,42 @@ RULES = (
     ("taos.dashboard", "taos.settings.guard"),
     ("taos.dashboard", "taos.settings.store"),
     ("taos.dashboard", "taos.settings.patch"),
+    # Data Hub: agent/LLM/risk/OMS tidak menyentuh penyimpanan atau penyinkron riwayat; dashboard
+    # hanya modul baca (coverage/store/names/rows/errors), tidak modul penulis/jaringan.
+    *(
+        (package, "taos.datahub")
+        for package in (
+            "taos.tools",
+            "taos.agents",
+            "taos.llm",
+            "taos.core",
+            "taos.prompt",
+            "taos.context",
+            "taos.pipeline",
+            "taos.memory",
+            "taos.risk",
+            "taos.oms",
+            "taos.research",
+            "taos.webhook",
+            "taos.signer",
+        )
+    ),
+    *(
+        ("taos.dashboard", f"taos.datahub.{writer}")
+        for writer in (
+            "sync",
+            "fetch",
+            "runner",
+            "job",
+            "lock",
+            "perms",
+            "archive",
+            "restfill",
+            "export",
+            "cli",
+            "history",
+        )
+    ),
 )
 
 

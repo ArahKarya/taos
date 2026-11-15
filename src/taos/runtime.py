@@ -96,6 +96,12 @@ class LiveMarket:
         """Nama venue sumber data (kunci cache candle), bisa beda dari venue eksekusi."""
         return self._source.venue
 
+    @property
+    def source_base_url(self) -> str | None:
+        """Base URL REST sumber data (None bila tak ada): membedakan mainnet dari testnet."""
+        url = getattr(self._source, "base_url", None)
+        return url if isinstance(url, str) else None
+
     def quote(self, symbol: str) -> PriceQuote | None:
         return self._feed.latest(symbol)
 
