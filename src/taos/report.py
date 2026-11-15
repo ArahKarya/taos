@@ -15,7 +15,7 @@ from decimal import Decimal
 
 import duckdb
 
-from taos.backtest.command import BacktestSource, load_data, open_cache
+from taos.backtest.command import BacktestSource, load_data, open_cache, open_hub
 from taos.backtest.data import load_history
 from taos.backtest.engine import BacktestError, run_backtest
 from taos.backtest.results import BacktestOptions
@@ -290,7 +290,7 @@ def _script_baseline(
     options = _options(report)
     cache, note = open_cache(paths)
     try:
-        data = load_data(cache, market, strategy, options)
+        data = load_data(cache, market, strategy, options, open_hub(market))
     finally:
         cache.close()
     result = run_backtest(strategy, config, data, options)
@@ -309,10 +309,13 @@ def _hold_baseline(
     venue = paper_venue_name(config) if config.mode == "paper" else live_venue_name(config)
     symbols = config.risk.allowlist.get(venue, ())
     cache, note = open_cache(paths)
+    hub = open_hub(market)
     prices: list[tuple[Decimal, Decimal]] = []
     try:
         for symbol in symbols:
-            rows = load_history(cache, market, symbol, "1h", start=report.since, end=report.until)
+            rows = load_history(
+                cache, market, symbol, "1h", start=report.since, end=report.until, hub=hub
+            )
             if rows:
                 prices.append((rows[0].open, rows[-1].close))
     finally:

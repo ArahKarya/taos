@@ -235,10 +235,12 @@ def _load(
     widest = max(setup.variants, key=lambda v: v.strategy.spec.lookback).strategy
     market = source or cast("BacktestSource", command.public_source(setup.config))
     cache, note = command.open_cache(setup.paths)
+    hub = command.open_hub(market)
     try:
-        data = command.load_data(cache, market, widest, options)
+        data = command.load_data(cache, market, widest, options, hub)
     except (MarketDataError, LookupError, ValueError) as exc:
         raise BacktestError(f"market data unavailable: {exc}") from None
     finally:
         cache.close()
-    return data, options, note
+    notes = "; ".join(n for n in (note, command.source_note(hub)) if n)
+    return data, options, notes

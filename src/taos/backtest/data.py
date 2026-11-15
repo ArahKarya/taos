@@ -40,6 +40,14 @@ def max_pages() -> int | None:
     return int(raw) if raw is not None and raw.isascii() and raw.isdigit() else None
 
 
+class HistoryHub(Protocol):
+    """Riwayat lokal (Data Hub): candle tertutup bila menutupi rentang, selain itu None."""
+
+    def slice(
+        self, venue: str, symbol: str, timeframe: str, start: datetime, end: datetime
+    ) -> tuple[Candle, ...] | None: ...
+
+
 class HistorySource(Protocol):
     venue: str
 
@@ -56,8 +64,16 @@ def load_history(  # noqa: PLR0913 - satu seri: sumber, cache, dan rentangnya
     *,
     start: datetime,
     end: datetime,
+    hub: HistoryHub | None = None,
 ) -> tuple[Candle, ...]:
-    """Candle tertutup dengan `start <= open_time < end`, urut waktu. MarketDataError diteruskan."""
+    """Candle tertutup dengan `start <= open_time < end`, urut waktu. MarketDataError diteruskan.
+
+    Data Hub dipakai lebih dulu bila menutupi rentang (tanpa jaringan); selain itu jalur lama.
+    """
+    if hub is not None:
+        local = hub.slice(source.venue, symbol, timeframe, start, end)
+        if local is not None:
+            return local
     # Grid cache sejajar dengan open candle; start yang tidak sejajar tidak akan pernah cocok.
     aligned = _floor(start, timeframe_delta(timeframe))
     for gap_start, gap_end in cache.missing_ranges(source.venue, symbol, timeframe, aligned, end):
