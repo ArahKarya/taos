@@ -109,57 +109,59 @@ if id -nG "$TAOS_USER" | tr ' ' '\n' | grep -qx "$UI_GROUP"; then
     say "note: $TAOS_USER is in $UI_GROUP; not needed (harmless)"
 fi
 
-# --- izin (tanpa mengikuti symlink: -h, -type f/d tanpa -L) --------------------------------
+# --- izin: SEMUA perubahan pada pohon milik taos lewat deploy/share_tree.py ------------------
+# Pohon itu dimiliki user daemon, yang bisa menukar entri dengan symlink kapan saja; `chmod` dan
+# `chgrp` biasa (sebagai root) mengikuti symlink dan komponen jalur (TOCTOU). Pembantu Python
+# mengubah izin lewat fd `O_NOFOLLOW` (fchown/fchmod) dan hanya pada berkas biasa/folder milik
+# taos. Root hanya membuat/memperbaiki folder paling atas.
 
-share_file() {  # berkas biasa milik TAOS_USER, bukan symlink
-    local f="$1"
-    [ -f "$f" ] && [ ! -L "$f" ] || return 0
-    [ "$(stat -c %U "$f")" = "$TAOS_USER" ] || { say "skip $f (not owned by $TAOS_USER)"; return 0; }
-    chgrp -h "$UI_GROUP" "$f"
-    chmod 0640 "$f"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SHARE="$HERE/share_tree.py"
+[ -f "$SHARE" ] && [ ! -L "$SHARE" ] || die "missing $SHARE"
+TAOS_UID="$(id -u "$TAOS_USER")"
+UI_GID="$(getent group "$UI_GROUP" | cut -d: -f3)"
+case "$TAOS_UID$UI_GID" in *[!0-9]*|'') die "cannot resolve uid of $TAOS_USER / gid of $UI_GROUP";; esac
+
+share() {  # share <aksi> [opsi...] <jalur...>
+    python3 "$SHARE" --uid "$TAOS_UID" "$@"
 }
+share_file() { share --gid "$UI_GID" file "$1"; }
+share_tree() { share --gid "$UI_GID" tree "$1"; }
 
-share_tree() {
-    local t="$1"
-    [ -d "$t" ] && [ ! -L "$t" ] || return 0
-    # Folder tersembunyi (mis. skills/.backup) tetap privat. find tanpa -L tidak mengikuti link.
-    find "$t" -name '.*' -prune -o -type d -user "$TAOS_USER" \
-        -exec chgrp -h "$UI_GROUP" {} + -exec chmod 2750 {} +
-    find "$t" -name '.*' -prune -o -type f -user "$TAOS_USER" \
-        -exec chgrp -h "$UI_GROUP" {} + -exec chmod 0640 {} +
-}
-
+# TAOS_HOME sendiri berada di bawah induk milik root (/var/lib), jadi tak bisa ditukar taos.
 chgrp -h "$UI_GROUP" "$TAOS_HOME"
 chmod 0750 "$TAOS_HOME"
 if [ -d "$TAOS_HOME/profiles" ]; then
-    chgrp -h "$UI_GROUP" "$TAOS_HOME/profiles"
-    chmod 0750 "$TAOS_HOME/profiles"
+    share --gid "$UI_GID" --mode 0750 dir "$TAOS_HOME/profiles"  # milik taos: lewat fd
 fi
 
 # Data Hub (docs/data-hub.md): pohon riwayat pasar BERSAMA semua profil. Folder induk 2750 bergrup
 # taos-ui dibuat di sini karena daemon tidak bisa memasang setgid (RestrictSUIDSGID); folder dan
 # berkas baru di bawahnya mewarisi grup taos-ui, lalu daemon/CLI menjaga berkas di 0640.
-install -d -m 2750 "$HUB" "$HUB/market"
-chown -h "$TAOS_USER:$UI_GROUP" "$HUB" "$HUB/market"
+for d in "$HUB" "$HUB/market"; do
+    # Hanya yang BELUM ada dibuat root; yang sudah ada (milik taos) diubah lewat fd, bukan jalur.
+    [ -e "$d" ] || { install -d -m 2750 "$d"; chown -h "$TAOS_USER:$UI_GROUP" "$d"; }
+    share --gid "$UI_GID" dir "$d"
+done
 share_tree "$HUB"
 say "data hub tree $HUB shared read-only with $UI_GROUP"
 
 count=0
 for dir in "${DIRS[@]+"${DIRS[@]}"}"; do
     [ -f "$dir/config.yaml" ] || { say "skip $dir (no config.yaml)"; continue; }
-    chgrp -h "$UI_GROUP" "$dir"
-    chmod 2750 "$dir"
+    share --gid "$UI_GID" dir "$dir"
     for f in "${SHARED_FILES[@]}"; do share_file "$dir/$f"; done
     for t in "${SHARED_TREES[@]}"; do share_tree "$dir/$t"; done
     for f in "${PRIVATE_FILES[@]}"; do
-        if [ -e "$dir/$f" ] && [ ! -L "$dir/$f" ]; then chmod go-rwx "$dir/$f"; fi
+        if [ -e "$dir/$f" ] && [ ! -L "$dir/$f" ]; then share --mode 0600 file "$dir/$f"; fi
     done
     # Socket penuh tetap 600 milik daemon (dibuat ulang tiap start, tetap 600).
-    if [ -S "$dir/rpc.sock" ]; then chmod 0600 "$dir/rpc.sock"; fi
+    # (chmod dijalankan SEBAGAI taos: hanya bisa mengubah miliknya sendiri, tak ada eskalasi.)
+    if [ -S "$dir/rpc.sock" ]; then runuser -u "$TAOS_USER" -- chmod 0600 "$dir/rpc.sock"; fi
     # Token mode: berkas token dibaca dashboard, jadi milik taos-dash.
     if [ -f "$dir/dashboard.token" ] && [ ! -L "$dir/dashboard.token" ]; then
+        share --mode 0600 file "$dir/dashboard.token"   # selagi milik taos, lalu serahkan
         chown -h "$DASH_USER:$DASH_USER" "$dir/dashboard.token"
-        chmod 0600 "$dir/dashboard.token"
     fi
     say "profile $(basename "$dir") shared read-only with $UI_GROUP"
     count=$((count + 1))

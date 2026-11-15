@@ -56,11 +56,11 @@ def test_script_never_reads_env_contents(script: str) -> None:
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
     for pattern in (r"cat\b", r"source\b", r"\.\s+\S*\.env", r"<\s*\S*\.env", r"sed\b", r"cp\b"):
         assert not re.search(pattern, code), pattern
-    # .env hanya pernah dikencangkan (go-rwx), tidak pernah dibuka.
-    assert "chmod go-rwx" in code
+    # .env hanya pernah dikencangkan (0600 lewat pembantu fd-aman), tidak pernah dibuka.
+    assert "--mode 0600 file" in code
 
 
-def test_script_shares_the_same_files_as_the_daemon(script: str) -> None:
+def test_script_shares_the_same_files_as_the_daemon(script: str, repo_root: Path) -> None:
     files = re.search(r"SHARED_FILES=\(([^)]*)\)", script)
     trees = re.search(r"SHARED_TREES=\(([^)]*)\)", script)
     assert files is not None
@@ -68,9 +68,10 @@ def test_script_shares_the_same_files_as_the_daemon(script: str) -> None:
 
     assert tuple(files.group(1).split()) == SHARED_FILES
     assert tuple(trees.group(1).split()) == SHARED_TREES
-    assert "chmod 2750" in script
-    assert "chmod 0640" in script
-    assert "chmod 0660" not in script  # tidak ada berkas yang boleh ditulis grup
+    helper = (repo_root / "deploy" / "share_tree.py").read_text(encoding="utf-8")
+    assert "DIR_MODE = 0o2750" in helper
+    assert "FILE_MODE = 0o640" in helper
+    assert "0o660" not in helper  # tidak ada berkas yang boleh ditulis grup
 
 
 PLACEHOLDER = "unitprofile"

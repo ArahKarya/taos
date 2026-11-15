@@ -4,6 +4,7 @@ selagi `taos-run@<profil>` aktif. Dijalankan sungguhan dengan shim untuk perinta
 
 import getpass
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -15,8 +16,10 @@ BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
 SHIMS = {
-    "id": 'case "$1" in -u) echo 0;; -nG) echo users;; *) exit 0;; esac',
-    "getent": "exit 0",
+    "id": 'case "$1" in -u) if [ -n "$2" ]; then /usr/bin/id -u "$2"; else echo 0; fi;;'
+    " -nG) echo users;; *) exit 0;; esac",
+    "getent": '[ "$1" = group ] && echo "taos-ui:x:$(/usr/bin/id -g):"; exit 0',
+    "runuser": 'shift 3; exec "$@"',  # `runuser -u <user> -- cmd`: tanpa ganti user di test
     "groupadd": 'echo "groupadd $*" >> "$SHIM_LOG"',
     "useradd": 'echo "useradd $*" >> "$SHIM_LOG"',
     "usermod": 'echo "usermod $*" >> "$SHIM_LOG"',
@@ -145,7 +148,7 @@ def test_data_hub_tree_is_created_setgid_and_existing_files_become_group_readabl
     assert _mode(series) == 0o2750
     assert _mode(series / "2024-01.parquet") == 0o640
     assert _mode(home / "data" / "market" / ".hub.lock") == 0o600  # tersembunyi: tetap privat
-    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data'}" in calls
+    assert "chown" not in calls  # sudah ada (milik taos): diubah lewat fd, bukan chown jalur
 
 
 def test_fresh_home_without_a_hub_gets_the_empty_tree(tmp_path: Path) -> None:
@@ -184,3 +187,27 @@ def test_symlinked_hub_root_is_refused(tmp_path: Path) -> None:
     assert code == 1
     assert "symlink" in out
     assert "chgrp" not in calls
+
+
+def test_fresh_hub_dirs_are_chowned_to_the_daemon_user_and_ui_group(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    assert code == 0, out
+    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data'}" in calls
+    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data' / 'market'}" in calls
+
+
+def test_no_plain_chmod_touches_the_taos_owned_tree(repo_root: Path) -> None:
+    """M3: root tidak boleh `chmod`/`chgrp` jalur milik taos (symlink/TOCTOU); hanya lewat
+    deploy/share_tree.py (fd O_NOFOLLOW) atau `runuser -u taos`."""
+    script = (repo_root / "deploy" / "provision-dashboard-user.sh").read_text(encoding="utf-8")
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    plain = [
+        line.strip()
+        for line in code.splitlines()
+        if re.search(r"\b(chmod|chgrp)\b", line) and "runuser" not in line
+    ]
+    assert plain == ['chgrp -h "$UI_GROUP" "$TAOS_HOME"', 'chmod 0750 "$TAOS_HOME"']
+    assert "share_tree.py" in code
