@@ -16,7 +16,10 @@ BASH = shutil.which("bash")
 pytestmark = pytest.mark.skipif(BASH is None, reason="bash not available")
 
 SHIMS = {
-    "id": 'case "$1" in -u) if [ -n "$2" ]; then /usr/bin/id -u "$2"; else echo 0; fi;;'
+    "id": 'case "$1" in'
+    ' -u) if [ -z "$2" ]; then echo 0; elif [ "$2" = taos-dash ]; then /usr/bin/id -u;'
+    ' else /usr/bin/id -u "$2"; fi;;'
+    ' -g) if [ "$2" = taos-dash ]; then /usr/bin/id -g; else /usr/bin/id -g "$2"; fi;;'
     " -nG) echo users;; *) exit 0;; esac",
     "getent": '[ "$1" = group ] && echo "taos-ui:x:$(/usr/bin/id -g):"; exit 0',
     "runuser": 'shift 3; exec "$@"',  # `runuser -u <user> -- cmd`: tanpa ganti user di test
@@ -24,10 +27,14 @@ SHIMS = {
     "useradd": 'echo "useradd $*" >> "$SHIM_LOG"',
     "usermod": 'echo "usermod $*" >> "$SHIM_LOG"',
     "systemctl": 'echo "systemctl $*" >> "$SHIM_LOG";'
+    ' if [ "$1" = list-units ]; then'
+    ' if [ -n "$SHIM_UNITS" ]; then echo "$SHIM_UNITS"; elif [ -n "$SHIM_ACTIVE" ]; then'
+    ' echo "taos-run@$SHIM_ACTIVE.service loaded active running"; fi; exit 0; fi;'
     ' [ "$*" = "is-active --quiet taos-run@$SHIM_ACTIVE" ]',
     "chgrp": 'echo "chgrp $*" >> "$SHIM_LOG"',
     "chown": 'echo "chown $*" >> "$SHIM_LOG"',
-    "stat": 'echo "$SHIM_USER"',
+    "stat": 'case "$3" in *.env) echo "${SHIM_ENV_OWNER:-$SHIM_USER}";;'
+    ' *) echo "$SHIM_USER";; esac',
 }
 
 
@@ -52,14 +59,20 @@ def _home(tmp_path: Path) -> Path:
     return home
 
 
-def _run(tmp_path: Path, home: Path, *args: str, active: str = "") -> tuple[int, str, str]:
+def _run(
+    tmp_path: Path,
+    home: Path,
+    *args: str,
+    active: str = "",
+    extra: dict[str, str] | None = None,
+) -> tuple[int, str, str]:
     script = Path(__file__).resolve().parents[2] / "deploy" / "provision-dashboard-user.sh"
     log = tmp_path / "calls.log"
     log.write_text("")
     env = {
         "PATH": f"{_shims(tmp_path / 'bin')}:/usr/bin:/bin", "TAOS_HOME": str(home),
         "TAOS_USER": getpass.getuser(), "SHIM_USER": getpass.getuser(), "SHIM_LOG": str(log),
-        "SHIM_ACTIVE": active,
+        "SHIM_ACTIVE": active, "PROVISION_TRUSTED_UID": str(os.getuid()), **(extra or {}),
     }  # fmt: skip
     done = subprocess.run(  # noqa: S603 - skrip repo, argumen tetap
         [str(BASH), str(script), *args], env=env, capture_output=True, text=True, check=False
@@ -123,7 +136,7 @@ def test_refuses_while_daemon_active_unless_forced(tmp_path: Path) -> None:
     forced, _out, forced_calls = _run(tmp_path, home, "--force", "demo", active="demo")
 
     assert code == 1
-    assert "taos-run@demo is active" in out
+    assert "still active: taos-run@demo.service" in out
     assert "chgrp" not in calls
     assert forced == 0
     assert "chgrp -h" in forced_calls
@@ -189,25 +202,114 @@ def test_symlinked_hub_root_is_refused(tmp_path: Path) -> None:
     assert "chgrp" not in calls
 
 
-def test_fresh_hub_dirs_are_chowned_to_the_daemon_user_and_ui_group(tmp_path: Path) -> None:
+def test_fresh_hub_dirs_are_made_as_taos_then_fixed_through_fds(tmp_path: Path) -> None:
     home = _home(tmp_path)
 
     code, out, calls = _run(tmp_path, home, "demo")
 
     assert code == 0, out
-    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data'}" in calls
-    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data' / 'market'}" in calls
+    assert "chown" not in calls  # tak ada chown jalur sebagai root
+    assert _mode(home / "data") == 0o2750
+    assert _mode(home / "data" / "market") == 0o2750
 
 
-def test_no_plain_chmod_touches_the_taos_owned_tree(repo_root: Path) -> None:
-    """M3: root tidak boleh `chmod`/`chgrp` jalur milik taos (symlink/TOCTOU); hanya lewat
-    deploy/share_tree.py (fd O_NOFOLLOW) atau `runuser -u taos`."""
+def test_any_active_taos_unit_blocks_provisioning_not_only_the_named_profile(
+    tmp_path: Path,
+) -> None:
+    home = _home(tmp_path)
+
+    other, out, calls = _run(tmp_path, home, "demo", active="binance-testnet")
+    dashboard, dash_out, _ = _run(
+        tmp_path, home, "demo", extra={"SHIM_UNITS": "taos-dashboard@demo.service loaded active"}
+    )
+    forced, _o, _c = _run(tmp_path, home, "--force", "demo", active="binance-testnet")
+
+    assert other == 1
+    assert "taos-run@binance-testnet.service" in out
+    assert "chgrp" not in calls
+    assert dashboard == 1
+    assert "taos-dashboard@demo.service" in dash_out
+    assert forced == 0
+
+
+def test_env_not_owned_by_the_daemon_user_aborts_before_any_change(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, calls = _run(tmp_path, home, "demo", extra={"SHIM_ENV_OWNER": "root"})
+
+    assert code == 1
+    assert ".env is not owned by" in out
+    assert "chgrp" not in calls
+    assert _mode(home / "profiles" / "demo" / "config.yaml") == 0o600  # tak disentuh
+
+
+def test_a_hardlinked_secret_is_refused_loudly_and_never_widened(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    env = home / "profiles" / "demo" / ".env"
+    os.link(env, tmp_path / "alias")  # nlink 2: bisa menunjuk berkas lain
+
+    code, out, _calls = _run(tmp_path, home, "demo")
+
+    assert code == 1
+    assert "more than one hard link" in out
+    assert _mode(env) == 0o600
+
+
+def test_token_is_handed_over_and_a_hardlinked_token_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    token = home / "profiles" / "demo" / "dashboard.token"
+    token.write_text("t")
+    token.chmod(0o644)
+
+    code, out, _calls = _run(tmp_path, home, "demo")
+    assert code == 0, out
+    assert _mode(token) == 0o600
+
+    os.link(token, tmp_path / "token-alias")
+    again, out2, _c = _run(tmp_path, home, "demo")
+    assert again == 1
+    assert "dashboard.token" in out2
+    assert "hard link" in out2
+
+
+def test_an_untrusted_helper_or_script_directory_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, calls = _run(
+        tmp_path, home, "demo", extra={"PROVISION_TRUSTED_UID": str(os.getuid() + 1)}
+    )
+
+    assert code == 1
+    assert "untrusted" in out
+    assert "chgrp" not in calls
+
+
+def test_secrets_and_token_pass_runs_after_every_tree_pass(repo_root: Path) -> None:
+    script = (repo_root / "deploy" / "provision-dashboard-user.sh").read_text(encoding="utf-8")
+    trees = script.index("Lintasan 1")
+    secrets_pass = script.index("Lintasan 2")
+    assert trees < secrets_pass
+    assert script.index("handover", secrets_pass) > secrets_pass
+    assert '--gid "$TAOS_GID" --mode 0600 file' in script  # grup juga dikembalikan ke taos
+
+
+def test_no_plain_chmod_chgrp_or_chown_touches_the_taos_owned_tree(repo_root: Path) -> None:
+    """Root tidak boleh `chmod`/`chgrp`/`chown` jalur milik taos (symlink/TOCTOU); hanya lewat
+    deploy/share_tree.py (fd O_NOFOLLOW) atau `runuser -u taos`. Pengecualian: TAOS_HOME sendiri."""
     script = (repo_root / "deploy" / "provision-dashboard-user.sh").read_text(encoding="utf-8")
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
     plain = [
         line.strip()
         for line in code.splitlines()
-        if re.search(r"\b(chmod|chgrp)\b", line) and "runuser" not in line
+        if re.search(r"\b(chmod|chgrp|chown)\b", line) and "runuser" not in line
     ]
     assert plain == ['chgrp -h "$UI_GROUP" "$TAOS_HOME"', 'chmod 0750 "$TAOS_HOME"']
-    assert "share_tree.py" in code
+    assert '"$PY" -I "$SHARE"' in code
+
+
+def test_hub_dirs_are_created_by_taos_not_by_root(repo_root: Path) -> None:
+    """M1: root tidak membuat folder di dalam pohon milik taos (TOCTOU `[ -e ] || install`)."""
+    script = (repo_root / "deploy" / "provision-dashboard-user.sh").read_text(encoding="utf-8")
+    code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
+    assert 'runuser -u "$TAOS_USER" -- mkdir -p "$HUB/market"' in code
+    assert "install -d" not in code

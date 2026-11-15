@@ -160,16 +160,28 @@ grup. Daemon tidak bisa memasang setgid (`RestrictSUIDSGID`; chmod tanpa bit itu
 menghapusnya), jadi induknya dibuat saat deploy dan sisanya mewarisi:
 
 ```bash
-sudo systemctl stop taos-run@binance-testnet taos-run@hl-perps-paper   # skrip menolak bila aktif
+sudo systemctl stop 'taos-run@*' 'taos-dashboard@*'   # daemon dulu, lalu dashboard; skrip menolak bila unit taos APA PUN aktif (tanpa --force)
 sudo deploy/provision-dashboard-user.sh                               # membuat data/ dan data/market 2750
 # manual setara: sudo install -d -o taos -g taos-ui -m 2750 /var/lib/taos/data /var/lib/taos/data/market
 ```
 
 Skrip provisi berjalan sebagai root padahal pohon dimiliki `taos` (yang bisa menukar entri dengan
-symlink): semua `chgrp`/`chmod` pada pohon itu lewat `deploy/share_tree.py`, yang mengubah izin
-lewat fd `O_NOFOLLOW` (`os.fwalk`, `fchown`/`fchmod`), hanya pada berkas biasa/folder milik uid
-`taos`, tanpa menyentuh yang tersembunyi. Root hanya membuat folder paling atas yang belum ada;
-`chmod` soket dijalankan `runuser -u taos`.
+symlink): semua `chgrp`/`chmod`/`chown` pada pohon itu lewat `deploy/share_tree.py`
+(`/usr/bin/python3 -I`; skrip dan pembantunya harus milik root dan tak bisa ditulis grup/lainnya):
+
+- jalur dibuka dari `TAOS_HOME` komponen demi komponen dengan `O_NOFOLLOW` dan `dir_fd`; satu symlink
+  di komponen mana pun = ditolak;
+- perubahan lewat `fchown`/`fchmod` pada fd yang sudah diperiksa: berkas biasa atau folder milik uid
+  `taos`, berkas hanya dengan SATU hardlink; entri tersembunyi tidak disentuh;
+- target yang ADA tetapi ditolak menghentikan skrip dengan pesan (`.env`, `market.duckdb[.wal]`,
+  token); target yang tidak ada diabaikan; pohon melaporkan jumlah entri yang ditolak;
+- folder hub dibuat `runuser -u taos -- mkdir -p`, lalu diberi grup + 2750 lewat fd;
+- `.env`/`market.duckdb[.wal]` dikencangkan ke 0600 dan grup `taos` SESUDAH semua pohon diproses;
+  `.env` yang bukan milik `taos` menghentikan skrip sebelum apa pun diubah;
+- `dashboard.token` diserahkan ke `taos-dash` lewat aksi `handover` (fd, satu hardlink, pemilik
+  `taos` atau sudah `taos-dash`; selain itu ditolak), tanpa `chown` jalur; `chmod` soket lewat
+  `runuser -u taos`. Butuh `python3` dan `runuser` (util-linux). Tanpa systemd (kontainer)
+  pemeriksaan unit aktif dilewati.
 
 Folder baru dibuat dengan umask 027 (0750 + setgid/grup warisan), berkas dichmod 0640. Tanpa induk
 setgid (instalasi satu user, test) semuanya privat (0700/0600). `taos init` membuat pohon privat bila
