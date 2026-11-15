@@ -9,7 +9,6 @@ Stempel waktu spot Binance berganti dari milidetik ke MIKRODETIK mulai 2025-01-0
 dikenali dari besarnya angka (>= 1e14 = mikrodetik) dan dinormalkan ke milidetik.
 """
 
-import csv
 import hmac
 import io
 import re
@@ -23,6 +22,7 @@ from taos.datahub.rows import Row, check_row, check_series, exact_decimal
 
 MAX_ZIP_BYTES = 64 * 1024 * 1024
 MAX_CSV_BYTES = 64 * 1024 * 1024
+MAX_LINE_CHARS = 512  # satu baris kline nyata ~120 karakter
 MICROSECOND_FLOOR = 10**14  # ms 1e14 = tahun 5138; µs 1e14 = 1973: tak ada kline di antaranya
 _HEX64 = re.compile(r"[0-9a-f]{64}")
 _MIN_COLUMNS = 6
@@ -82,24 +82,48 @@ def _row(cells: list[str], line: int) -> Row:
         stamp = normalize_timestamp(int(cells[0]))
     except ValueError:
         raise DataIntegrityError(f"row {line}: open time is not an integer") from None
+    except ArchiveError:
+        raise DataIntegrityError(f"row {line}: open time is not a whole millisecond") from None
     open_, high, low, close, volume = (exact_decimal(c, f"row {line}") for c in cells[1:6])
     return check_row(Row(stamp, open_, high, low, close, volume))
 
 
 def parse_klines(data: bytes, timeframe: str, window: tuple[int, int]) -> list[Row]:
-    """Baris kline tervalidasi untuk satu periode `window = [mulai, akhir)` ms. Header opsional."""
+    """Baris kline tervalidasi untuk satu periode `window = [mulai, akhir)` ms. Header opsional.
+
+    Dibaca per baris tanpa modul `csv` (tanpa batas field global): panjang baris dan jumlah baris
+    dibatasi (satu baris per slot grid), dan kegagalan tak terduga menjadi `DataIntegrityError`.
+    """
+    try:
+        return _parse(data, timeframe, window)
+    except (ValueError, MemoryError, RecursionError, OverflowError) as exc:
+        if isinstance(exc, DataIntegrityError):
+            raise
+        raise DataIntegrityError(f"csv could not be parsed ({type(exc).__name__})") from None
+
+
+def _parse(data: bytes, timeframe: str, window: tuple[int, int]) -> list[Row]:
+    step = step_ms(timeframe)
+    capacity = (window[1] - window[0]) // step + 1  # tidak mungkin ada lebih banyak baris
     try:
         text = data.decode("ascii")
     except UnicodeDecodeError:
         raise DataIntegrityError("csv is not ASCII") from None
+    lines = text.split("\n")
+    if len(lines) > capacity + 2:
+        raise DataIntegrityError("csv has more rows than the period can hold")
     rows: list[Row] = []
-    for line, cells in enumerate(csv.reader(io.StringIO(text)), start=1):
-        if not cells:
+    for number, raw in enumerate(lines, start=1):
+        line = raw.strip()
+        if not line:
             continue
-        if line == 1 and not cells[0].strip().isdigit():
+        if len(line) > MAX_LINE_CHARS:
+            raise DataIntegrityError(f"row {number}: line is too long")
+        cells = line.split(",")
+        if number == 1 and not cells[0].strip().isdigit():
             continue  # header
-        rows.append(_row(cells, line))
+        rows.append(_row(cells, number))
     if not rows:
         raise DataIntegrityError("csv has no candles")
-    check_series(rows, step_ms(timeframe), window)
+    check_series(rows, step, window)
     return rows

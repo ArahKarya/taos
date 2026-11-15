@@ -10,9 +10,11 @@ import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
+from taos.datahub import cooldown
+from taos.datahub.errors import BanError
 from taos.datahub.fetch import ArchiveClient
 from taos.datahub.lock import writer_lock
 from taos.datahub.names import DEFAULT_TIMEFRAMES, check_symbol, check_timeframe, hub_root
@@ -56,10 +58,10 @@ def _lane(per_second: int, provider: str) -> Callable[[], None]:
 
 def default_syncer(store: HubStore, progress: Progress | None) -> Syncer:
     archives = ArchiveClient(pace=_lane(_rate(ARCHIVES_ENV, DEFAULT_ARCHIVES_PER_S), "archive"))
-    return Syncer(
-        store, archives, BinancePublicSource(), pace=_lane(_rate(PAGES_ENV, DEFAULT_PAGES_PER_S),
-                                                          "klines"), progress=progress,
-    )  # fmt: skip
+    pace = _lane(_rate(PAGES_ENV, DEFAULT_PAGES_PER_S), "klines")
+    # 418/429 menghentikan seluruh run: klien REST tidak mengulang sendiri (tanpa tempo).
+    rest = BinancePublicSource(retry_rate_limited=False)
+    return Syncer(store, archives, rest, pace=pace, progress=progress)
 
 
 def series_to_sync(plan: SyncPlan) -> list[tuple[str, str]]:
@@ -83,19 +85,24 @@ def series_to_sync(plan: SyncPlan) -> list[tuple[str, str]]:
     return list(found)
 
 
-def run_sync(
+def run_sync(  # noqa: PLR0913 - rencana + injeksi test (akar, kemajuan, pabrik, jam)
     plan: SyncPlan,
     *,
     root: Path | None = None,
     progress: Progress | None = None,
     factory: SyncerFactory = default_syncer,
     monotonic: Callable[[], float] = time.monotonic,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[SyncResult]:
-    """Satu penulis sekaligus (`HubBusyError` bila ada lain). Berhenti rapi saat anggaran habis."""
+    """Satu penulis sekaligus (`HubBusyError` bila ada lain). Berhenti rapi saat anggaran habis.
+
+    Cooldown ban aktif = `CooldownError`; ban baru di tengah run = cooldown dicatat lalu `BanError`
+    naik (seluruh run berhenti, bukan hanya seri itu)."""
     store = HubStore(root or hub_root())
     deadline = None if plan.budget_s is None else monotonic() + plan.budget_s
     results: list[SyncResult] = []
     with writer_lock(store.root):
+        cooldown.check(store.root, clock())
         store.clean_stale_temps()
         syncer = factory(store, progress)
         for symbol, timeframe in series_to_sync(plan):
@@ -107,7 +114,11 @@ def run_sync(
             )
             if plan.refresh_only and since is None:
                 continue  # belum pernah diisi: itu pekerjaan `backfill`
-            results.append(syncer.sync(symbol, timeframe, since=since, budget_s=remaining))
+            try:
+                results.append(syncer.sync(symbol, timeframe, since=since, budget_s=remaining))
+            except BanError as exc:
+                cooldown.record(store.root, exc, clock())
+                raise
     return results
 
 

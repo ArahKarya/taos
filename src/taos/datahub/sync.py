@@ -11,17 +11,19 @@ awalan utuh):
 Hanya candle TERTUTUP yang pernah ditulis. Penulisan atomik per bulan (`HubStore.write_month`).
 """
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Literal
+from typing import Literal, cast
 
 from taos.datahub.archive import parse_klines
 from taos.datahub.coverage import find_gaps
 from taos.datahub.errors import (
     ArchiveError,
     ArchiveNotFoundError,
+    BanError,
     ChecksumError,
     DataIntegrityError,
 )
@@ -38,11 +40,15 @@ from taos.datahub.names import (
 from taos.datahub.restfill import RestSource, fetch_range
 from taos.datahub.rows import Row
 from taos.datahub.store import HubStore, MonthInfo
-from taos.marketdata.source import MarketDataError
+from taos.marketdata.source import MarketDataError, RateLimitedError
 
+_log = logging.getLogger("taos.datahub")
 DAY_MS = 86_400_000
 DAILY_MIN_MISSING_MS = 2 * DAY_MS  # kosong <= 2 hari: REST lebih murah daripada unduhan harian
 SEAL_AFTER = timedelta(days=3)
+RECENT_CANDLES = 10  # ekor bulan berjalan yang SELALU diambil ulang dan menimpa yang tersimpan
+SAFETY_MS = 2000  # candle dianggap tertutup hanya bila close + 2 dtk <= jam SERVER
+SKEW_WARN_MS = 5000
 
 type Status = Literal["ok", "stopped", "error"]
 
@@ -132,11 +138,17 @@ class Syncer:
         budget_s: float | None = None,
     ) -> SyncResult:
         deadline = None if budget_s is None else self._mono() + budget_s
-        written = [0, 0]  # bulan, baris
+        written = [0, 0, 0]  # bulan, baris, bulan gagal
         status: Status = "ok"
         error: str | None = None
         try:
             status = self._run(symbol, timeframe, since, deadline, written)
+            if written[2]:  # bulan beracun dilewati dan dilaporkan; sisanya tetap diproses
+                status, error = "error", "integrity"
+        except BanError:
+            raise
+        except RateLimitedError as exc:
+            raise BanError(str(exc), retry_after_s=exc.retry_after_s, status=exc.status) from None
         except MarketDataError:
             status, error = "error", "rest_unavailable"
         except DataIntegrityError:
@@ -152,6 +164,8 @@ class Syncer:
         try:
             self._pace()
             probe = self._rest.candles(symbol, timeframe, since=from_ms(0), limit=1)
+        except RateLimitedError:
+            raise
         except MarketDataError:
             if not infos:
                 raise
@@ -160,11 +174,25 @@ class Syncer:
             raise _NoDataError
         return floor_ms(to_ms(probe[0].open_time), step)
 
+    def _server_now_ms(self) -> int:
+        """Jam SERVER Binance (bukan jam Pi, yang tak punya RTC) dikurangi margin keamanan."""
+        local = to_ms(self._clock())
+        getter = getattr(self._rest, "server_time", None)
+        if not callable(getter):
+            return local - SAFETY_MS
+        self._pace()
+        server = to_ms(cast("datetime", getter()))
+        if abs(server - local) > SKEW_WARN_MS:
+            _log.warning(
+                "data hub: local clock differs from the exchange by %d s", (server - local) // 1000
+            )
+        return server - SAFETY_MS
+
     def _run(
         self, symbol: str, timeframe: str, since: datetime | None, deadline: float | None,
         written: list[int],
     ) -> Status:  # fmt: skip
-        step, now_ms = step_ms(timeframe), to_ms(self._clock())
+        step, now_ms = step_ms(timeframe), self._server_now_ms()
         infos = self._store.month_infos(self._source, symbol, timeframe)
         first = self._first_open(symbol, timeframe, infos)
         start = max(first, floor_ms(to_ms(since), step)) if since is not None else first
@@ -176,7 +204,16 @@ class Syncer:
                 return "stopped"
             m_lo, m_hi = month.span()
             frame = _Frame(month, max(m_lo, start), min(m_hi, limit_ms), step, m_hi <= limit_ms)
-            wrote = self._month(symbol, timeframe, frame, infos.get(month), now_ms)
+            try:
+                wrote = self._month(symbol, timeframe, frame, infos.get(month), now_ms)
+            except BanError:
+                raise
+            except (DataIntegrityError, ArchiveError) as exc:
+                self._emit(
+                    Event("month", symbol, timeframe, month.key, "failed", 0, _error_code(exc))
+                )
+                written[2] += 1
+                continue
             written[0] += wrote > 0
             written[1] += wrote
         return "ok"
@@ -187,7 +224,11 @@ class Syncer:
         self, symbol: str, timeframe: str, frame: _Frame, info: MonthInfo | None, now_ms: int
     ) -> int:
         """Baris baru yang ditulis untuk bulan ini (0 = dilewati atau tak ada yang baru)."""
-        if info is not None and (info.seal is not None or _complete(info, frame)):
+        # Bulan berjalan tidak pernah dilewati karena "lengkap": ekornya diambil ulang tiap run.
+        done = info is not None and (
+            info.seal is not None or (frame.whole_month_closed and _complete(info, frame))
+        )
+        if done:
             self._emit(Event("month", symbol, timeframe, frame.month.key, "skipped", 0))
             return 0
         before = (
@@ -196,6 +237,7 @@ class Syncer:
             else []
         )
         merged = {r.open_ms: r for r in before}
+        recent = self._drop_recent(merged, frame)
         status, error, seal = "rest", None, None
         sealed = frame.whole_month_closed and self._try_monthly(symbol, timeframe, frame, merged)
         if sealed is True:
@@ -210,6 +252,8 @@ class Syncer:
             rest_error = self._rest_holes(symbol, timeframe, frame, merged)
             if frame.whole_month_closed and rest_error is None and self._old_enough(frame, now_ms):
                 seal = "rest"
+        if rest_error is not None:  # REST gagal: ekor lama lebih baik daripada ekor kosong
+            merged.update((k, v) for k, v in recent.items() if k not in merged)
         rows = sorted(merged.values(), key=lambda r: r.open_ms)
         added = len(rows) - len(before)
         if rows and (rows != before or (seal and (info is None or info.seal != seal))):
@@ -218,6 +262,17 @@ class Syncer:
         if rest_error is not None:
             raise rest_error
         return max(added, 0)
+
+    @staticmethod
+    def _drop_recent(merged: dict[int, Row], frame: _Frame) -> dict[int, Row]:
+        """Bulan berjalan: buang `RECENT_CANDLES` terakhir agar diambil ulang (menimpa)."""
+        if frame.whole_month_closed:
+            return {}
+        cut = frame.hi - RECENT_CANDLES * frame.step
+        dropped = {k: v for k, v in merged.items() if k >= cut}
+        for key in dropped:
+            del merged[key]
+        return dropped
 
     def _old_enough(self, frame: _Frame, now_ms: int) -> bool:
         return now_ms >= to_ms(frame.month.end + SEAL_AFTER)
@@ -229,6 +284,8 @@ class Syncer:
         try:
             csv = self._archives.fetch_csv(symbol, timeframe, frame.month.key, daily=False)
             rows = parse_klines(csv, timeframe, frame.month.span())
+        except BanError:
+            raise
         except (ArchiveError, DataIntegrityError) as exc:
             return _error_code(exc)
         merged.update((r.open_ms, r) for r in rows if frame.lo <= r.open_ms < frame.hi)
@@ -258,6 +315,8 @@ class Syncer:
         try:
             csv = self._archives.fetch_csv(symbol, timeframe, period, daily=True)
             rows = parse_klines(csv, timeframe, (day, day + DAY_MS))
+        except BanError:
+            raise
         except (ArchiveError, DataIntegrityError):
             return False
         merged.update((r.open_ms, r) for r in rows)
@@ -293,7 +352,7 @@ class Syncer:
                     self._rest, self._pace, symbol, timeframe, window=window, step=frame.step
                 )
                 merged.update((r.open_ms, r) for r in rows)
-        except MarketDataError as exc:
+        except MarketDataError as exc:  # termasuk RateLimitedError: ditulis sebagian, lalu naik
             return exc
         return None
 

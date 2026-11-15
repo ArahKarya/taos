@@ -18,7 +18,7 @@ import httpx
 
 from taos.domain.types import Candle, MarketRules, OrderBook, PriceQuote
 from taos.llm.retry import RetryPolicy
-from taos.marketdata.source import MarketDataError, timeframe_delta
+from taos.marketdata.source import MarketDataError, RateLimitedError, timeframe_delta
 
 # Endpoint resmi Binance khusus data pasar publik. api.binance.com sering diblokir DNS di
 # beberapa jaringan (mis. ISP Indonesia), sedangkan endpoint ini tetap bisa dijangkau.
@@ -51,7 +51,7 @@ def _dec(value: object, what: str) -> Decimal:
 class BinancePublicSource:
     venue = VENUE
 
-    def __init__(
+    def __init__(  # noqa: PLR0913 - keyword-only, injeksi test
         self,
         *,
         base_url: str = DEFAULT_BASE_URL,
@@ -59,12 +59,15 @@ class BinancePublicSource:
         clock: Callable[[], datetime] = _utcnow,
         sleep: Callable[[float], None] = time.sleep,
         retry: RetryPolicy | None = None,
+        retry_rate_limited: bool = True,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.Client(timeout=10.0)
         self._clock = clock
         self._sleep = sleep
         self._retry = retry or RetryPolicy(max_attempts=3, base_delay=0.5, max_delay=5)
+        # Data Hub: 418/429 menghentikan seluruh run (tanpa percobaan ulang tak bertempo di sini).
+        self._retry_rate_limited = retry_rate_limited
 
     @property
     def base_url(self) -> str:
@@ -95,6 +98,16 @@ class BinancePublicSource:
         body, _source_ts, received = self._get("/api/v3/klines", params)
         rows = cast("list[list[object]]", body)
         return self._parse(lambda: [self._candle(symbol, timeframe, r, received) for r in rows])
+
+    def server_time(self) -> datetime:
+        """Jam server Binance (`/api/v3/time`), untuk keputusan "candle sudah tertutup" yang tidak
+        bergantung pada jam lokal (Pi tanpa RTC)."""
+        body, _ts, _received = self._get("/api/v3/time", {})
+        try:
+            ms = int(cast("dict[str, object]", body)["serverTime"])  # type: ignore[call-overload]
+        except (KeyError, TypeError, ValueError):
+            raise MarketDataError("malformed server time", transient=False) from None
+        return datetime.fromtimestamp(ms // 1000, tz=UTC)
 
     def market_rules(self, symbol: str) -> MarketRules:
         body, _ts, _received = self._get(
@@ -166,7 +179,8 @@ class BinancePublicSource:
             try:
                 return self._get_once(path, params)
             except MarketDataError as error:
-                if not error.transient or attempt == self._retry.max_attempts:
+                halted = isinstance(error, RateLimitedError) and not self._retry_rate_limited
+                if not error.transient or halted or attempt == self._retry.max_attempts:
                     raise
                 last = error
                 self._sleep(min(self._retry.max_delay, self._retry.base_delay * 2 ** (attempt - 1)))
@@ -195,7 +209,21 @@ class BinancePublicSource:
         except ValueError:
             detail = response.text[:200]
         transient = status in _TRANSIENT or status >= HTTPStatus.INTERNAL_SERVER_ERROR
+        if status in _TRANSIENT:
+            return RateLimitedError(
+                f"Binance returned {status}: {detail}"[:300],
+                status=status,
+                retry_after_s=_retry_after(response),
+            )
         return MarketDataError(f"Binance returned {status}: {detail}"[:300], transient=transient)
+
+
+_MAX_RETRY_AFTER_S = 3 * 24 * 3600
+
+
+def _retry_after(response: httpx.Response) -> int | None:
+    raw = response.headers.get("retry-after", "")
+    return min(int(raw), _MAX_RETRY_AFTER_S) if raw.isascii() and raw.isdigit() else None
 
 
 def _server_time(response: httpx.Response) -> datetime | None:

@@ -96,7 +96,10 @@ def test_second_run_is_idempotent_and_skips_complete_and_sealed_months(store: Hu
     assert result.status == "ok"
     assert result.months_written == 0
     assert archives.calls == []  # tidak ada unduhan ulang
-    assert all(call[2] in (0, None) for call in rest.calls)  # hanya probe awal seri
+    pages = [c for c in rest.calls if c[2] not in (0, None)]
+    # Bulan berjalan: hanya ekornya (10 candle terakhir) yang diambil ulang, satu halaman.
+    assert len(pages) == 1
+    assert pages[0][2] == LAST_OPEN - 10 * HOUR_MS
 
 
 def test_only_closed_candles_are_stored(store: HubStore) -> None:

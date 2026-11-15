@@ -15,7 +15,7 @@ import typer
 from taos.config.loader import ConfigError, load_config
 from taos.config.profile import ProfileError, profile_paths
 from taos.datahub.coverage import SeriesCoverage, scan_coverage
-from taos.datahub.errors import DataHubError, HubBusyError
+from taos.datahub.errors import BanError, CooldownError, DataHubError, HubBusyError
 from taos.datahub.export import export_csv, verify_series
 from taos.datahub.names import SOURCE_BINANCE, from_ms, hub_root, iso_z
 from taos.datahub.runner import SyncPlan, run_sync
@@ -24,6 +24,7 @@ from taos.datahub.sync import Event
 from taos.datahub.targets import Target, targets_for_config, targets_for_home
 
 EXIT_BUSY = 3
+EXIT_COOLDOWN = 4
 MIB = 1024 * 1024
 data_app = typer.Typer(
     help="Data Hub: riwayat pasar lokal (parquet) untuk chart, backtest, belajar."
@@ -146,6 +147,12 @@ def backfill_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     except HubBusyError:
         echo("busy: another process is writing the data hub")
         raise typer.Exit(EXIT_BUSY) from None
+    except CooldownError as exc:
+        echo(f"cooling down until {_when(exc.until_ms)} (rate limit or ban); nothing was requested")
+        raise typer.Exit(EXIT_COOLDOWN) from None
+    except BanError as exc:
+        echo(f"stopped: the exchange asked us to back off (HTTP {exc.status}); cooldown recorded")
+        raise typer.Exit(EXIT_COOLDOWN) from None
     except DataHubError as exc:
         echo(f"Error: {exc}")
         raise typer.Exit(1) from None

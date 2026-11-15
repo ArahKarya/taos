@@ -32,6 +32,15 @@ class MarketDataError(Exception):
         self.transient = transient
 
 
+class RateLimitedError(MarketDataError):
+    """HTTP 418/429: bursa meminta berhenti. `retry_after_s` dari header Retry-After bila ada."""
+
+    def __init__(self, message: str, *, status: int, retry_after_s: int | None) -> None:
+        super().__init__(message, transient=True)
+        self.status = status
+        self.retry_after_s = retry_after_s
+
+
 class MarketDataSource(Protocol):
     venue: str
 
