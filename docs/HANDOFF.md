@@ -50,6 +50,11 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
   `find skills ! -path '*/.*' -exec chgrp -h taos-ui {} + ; find skills -type d -exec chmod 2750 {} +`.
   Folder strategi baru: `sudo install -d -o taos -g taos-ui -m 2750 <dir>`.
 - Log profil: `/var/lib/taos/profiles/<p>/logs/{taos,errors,trades}.log`.
+- **Data Hub** (`/var/lib/taos/data/market`, bersama semua profil): induknya HARUS dibuat 2750
+  bergrup `taos-ui` (`deploy/provision-dashboard-user.sh` melakukannya; manual:
+  `sudo install -d -o taos -g taos-ui -m 2750 /var/lib/taos/data /var/lib/taos/data/market`).
+  Daemon tak bisa memasang setgid; folder/berkas di bawahnya mewarisi grup. Cek `taos doctor`
+  (`shared_trees_readable` kini memeriksa `data/`). Detail: `docs/data-hub.md`.
 
 ## 3. Keadaan profil di Pi (diubah TANGAN, tidak ada di repo)
 
@@ -103,6 +108,16 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
     dan layar dashboard `REV`/`REG` (`review/`, RPC UI `regime` dengan cache 30 dtk +
     tenggat 6 dtk + slot/backoff sendiri).
 
+- **Data Hub** (cabang `feat/data-hub`, belum di-merge/deploy): datasheet pasar Binance spot
+  SUNGGUHAN (parquet per bulan, harga eksak) dari arsip `data.binance.vision` (sha256 diverifikasi,
+  ms/µs) + REST `data-api.binance.vision`, `taos data status|backfill|export`, job daemon `data-hub`
+  tiap 15 menit di proses anak berprioritas rendah (backfill awal bertahap lintas slot), layar
+  dashboard `DATA` + `GET /profiles/{p}/data/coverage`, chart/RPC `candles` dilengkapi hub
+  (tetap tanpa jaringan), backtest membaca hub bila menutupi rentang (catatan sumber di hasil).
+  Config `datahub:` (hanya operator). Langkah deploy: jalankan provisi (lihat bagian 2), restart
+  daemon, lalu `taos data backfill` atau tunggu job (~15-25 menit untuk BTC/USDT, ~130 MB).
+  Spesifikasi dan cara membaca di notebook: `docs/data-hub.md`.
+
 ## 5. Masalah diketahui / langkah berikutnya
 
 1. **Backtest timeframe 1 menit melewatkan R18 jarak stop**: hanya candle 1m dimuat, ATR 1 jam
@@ -120,5 +135,8 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
    1m naik dan ATR bukan 10% teratas. Backtest 8-15 Nov (BTC -15,7%): dengan fee -0,88% vs
    agresif -3,57%; tanpa fee keduanya ~impas, p seperti acak. Timeframe 1m kalah oleh fee.
    Rugi -0,465 di live 14 Nov 14:15 UTC = wick palsu testnet (low 55.966), bukan pasar nyata.
-9. Banyak worktree agent lama di `.claude/worktrees/` (sudah di-merge lewat PR integrasi); aman
+9. Data Hub belum pernah berjalan di Pi: pertama kali, awasi `journalctl -u taos-run@binance-testnet`
+   dan layar MON (kind `data`) untuk kode `checksum`/`archive`/`rest_unavailable`; bila IP kena batas
+   laju turunkan `TAOS_DATAHUB_PAGES_PER_S`. Pertanyaan terbuka ada di `docs/data-hub.md` ("Batas").
+10. Banyak worktree agent lama di `.claude/worktrees/` (sudah di-merge lewat PR integrasi); aman
    dibersihkan setelah dicek.

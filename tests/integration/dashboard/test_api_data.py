@@ -5,6 +5,7 @@ Bentuk jawaban sama dengan `tests/fixtures/ui_api/data/coverage.json` (salinan i
 """
 
 import json
+import shutil
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -66,10 +67,19 @@ def test_coverage_matches_the_fixture_shape_and_reports_gaps() -> None:
 
 def test_missing_hub_root_is_a_clear_not_ready_answer_not_an_error() -> None:
     with rig() as r:
+        shutil.rmtree(hub_root().parent)  # `taos init` membuatnya; folder hilang = belum siap
         data = _get(r)["data"]
         assert data["root_ready"] is False
         assert data["series"] == []
         assert data["totals"] == {"series": 0, "candles": 0, "missing": 0, "bytes": 0}
+
+
+def test_empty_but_ready_hub_lists_the_configured_series_without_data() -> None:
+    with rig() as r:
+        data = _get(r)["data"]
+        assert data["root_ready"] is True
+        assert data["series"]
+        assert all(s["candles"] == 0 for s in data["series"])
 
 
 def test_configured_series_without_data_are_listed_empty() -> None:

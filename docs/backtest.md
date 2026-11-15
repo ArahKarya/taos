@@ -55,6 +55,14 @@ Opsi bersama: `--fee-bps`, `--slippage-bps` (bawaan 5). Strategi yang kebetulan 
   yang layak di suatu jendela, jendela itu **flat** (tidak berdagang) dan diberi peringatan.
 - Seri skor dimenangkan urutan grid, jadi hasil deterministik.
 
+## Sumber data: Data Hub dulu
+
+Riwayat candle dibaca dari Data Hub lokal (`taos data`, `docs/data-hub.md`) bila hub menutupi
+rentang (candle pertama <= awal, candle terakhir tidak tertinggal > 30 menit); selain itu dari cache
+DuckDB + REST seperti sebelumnya. Hasil (teks dan `notes` di JSON) selalu menyebut sumbernya:
+`data source: local Data Hub, real market history (...)` atau `data source: exchange public API
+(market cache)`. Profil testnet memakai riwayat pasar nyata (mainnet) juga di jalur hub.
+
 ## Cara kerja walk-forward
 
 0. `--from` harus sejajar dengan candle timeframe strategi; kalau tidak, perintah menolak dan
