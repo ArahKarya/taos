@@ -313,3 +313,52 @@ def test_hub_dirs_are_created_by_taos_not_by_root(repo_root: Path) -> None:
     code = "\n".join(line for line in script.splitlines() if not line.lstrip().startswith("#"))
     assert 'runuser -u "$TAOS_USER" -- mkdir -p "$HUB/market"' in code
     assert "install -d" not in code
+
+
+def _copied_scripts(tmp_path: Path, mode: int) -> Path:
+    """Salinan skrip + pembantu dengan izin seperti `git archive` (folder/berkas 775)."""
+    src = Path(__file__).resolve().parents[2] / "deploy"
+    dest = tmp_path / "deploy-copy"
+    dest.mkdir()
+    for name in ("provision-dashboard-user.sh", "share_tree.py"):
+        (dest / name).write_bytes((src / name).read_bytes())
+        (dest / name).chmod(mode)
+    dest.chmod(mode)
+    return dest
+
+
+def _run_copy(tmp_path: Path, home: Path, deploy: Path, gid: int) -> tuple[int, str]:
+    env = {
+        "PATH": f"{_shims(tmp_path / 'bin')}:/usr/bin:/bin", "TAOS_HOME": str(home),
+        "TAOS_USER": getpass.getuser(), "SHIM_USER": getpass.getuser(),
+        "SHIM_LOG": str(tmp_path / "calls.log"), "SHIM_ACTIVE": "",
+        "PROVISION_TRUSTED_UID": str(os.getuid()), "PROVISION_TRUSTED_GID": str(gid),
+    }  # fmt: skip
+    done = subprocess.run(  # noqa: S603 - salinan skrip repo, argumen tetap
+        [str(BASH), str(deploy / "provision-dashboard-user.sh"), "demo"],
+        env=env, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    return done.returncode, done.stdout + done.stderr
+
+
+def test_group_writable_only_by_the_trusted_group_is_accepted(tmp_path: Path) -> None:
+    """`git archive` + tar sebagai root menghasilkan 775 grup root: hanya root yang menulis."""
+    home = _home(tmp_path)
+    deploy = _copied_scripts(tmp_path, 0o775)
+
+    code, out = _run_copy(tmp_path, home, deploy, os.getgid())
+
+    assert "untrusted" not in out, out
+    assert code == 0, out
+
+
+def test_group_writable_by_another_group_or_world_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    for sub, mode, gid in (("g", 0o775, os.getgid() + 1), ("w", 0o777, os.getgid())):
+        (tmp_path / sub).mkdir()
+        deploy = _copied_scripts(tmp_path / sub, mode)
+
+        code, out = _run_copy(tmp_path, home, deploy, gid)
+
+        assert code == 1, (sub, out)
+        assert "untrusted" in out

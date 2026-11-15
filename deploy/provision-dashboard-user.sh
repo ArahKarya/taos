@@ -52,19 +52,23 @@ id "$TAOS_USER" >/dev/null 2>&1 || die "daemon user $TAOS_USER does not exist"
 [ "$DASH_USER" != "$TAOS_USER" ] || die "DASH_USER must differ from TAOS_USER"
 
 # Skrip ini dan pembantunya dijalankan sebagai root: keduanya (dan folder yang memuatnya) harus
-# milik root dan tidak bisa ditulis grup/lainnya. PROVISION_TRUSTED_UID hanya untuk test.
+# milik root, tidak bisa ditulis lainnya, dan hanya bisa ditulis grup bila grupnya root (`git
+# archive` + tar sebagai root menghasilkan 775 root:root, yang tetap hanya bisa ditulis root).
+# PROVISION_TRUSTED_UID/GID hanya untuk test.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SHARE="$HERE/share_tree.py"
 PY="/usr/bin/python3"
 TRUSTED_UID="${PROVISION_TRUSTED_UID:-0}"
+TRUSTED_GID="${PROVISION_TRUSTED_GID:-0}"
 [ -x "$PY" ] || die "missing $PY"
 "$PY" -I -c 'import os, stat, sys
-uid = int(sys.argv[1])
-for path in sys.argv[2:]:
+uid, gid = int(sys.argv[1]), int(sys.argv[2])
+for path in sys.argv[3:]:
     info = os.lstat(path)
-    if stat.S_ISLNK(info.st_mode) or info.st_uid != uid or info.st_mode & 0o022:
-        sys.stderr.write("refusing: %s must be owned by root, not a symlink, not group/world-writable\\n" % path)
-        sys.exit(1)' "$TRUSTED_UID" "$HERE" "$SHARE" || die "untrusted script directory or helper"
+    group_w = info.st_mode & 0o020 and info.st_gid != gid
+    if stat.S_ISLNK(info.st_mode) or info.st_uid != uid or info.st_mode & 0o002 or group_w:
+        sys.stderr.write("refusing: %s must be owned by root, not a symlink, not world-writable, group-writable only by group root\\n" % path)
+        sys.exit(1)' "$TRUSTED_UID" "$TRUSTED_GID" "$HERE" "$SHARE" || die "untrusted script directory or helper"
 [ -f "$SHARE" ] || die "missing $SHARE"
 
 # Berkas di akar profil yang dibaca dashboard (sama dengan taos.config.share.SHARED_FILES).
