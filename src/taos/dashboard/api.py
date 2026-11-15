@@ -21,6 +21,7 @@ from taos.dashboard import (
     api_audit,
     api_autopilot,
     api_candles,
+    api_data,
     api_journal,
     api_logs,
     api_overview,
@@ -218,6 +219,8 @@ def profile_result(
     files = FILE_ROUTES.get(parts[0]) if len(parts) == 1 else None
     if files is not None:
         return files(open_files(name, now=now, query=query))
+    if parts == ("data", "coverage"):  # Data Hub: hanya baca parquet lokal, tanpa daemon/jaringan
+        return api_data.coverage(open_files(name, now=now, query=query))
     if parts == ("regime",):  # hanya bertanya ke daemon: tidak butuh trades.db atau config
         return api_review.regime(open_files(name, now=now, query=query), app.daemon)
     if api_u4.is_u4_route(parts):  # U4b (B62): editor strategi

@@ -49,6 +49,7 @@ SHARED_FILES=(config.yaml run.lock research_state.json trades.db trades.db-wal t
               state.db state.db-wal state.db-shm)
 SHARED_TREES=(logs skills pipelines)
 PRIVATE_FILES=(.env market.duckdb market.duckdb.wal)
+HUB="$TAOS_HOME/data"   # Data Hub: riwayat pasar bersama semua profil (data/market)
 
 profile_dirs() {
     if [ "${#PROFILES[@]}" -gt 0 ]; then
@@ -79,6 +80,11 @@ preflight() {
 }
 
 [ ! -L "$TAOS_HOME/profiles" ] || die "refusing: $TAOS_HOME/profiles is a symlink"
+[ ! -L "$HUB" ] || die "refusing: $HUB is a symlink; fix it by hand first"
+if [ -d "$HUB" ]; then
+    links="$(find "$HUB" -type l -print -quit)"
+    [ -z "$links" ] || die "refusing: symlink found at $links (root must not follow symlinks)"
+fi
 DIRS=()
 while IFS= read -r dir; do
     [ -n "$dir" ] || continue
@@ -129,6 +135,14 @@ if [ -d "$TAOS_HOME/profiles" ]; then
     chgrp -h "$UI_GROUP" "$TAOS_HOME/profiles"
     chmod 0750 "$TAOS_HOME/profiles"
 fi
+
+# Data Hub (docs/data-hub.md): pohon riwayat pasar BERSAMA semua profil. Folder induk 2750 bergrup
+# taos-ui dibuat di sini karena daemon tidak bisa memasang setgid (RestrictSUIDSGID); folder dan
+# berkas baru di bawahnya mewarisi grup taos-ui, lalu daemon/CLI menjaga berkas di 0640.
+install -d -m 2750 "$HUB" "$HUB/market"
+chown -h "$TAOS_USER:$UI_GROUP" "$HUB" "$HUB/market"
+share_tree "$HUB"
+say "data hub tree $HUB shared read-only with $UI_GROUP"
 
 count=0
 for dir in "${DIRS[@]+"${DIRS[@]}"}"; do

@@ -189,6 +189,52 @@ def _rotation() -> tuple[bool, str]:
     )
 
 
+HUB_WRITE = """
+from decimal import Decimal as D
+from taos.datahub.names import Month, hub_root
+from taos.datahub.rows import Row
+from taos.datahub.store import HubStore
+rows = [Row(1704067200000 + i * 3600000, D(1), D(2), D(1), D(2), D(3)) for i in range(5)]
+HubStore(hub_root()).write_month("binance", "ZZZ/USDT", "1h", Month(2024, 1), rows, seal=None)
+"""
+HUB_READ = """
+from taos.datahub.coverage import scan_coverage
+from taos.datahub.names import hub_root
+print(sum(s.candles for s in scan_coverage(hub_root())))
+"""
+
+
+def _hub_tree() -> tuple[bool, str]:
+    """Data Hub: penulis di bawah hardening taos-run@ (UMask 0077, RestrictSUIDSGID) menghasilkan
+    folder 2750 + berkas 0640 bergrup taos-ui di bawah induk setgid hasil provisi; taos-dash
+    (bukan pemilik) membacanya lewat DuckDB dan lewat API dashboard."""
+    base = HOME / "data" / "market"
+    script = Path("/tmp/rh-hub-write.py")  # noqa: S108 - container gladi, root
+    script.write_text(HUB_WRITE)
+    script.chmod(0o644)
+    props = ["User=taos", "Group=taos", "UMask=0077", "RestrictSUIDSGID=yes",
+             "NoNewPrivileges=yes", "ProtectSystem=strict", "ReadWritePaths=/var/lib/taos",
+             "PrivateTmp=yes", "ProtectHome=yes", "LockPersonality=yes"]  # fmt: skip
+    cmd = ["systemd-run", "--wait", "--pipe", "-q", *[f"-p{p}" for p in props],
+           "-E", "TAOS_HOME=/var/lib/taos", PY, str(script)]  # fmt: skip
+    done = sh(cmd, timeout=120)
+    series = base / "binance" / "ZZZ-USDT" / "1h"
+    file = series / "2024-01.parquet"
+    folders = {p.name: _mode(p) for p in (base, base / "binance", series.parent, series)}
+    read = sh([PY, "-c", HUB_READ], user="taos-dash", env={"TAOS_HOME": "/var/lib/taos"})
+    api = data(http(OPERATOR, "GET", f"/api/v1/profiles/{PROFILES[0]}/data/coverage"))
+    listed = [s for s in api.get("series", []) if s.get("symbol") == "ZZZ/USDT"]
+    ok = done.returncode == 0 and file.exists() and _mode(file) == (0o640, "taos", "taos-ui")
+    ok = ok and all(m == (0o2750, "taos", "taos-ui") for m in folders.values())
+    ok = ok and read.stdout.strip() == "5" and bool(listed) and listed[0].get("candles") == 5
+    sh(["rm", "-rf", str(base / "binance")])
+    return ok, (
+        f"writer exit {done.returncode} {done.stderr.strip()[-100:]}; file {_mode(file)};"
+        f" dirs {sorted({oct(m[0]) for m in folders.values()})}; taos-dash reads "
+        f"{read.stdout.strip() or read.stderr.strip()[-80:]}; api rows {len(listed)}"
+    )
+
+
 def _wal_live(profile: str) -> tuple[bool, str]:
     root = HOME / "profiles" / profile
     wal = (root / "state.db-wal").exists()
@@ -236,6 +282,7 @@ def restarts() -> None:
 
 def files() -> None:
     guarded("files: log rotation under taos-run hardening keeps 0640 taos-ui", _rotation)
+    guarded("files: data hub tree 2750/0640 taos-ui, readable by taos-dash and the API", _hub_tree)
     for profile in PROFILES:
         guarded(
             f"wal: dashboard reads while daemon writes ({profile})", lambda p=profile: _wal_live(p)

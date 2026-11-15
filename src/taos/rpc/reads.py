@@ -11,6 +11,9 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import cast
 
+from taos.datahub.errors import DataHubError
+from taos.datahub.names import from_ms, hub_root, step_ms, to_ms
+from taos.datahub.store import HubStore
 from taos.domain.types import Candle, PriceQuote
 from taos.marketdata.source import TIMEFRAMES, timeframe_delta
 from taos.obs.activity import MAX_LIMIT as MAX_ACTIVITY
@@ -105,13 +108,47 @@ def candles(
         )  # fmt: skip
     except TimeoutError:
         raise ValueError("candle cache busy; try again") from None
-    closed = [c for c in rows if c.closed and c.open_time + step <= end][-limit:]
+    closed = [c for c in rows if c.closed and c.open_time + step <= end]
+    merged, origin = _with_hub(venue, symbol, timeframe, closed, (end, limit))
     return {
         "venue": venue,
         "symbol": symbol,
         "timeframe": timeframe,
-        "candles": [_candle(c) for c in closed],
+        "source": origin,
+        "candles": [_candle(c) for c in merged[-limit:]],
     }
+
+
+def _with_hub(
+    venue: str, symbol: str, timeframe: str, cached: list[Candle], window: tuple[datetime, int]
+) -> tuple[list[Candle], str]:
+    """Cache kurang dari `limit`: lengkapi dari Data Hub (parquet lokal, TANPA jaringan).
+
+    Cache yang menang bila keduanya punya candle yang sama; hub gagal/rusak = cache saja."""
+    end, limit = window
+    if len(cached) >= limit:
+        return cached, "cache"
+    step = timeframe_delta(timeframe)
+    try:
+        # open + step <= end  <=>  open < end - step + 1ms: hanya candle yang sudah tertutup.
+        rows = HubStore(hub_root()).read_rows(
+            venue,
+            symbol,
+            timeframe,
+            to_ms(end - step * (limit + 1)),
+            to_ms(end) - step_ms(timeframe) + 1,
+        )
+    except DataHubError:
+        return cached, "cache"
+    if not rows:
+        return cached, "cache"
+    found = {
+        (at := from_ms(r.open_ms)): Candle(venue, symbol, timeframe, at, r.open, r.high, r.low,
+                                           r.close, r.volume)
+        for r in rows
+    }  # fmt: skip
+    found.update((c.open_time, c) for c in cached)
+    return [found[t] for t in sorted(found)], "cache+hub" if cached else "hub"
 
 
 def _candle(c: Candle) -> dict[str, object]:

@@ -124,3 +124,63 @@ def test_refuses_while_daemon_active_unless_forced(tmp_path: Path) -> None:
     assert "chgrp" not in calls
     assert forced == 0
     assert "chgrp -h" in forced_calls
+
+
+def test_data_hub_tree_is_created_setgid_and_existing_files_become_group_readable(
+    tmp_path: Path,
+) -> None:
+    home = _home(tmp_path)
+    series = home / "data" / "market" / "binance" / "BTC-USDT" / "1h"
+    series.mkdir(parents=True)
+    (series / "2024-01.parquet").write_bytes(b"x")
+    (series / "2024-01.parquet").chmod(0o600)
+    (home / "data" / "market" / ".hub.lock").write_bytes(b"")
+    (home / "data" / "market" / ".hub.lock").chmod(0o600)
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    assert code == 0, out
+    assert _mode(home / "data") == 0o2750
+    assert _mode(home / "data" / "market") == 0o2750
+    assert _mode(series) == 0o2750
+    assert _mode(series / "2024-01.parquet") == 0o640
+    assert _mode(home / "data" / "market" / ".hub.lock") == 0o600  # tersembunyi: tetap privat
+    assert f"chown -h {getpass.getuser()}:taos-ui {home / 'data'}" in calls
+
+
+def test_fresh_home_without_a_hub_gets_the_empty_tree(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+
+    code, out, _calls = _run(tmp_path, home, "demo")
+
+    assert code == 0, out
+    assert (home / "data" / "market").is_dir()
+    assert _mode(home / "data" / "market") == 0o2750
+
+
+def test_symlink_inside_the_hub_stops_before_any_change(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    series = home / "data" / "market" / "binance"
+    series.mkdir(parents=True)
+    target = tmp_path / "secret"
+    target.write_text("root-only")
+    os.symlink(target, series / "evil.parquet")
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    assert code == 1
+    assert "symlink found" in out
+    assert "chgrp" not in calls
+    assert "chown" not in calls
+
+
+def test_symlinked_hub_root_is_refused(tmp_path: Path) -> None:
+    home = _home(tmp_path)
+    (tmp_path / "elsewhere").mkdir()
+    os.symlink(tmp_path / "elsewhere", home / "data")
+
+    code, out, calls = _run(tmp_path, home, "demo")
+
+    assert code == 1
+    assert "symlink" in out
+    assert "chgrp" not in calls

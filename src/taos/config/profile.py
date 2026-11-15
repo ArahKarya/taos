@@ -1,5 +1,6 @@
 """Lokasi profil di `TAOS_HOME` dan `taos init`."""
 
+import contextlib
 import json
 import os
 import re
@@ -101,6 +102,7 @@ def init_profile(name: str, *, force: bool = False) -> InitResult:
     parent = paths.root.parent
     _make_private_dir(taos_home())
     _make_private_dir(parent)
+    _ensure_hub_dirs()
     # Dibangun di folder sementara lalu di-rename; init gagal tak meninggalkan profil setengah.
     staging = Path(tempfile.mkdtemp(prefix=f".{name}.init-", dir=parent))
     backup: Path | None = None
@@ -149,6 +151,15 @@ def _backup(paths: ProfilePaths) -> Path:
     target = backups / f"{paths.name}-{stamp}"
     paths.root.rename(target)
     return target
+
+
+def _ensure_hub_dirs() -> None:
+    """`TAOS_HOME/data/market` (Data Hub, dibagi semua profil): dibuat privat bila belum ada.
+
+    Yang sudah ada (mis. hasil `provision-dashboard-user.sh`, 2750 bergrup taos-ui) tidak diubah."""
+    for folder in (taos_home() / "data", taos_home() / "data" / "market"):
+        with contextlib.suppress(FileExistsError):
+            folder.mkdir(mode=_PRIVATE_DIR)
 
 
 def _make_private_dir(path: Path) -> None:
