@@ -170,6 +170,14 @@ def _script_only(strategy: Strategy) -> tuple[Strategy, list[str]]:
             " without its event filter/trigger; judge the event part in paper/shadow A/B"
         )
         update["signals"] = kept
+    if spec.status == "watch":
+        # Watch (kurator, B28) hanya melarang posisi baru di live; backtest menilai idenya.
+        # Tanpa ini strategi watch selalu 0 trade dan tampak tidak pernah memberi sinyal.
+        notes.append(
+            "status watch: simulated as active (live opens no new positions while it is in"
+            " watch; only exits run there)"
+        )
+        update["status"] = "active"
     if not update:
         return strategy, []
     return replace(strategy, spec=spec.model_copy(update=update)), notes

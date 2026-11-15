@@ -71,3 +71,24 @@ def test_event_only_strategy_has_nothing_to_backtest(tmp_path: Path) -> None:
     trigger = EventSignal.model_validate({**EVENT, "role": "trigger"})
     with pytest.raises(BacktestError, match="no script trigger"):
         _run(_with(base, trigger), sc.stop_case())
+
+
+def _status(base: Strategy, status: str) -> Strategy:
+    return replace(base, spec=base.spec.model_copy(update={"status": status}))
+
+
+def test_watch_strategy_is_simulated_with_entries_and_a_note(tmp_path: Path) -> None:
+    """Status `watch` (kurator) melarang posisi BARU di live. Backtest menilai ide strategi: tanpa
+    ini strategi watch selalu 0 trade dan terlihat seperti tidak pernah memberi sinyal."""
+    base = sc.strategy(tmp_path)
+
+    watched = _run(_status(base, "watch"), sc.stop_case())
+
+    assert len(watched.trades) == len(_run(base, sc.stop_case()).trades) == 1
+    assert any("status watch" in n and "new positions" in n for n in watched.notes)
+
+
+def test_non_watch_strategy_gets_no_watch_note(tmp_path: Path) -> None:
+    result = _run(sc.strategy(tmp_path), sc.stop_case())
+
+    assert not any("status watch" in n for n in result.notes)

@@ -116,5 +116,9 @@ evaluasi strategi, dan perbaikan kecil di daftar "Masalah diketahui".
 6. Residual A1: evaluasi pertama autopilot per kunci berjalan inline di daemon.
 7. Ditunda operator: akses ponsel lewat Private DNS, autopilot hl-perps-paper, dua usulan
    learning (walk-forward terjadwal); issue lama #59 (reboot Pi), #120 (testnet HL tanpa dana).
-8. Banyak worktree agent lama di `.claude/worktrees/` (sudah di-merge lewat PR integrasi); aman
+8. Strategi Pi `rsi-reversion-1m-trend` (draft, 15 Nov): varian agresif + filter regime EMA200
+   1m naik dan ATR bukan 10% teratas. Backtest 8-15 Nov (BTC -15,7%): dengan fee -0,88% vs
+   agresif -3,57%; tanpa fee keduanya ~impas, p seperti acak. Timeframe 1m kalah oleh fee.
+   Rugi -0,465 di live 14 Nov 14:15 UTC = wick palsu testnet (low 55.966), bukan pasar nyata.
+9. Banyak worktree agent lama di `.claude/worktrees/` (sudah di-merge lewat PR integrasi); aman
    dibersihkan setelah dicek.
