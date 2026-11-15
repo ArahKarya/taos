@@ -47,7 +47,9 @@ def export_csv(  # noqa: PLR0913 - satu seri + rentang + tujuan
     tmp = path.with_name(f".{path.name}.tmp-{os.getpid()}-{secrets.token_hex(4)}")
     count = 0
     try:
-        with tmp.open("w", encoding="ascii", newline="") as handle:
+        # O_EXCL|O_NOFOLLOW 0600: tidak menimpa/mengikuti berkas atau symlink yang sudah ada.
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "w", encoding="ascii", newline="") as handle:
             handle.write(HEADER)
             for month in months:
                 m_lo, m_hi = month.span()
@@ -57,12 +59,25 @@ def export_csv(  # noqa: PLR0913 - satu seri + rentang + tujuan
                         f"{stamp},{r.open:f},{r.high:f},{r.low:f},{r.close:f},{r.volume:f}\n"
                     )
                     count += 1
-        os.replace(tmp, path)
+        _publish(tmp, path, force=force)
     except BaseException:
         with contextlib.suppress(OSError):
             tmp.unlink()
         raise
     return count
+
+
+def _publish(tmp: Path, path: Path, *, force: bool) -> None:
+    """Tanpa `force`: `link` gagal bila tujuan sudah ada (atomik, tidak ada jendela cek-lalu-tulis),
+    lalu temp dihapus. Dengan `force`: rename menimpa."""
+    if force:
+        os.replace(tmp, path)
+        return
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        raise DataHubError("output file already exists (use --force to overwrite)") from None
+    tmp.unlink()
 
 
 @dataclass(frozen=True)

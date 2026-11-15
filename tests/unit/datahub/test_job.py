@@ -2,6 +2,7 @@
 
 import io
 import json
+import signal
 import threading
 import time
 from collections.abc import Mapping, Sequence
@@ -142,21 +143,75 @@ def test_busy_child_is_a_skip_and_failure_is_an_error() -> None:
         _run(failing)
 
 
-def test_wall_limit_and_stop_terminate_the_child_group(monkeypatch: pytest.MonkeyPatch) -> None:
-    killed: list[int] = []
-    monkeypatch.setattr(hub_job_module.os, "killpg", lambda pid, sig: killed.append(pid))
+def test_wall_limit_sends_sigterm_then_sigkill_after_the_grace_period(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sent: list[tuple[int, int]] = []
+    monkeypatch.setattr(hub_job_module.os, "killpg", lambda pid, sig: sent.append((pid, sig)))
     release = threading.Event()
-    child = FakeChild([], block=release)
-    job = hub_job(PATHS, CONFIG, spawn=_spawner(child), wall_s=0.05)
+    job = hub_job(
+        PATHS, CONFIG, spawn=_spawner(FakeChild([], block=release)), wall_s=0.05, grace_s=0.05
+    )
     assert job is not None
     worker = threading.Thread(target=lambda: _run(job))
     worker.start()
     deadline = time.monotonic() + 3
-    while not killed and time.monotonic() < deadline:
+    while len(sent) < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert killed == [4242]  # tenggat wall-clock
-    job.stop()
-    assert killed.count(4242) >= 2  # stop saat shutdown juga menghentikan grup
+    assert sent[:2] == [(4242, signal.SIGTERM), (4242, signal.SIGKILL)]
     release.set()
     worker.join(5)
     assert not worker.is_alive()
+
+
+def test_stop_terminates_the_group_at_shutdown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[int] = []
+    monkeypatch.setattr(hub_job_module.os, "killpg", lambda _pid, sig: sent.append(sig))
+    release = threading.Event()
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], block=release)), grace_s=60)
+    assert job is not None
+    worker = threading.Thread(target=lambda: _run(job))
+    worker.start()
+    time.sleep(0.1)
+    job.stop()
+    assert signal.SIGTERM in sent
+    release.set()
+    worker.join(5)
+
+
+def test_overlong_progress_lines_are_discarded_without_buffering_them() -> None:
+    huge = "x" * 200_000
+    child = FakeChild([huge, _line(), "y" * 5000, _line(kind="series", month=None, rows=7)])
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(child))
+    assert job is not None
+    assert "2 progress event(s)" in _run(job)
+
+
+def test_deeply_nested_json_from_the_child_cannot_crash_the_parser() -> None:
+    assert parse_progress("[" * 200_000) is None
+    assert parse_progress('{"a":' * 50_000) is None
+
+
+def test_cooldown_exit_code_is_a_quiet_skip_not_an_error() -> None:
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=4)))
+    assert job is not None
+    assert "cooling down" in _run(job)
+
+
+def test_progress_is_read_with_a_bounded_readline() -> None:
+    child = FakeChild(["x" * 100_000, _line()])
+    asked: list[int] = []
+    stream = child.stdout
+    assert stream is not None
+    real = stream.readline
+
+    def spy(size: int = -1, /) -> str:
+        asked.append(size)
+        return real(size)
+
+    stream.readline = spy  # type: ignore[method-assign]
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(child))
+    assert job is not None
+    _run(job)
+    assert asked
+    assert all(0 < n <= hub_job_module.MAX_LINE + 1 for n in asked)  # tak pernah tanpa batas

@@ -15,13 +15,15 @@ from datetime import UTC, datetime
 
 from taos.datahub.coverage import find_gaps
 from taos.datahub.errors import DataHubError
-from taos.datahub.names import from_ms, step_ms, to_ms
+from taos.datahub.names import Month, from_ms, step_ms, to_ms
 from taos.datahub.rows import Row
-from taos.datahub.store import HubStore
+from taos.datahub.store import HubStore, MonthInfo
 from taos.domain.types import Candle
 
 _log = logging.getLogger("taos.datahub")
 TOLERATED_LAG_MS = 30 * 60 * 1000
+SEALED_GAP_TOLERANCE_PCT = 1  # celah bursa sah: <= 1% candle (min. 5 candle); lubang hub: nol
+SEALED_GAP_MIN_ALLOWANCE = 5
 
 
 def _utcnow() -> datetime:
@@ -67,14 +69,38 @@ class HubHistory:
         rows = self._store.read_rows(venue, symbol, timeframe, to_ms(start), need_to)
         if not rows:
             return None
-        gaps = sum(n for _a, _b, n in find_gaps([r.open_ms for r in rows], step))
-        self._used[(symbol, timeframe)] = self._used.get((symbol, timeframe), 0) + gaps
+        sealed = self._exchange_gaps(rows, step, infos)
+        if sealed is None:
+            return None  # lubang hub (bulan tak tersegel/hilang/rusak) atau terlalu banyak celah
+        self._used[(symbol, timeframe)] = self._used.get((symbol, timeframe), 0) + sealed
         return tuple(_candle(venue, symbol, timeframe, r) for r in rows)
+
+    @staticmethod
+    def _exchange_gaps(rows: list[Row], step: int, infos: dict[Month, MonthInfo]) -> int | None:
+        """Jumlah candle hilang yang berasal dari celah BURSA (di dalam bulan tersegel), atau None
+        bila ada lubang hub: celah di bulan tak tersegel, melintasi bulan, atau bulan yang tak
+        terbaca. Celah bursa sah dibatasi `SEALED_GAP_TOLERANCE_PCT` dari jumlah candle."""
+        sealed = 0
+        for first, nxt, missing in find_gaps([r.open_ms for r in rows], step):
+            month = Month.of(from_ms(first))
+            info = infos.get(month)
+            inside = month == Month.of(from_ms(nxt - step))
+            if info is None or info.seal is None or not inside:
+                return None
+            sealed += missing
+        allowed = max(
+            SEALED_GAP_MIN_ALLOWANCE, (len(rows) + sealed) * SEALED_GAP_TOLERANCE_PCT // 100
+        )
+        if sealed > allowed:
+            return None
+        return sealed
 
     def note(self) -> str | None:
         if not self._used:
             return None
         series = ", ".join(f"{s} {tf}" for s, tf in sorted(self._used))
         missing = sum(self._used.values())
-        tail = f"; {missing} missing candle(s) (exchange gaps)" if missing else ""
+        tail = (
+            f"; {missing} missing candle(s) in sealed exchange gaps (accepted)" if missing else ""
+        )
         return f"data source: local Data Hub, real market history ({series}){tail}"

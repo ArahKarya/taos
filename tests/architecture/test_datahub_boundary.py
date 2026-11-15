@@ -53,6 +53,7 @@ def test_dashboard_data_api_uses_only_reader_modules(repo_root: Path) -> None:
         "taos.datahub.coverage",
         "taos.datahub.errors",
         "taos.datahub.names",
+        "taos.datahub.store",
         "taos.datahub.targets",
     }
     assert violations(repo_root / "src" / "taos" / "datahub" / "targets.py") == []

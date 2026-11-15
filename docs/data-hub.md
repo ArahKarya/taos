@@ -43,9 +43,20 @@ Urutan per bulan (dari bulan pertama bursa, lama ke baru, jadi berhenti kapan pu
 3. **REST** `data-api.binance.vision/api/v3/klines` (mirror data publik tanpa kunci; `api.binance.com`
    tidak dipakai) untuk sisa: kepala/ekor/lubang. Halaman 1000 candle, hanya candle tertutup.
 
-Arsip gagal (404, checksum salah, zip/CSV tidak aman) = bulan itu jatuh ke harian/REST; kodenya
+Arsip gagal (404, checksum salah, zip/CSV tidak aman, tenggat unduhan 120 s) = bulan itu jatuh ke harian/REST; kodenya
 (`checksum`, `archive`, `integrity`, `not_found`) tampil di kemajuan. Bulan tertutup yang arsip
 bulanannya tidak ada baru disegel (`rest`) setelah 3 hari lewat akhir bulan.
+
+Jam: "candle tertutup" ditentukan oleh jam SERVER Binance (`/api/v3/time`), bukan jam Pi (tanpa
+RTC): candle baru dianggap tertutup bila `close + 2 detik <= jam server`. Di bulan berjalan, 10
+candle terakhir SELALU diambil ulang dan menimpa yang tersimpan, jadi candle sebagian/salah tidak
+bertahan; bulan berjalan tidak pernah dilewati hanya karena "jumlahnya lengkap".
+
+Ban dan cooldown: HTTP 418/429 (REST) atau 403/418/429 (arsip) menghentikan SELURUH run (bukan satu
+seri), tanpa percobaan ulang tak bertempo. Cooldown dicatat di `data/market/.cooldown` (0600) =
+`Retry-After` bila ada, minimal 5 menit (429) atau 1 jam (418/403), maksimal 3 hari. Selama cooldown
+CLI dan job tidak meminta apa pun (CLI exit 4, job mencatat "cooling down"). Untuk membukanya lebih
+awal secara sadar: hapus berkas `.cooldown`.
 
 Tempo (supaya IP Pi tidak diblokir): jalur laju geser `RateLane` (pola yang sama dengan halaman
 backtest): REST 2 halaman/detik, unduhan arsip 4/detik (env `TAOS_DATAHUB_PAGES_PER_S`,
@@ -117,7 +128,11 @@ di venue-nya; hub tidak pernah masuk jalur order/risiko.
 - candle terakhir hub tidak tertinggal lebih dari 30 menit dari batas atas yang bisa sudah tertutup
   (job menyegarkan tiap 15 menit; toleransi = dua run terlewat).
 
-Selain itu jalur lama dipakai (cache DuckDB + REST), tanpa perubahan perilaku. Hasil selalu memuat
+Celah dibedakan: celah di dalam bulan TERSEGEL = celah bursa (diterima, maksimal 1% candle atau 5
+candle) dan disebut di catatan (`... missing candle(s) in sealed exchange gaps (accepted)`); celah
+di bulan tak tersegel, melintasi bulan, bulan hilang, atau bulan yang tak terbaca = lubang hub:
+tidak ditoleransi, backtest jatuh ke jalur lama. Selain itu jalur lama dipakai (cache DuckDB +
+REST), tanpa perubahan perilaku. Hasil selalu memuat
 catatan sumber: `data source: local Data Hub, real market history (BTC/USDT 1h, ...)` (plus jumlah
 candle hilang bila ada celah bursa) atau `data source: exchange public API (market cache)`.
 Parity: tes memastikan hasil dari hub sama dengan hasil dari API untuk data yang sama (angka sama;
@@ -130,7 +145,11 @@ jatuh ke jalur lama, bukan gagal.
   candle, hilang, celah, ukuran, diperbarui). Hanya baca.
 - `GET /api/v1/profiles/{p}/data/coverage`: membaca parquet langsung (grup `taos-ui`), cache 30 dtk,
   tanpa daemon dan tanpa jaringan. `root_ready:false` bila folder belum siap.
-- Chart (`GET .../candles` lewat RPC `candles`): cache daemon dilengkapi hub bila kurang dari `limit`,
+- Chart (`GET .../candles` lewat RPC `candles`): satu seri TIDAK PERNAH mencampur testnet dan
+  mainnet. Hub (pasar nyata) hanya digabung dengan cache daemon bila sumber cache itu mainnet publik
+  (`data-api.binance.vision` / `api.binance.com`). Sumber testnet atau tak dikenal: cache dipakai
+  utuh bila ada isinya; bila cache kosong, seluruh seri dari hub dengan label `data_hub`. Cache
+  daemon dilengkapi hub bila kurang dari `limit`,
   jadi semua timeframe punya data. Daemon tetap hanya membaca berkas lokal; dashboard tidak pernah
   meminta bursa. `source` jawaban: `daemon_cache`, `data_hub`, atau `daemon_cache+data_hub`.
 
@@ -145,6 +164,12 @@ sudo systemctl stop taos-run@binance-testnet taos-run@hl-perps-paper   # skrip m
 sudo deploy/provision-dashboard-user.sh                               # membuat data/ dan data/market 2750
 # manual setara: sudo install -d -o taos -g taos-ui -m 2750 /var/lib/taos/data /var/lib/taos/data/market
 ```
+
+Skrip provisi berjalan sebagai root padahal pohon dimiliki `taos` (yang bisa menukar entri dengan
+symlink): semua `chgrp`/`chmod` pada pohon itu lewat `deploy/share_tree.py`, yang mengubah izin
+lewat fd `O_NOFOLLOW` (`os.fwalk`, `fchown`/`fchmod`), hanya pada berkas biasa/folder milik uid
+`taos`, tanpa menyentuh yang tersembunyi. Root hanya membuat folder paling atas yang belum ada;
+`chmod` soket dijalankan `runuser -u taos`.
 
 Folder baru dibuat dengan umask 027 (0750 + setgid/grup warisan), berkas dichmod 0640. Tanpa induk
 setgid (instalasi satu user, test) semuanya privat (0700/0600). `taos init` membuat pohon privat bila
@@ -188,5 +213,13 @@ REST (+5 probe awal seri) dan beberapa detik CPU di proses anak.
 - Lubang asli bursa (maintenance) tetap lubang dan dilaporkan sebagai `missing`/`gaps`.
 - Bulan berjalan tidak pernah tersegel; di bulan berjalan lubang dalam diminta ulang ke REST tiap
   run (jarang dan murah).
+- DuckDB dibuka tanpa ekstensi (autoinstall/autoload/community mati), `memory_limit` (512 MB di
+  penulis, 256 MB di pembaca dashboard) dan `lock_configuration` supaya setelan tak bisa diubah SQL.
+- Cakupan dashboard: single-flight (satu pemindaian sekaligus), daftar seri dipotong sebelum parquet
+  dibuka, nama berkas selain `YYYY-MM.parquet` tidak pernah diberikan ke DuckDB.
+- Proses anak job: SIGTERM lalu SIGKILL ke grup setelah masa tenggang 10 s; stdout dibaca dengan
+  `readline` terbatas (baris > 4 KiB dibuang).
+- Ekspor: berkas sementara `O_EXCL|O_NOFOLLOW` 0600; tanpa `--force` memakai `link` (gagal bila
+  tujuan sudah ada, tanpa jendela cek-lalu-tulis).
 - Hub bukan jalur trading: tidak ada impor dari `risk/`, `oms/`, `tools/`, `agents/`, `llm/`
   (diuji di `tests/architecture`).

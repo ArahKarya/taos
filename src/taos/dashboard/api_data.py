@@ -18,6 +18,7 @@ from taos.dashboard.apictx import ProfileFiles, unavailable
 from taos.datahub.coverage import SeriesCoverage, scan_coverage
 from taos.datahub.errors import DataHubError
 from taos.datahub.names import from_ms, hub_root, iso_z
+from taos.datahub.store import READER_MEMORY_LIMIT
 from taos.datahub.targets import targets_for_config
 
 COVERAGE_TTL_S = 30.0
@@ -50,7 +51,9 @@ def _build(root: Path, configured: list[tuple[str, str, str]]) -> Json:
     if not root.is_dir():
         return {"root_ready": False, "series": [], "totals": _totals([])}
     try:
-        found = scan_coverage(root, configured=configured)[:MAX_SERIES]
+        found = scan_coverage(
+            root, configured=configured, limit=MAX_SERIES, memory_limit=READER_MEMORY_LIMIT
+        )
     except DataHubError:
         raise unavailable("data hub files are not readable") from None
     return {"root_ready": True, "series": [_item(s) for s in found], "totals": _totals(found)}
@@ -73,18 +76,34 @@ class CoverageCache:
         default_factory=dict[tuple[str, str], tuple[float, Json]]
     )
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _flight: threading.Lock = field(default_factory=threading.Lock)
 
-    def get(self, key: tuple[str, str], build: Callable[[], Json]) -> Json:
+    def _fresh(self, key: tuple[str, str]) -> Json | None:
         with self._lock:
             found = self._items.get(key)
             if found is not None and self.clock() - found[0] < self.ttl_s:
                 return found[1]
-        value = build()
+        return None
+
+    def get(self, key: tuple[str, str], build: Callable[[], Json]) -> Json:
+        """Satu pembangun sekaligus (single-flight): permintaan lain menunggu lalu memakai hasilnya,
+        jadi banjir permintaan tidak memindai parquet berulang."""
+        cached = self._fresh(key)
+        if cached is not None:
+            return cached
+        with self._flight:
+            cached = self._fresh(key)
+            if cached is not None:
+                return cached
+            value = build()
+            self._store(key, value)
+            return value
+
+    def _store(self, key: tuple[str, str], value: Json) -> None:
         with self._lock:
             self._items[key] = (self.clock(), value)
             while len(self._items) > MAX_CACHED:  # terbatas: satu entri per (profil, folder)
                 del self._items[next(iter(self._items))]
-        return value
 
 
 CACHE = CoverageCache()

@@ -64,14 +64,36 @@ class MonthInfo:
     seal: str | None
 
 
-def connect() -> duckdb.DuckDBPyConnection:
-    """DuckDB di memori, satu thread: dipakai hub untuk baca/tulis parquet (tanpa file DB)."""
+DEFAULT_MEMORY_LIMIT = "512MB"
+READER_MEMORY_LIMIT = "256MB"  # dashboard/RPC: tak pernah memuat seri utuh
+_LOCKDOWN = (
+    "SET autoinstall_known_extensions=false",
+    "SET autoload_known_extensions=false",
+    "SET allow_community_extensions=false",
+    "SET lock_configuration=true",  # terakhir: setelan tidak bisa diubah lagi oleh SQL apa pun
+)
+
+
+def connect(memory_limit: str = DEFAULT_MEMORY_LIMIT) -> duckdb.DuckDBPyConnection:
+    """DuckDB di memori, satu thread, batas memori, tanpa ekstensi: baca/tulis parquet saja.
+
+    Konfigurasi dikunci (`lock_configuration`): query atas data tak tepercaya tidak bisa memasang
+    atau memuat ekstensi, atau melonggarkan batas."""
     conn = duckdb.connect(":memory:")
     conn.execute(_THREADS)
+    conn.execute(f"SET memory_limit='{_checked_memory(memory_limit)}'")
+    for statement in _LOCKDOWN:
+        conn.execute(statement)
     return conn
 
 
-def _month_of(path: Path) -> Month | None:
+def _checked_memory(value: str) -> str:
+    if not value.endswith("MB") or not value[:-2].isdigit():
+        raise DataHubError("memory limit must look like 256MB")
+    return value
+
+
+def month_of(path: Path) -> Month | None:
     if not path.name.endswith(".parquet") or path.name.startswith("."):
         return None
     try:
@@ -184,11 +206,11 @@ class HubStore:
     def month_files(self, source: str, symbol: str, timeframe: str) -> list[Month]:
         """Bulan yang punya berkas (menurut nama saja, tanpa membuka parquet), urut."""
         series = self.series_dir(source, symbol, timeframe)
-        return sorted(m for p in _parquet_files(series) if (m := _month_of(p)) is not None)
+        return sorted(m for p in _parquet_files(series) if (m := month_of(p)) is not None)
 
     def month_infos(self, source: str, symbol: str, timeframe: str) -> dict[Month, MonthInfo]:
         series = self.series_dir(source, symbol, timeframe)
-        files = {m: p for p in _parquet_files(series) if (m := _month_of(p)) is not None}
+        files = {m: p for p in _parquet_files(series) if (m := month_of(p)) is not None}
         if not files:
             return {}
         paths = readable_paths([str(p) for p in files.values()])
@@ -248,10 +270,10 @@ class HubStore:
         return self.read_rows(source, symbol, timeframe, start, end)
 
 
-def readable_paths(paths: list[str]) -> list[str]:
+def readable_paths(paths: list[str], memory_limit: str = DEFAULT_MEMORY_LIMIT) -> list[str]:
     """Berkas yang bisa dibuka DuckDB. Berkas rusak dilewati (tidak membunuh seluruh seri): sinkron
     berikutnya menulis ulang bulan itu, `status --verify` melaporkannya."""
-    conn = connect()
+    conn = connect(memory_limit)
     try:
         try:
             conn.execute("SELECT count(*) FROM read_parquet(?)", [paths]).fetchone()

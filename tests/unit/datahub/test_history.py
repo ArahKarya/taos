@@ -22,13 +22,20 @@ def _row(ms: int) -> Row:
     return Row(ms, D(100), D("102.5"), D("99.5"), D(101), D("12.5"))
 
 
-def _fill(store: HubStore, first: int, last: int, *, skip: frozenset[int] = frozenset()) -> None:
+def _fill(
+    store: HubStore,
+    first: int,
+    last: int,
+    *,
+    skip: frozenset[int] = frozenset(),
+    seal: str | None = None,
+) -> None:
     by_month: dict[Month, list[Row]] = {}
     for ms in range(first, last + 1, HOUR_MS):
         if ms not in skip:
             by_month.setdefault(Month.of(from_ms(ms)), []).append(_row(ms))
     for month, rows in by_month.items():
-        store.write_month("binance", "BTC/USDT", "1h", month, rows, seal=None)
+        store.write_month("binance", "BTC/USDT", "1h", month, rows, seal=seal)
 
 
 @pytest.fixture
@@ -96,20 +103,46 @@ def test_unaligned_start_is_floored_to_the_grid_like_the_network_path(store: Hub
     assert [c.open_time.hour for c in found] == [1, 2, 3, 4]  # open >= start, seperti cache
 
 
-def test_exchange_gaps_are_allowed_but_counted_for_the_note(store: HubStore) -> None:
+def _range() -> tuple[datetime, datetime]:
+    return datetime(2024, 2, 9, tzinfo=UTC), datetime(2024, 2, 11, tzinfo=UTC)
+
+
+def test_sealed_exchange_gaps_are_allowed_and_worded_as_such(store: HubStore) -> None:
     hole = ms_of(2024, 2, 10, 3)
-    _fill(store, FIRST, LAST_CLOSED, skip=frozenset({hole, hole + HOUR_MS}))
+    _fill(store, FIRST, LAST_CLOSED, skip=frozenset({hole, hole + HOUR_MS}), seal="archive")
     hub = _hub(store)
-    found = hub.slice(
-        "binance",
-        "BTC/USDT",
-        "1h",
-        datetime(2024, 2, 9, tzinfo=UTC),
-        datetime(2024, 2, 11, tzinfo=UTC),
-    )
+    found = hub.slice("binance", "BTC/USDT", "1h", *_range())
     assert found is not None
     assert len(found) == 46
-    assert "2 missing" in (hub.note() or "")
+    assert "2 missing candle(s) in sealed exchange gaps" in (hub.note() or "")
+
+
+def test_a_hole_in_an_unsealed_month_is_not_tolerated(store: HubStore) -> None:
+    """M4: lubang hub (bulan tak tersegel) membuat backtest jatuh ke jalur API, bukan diam-diam."""
+    hole = ms_of(2024, 2, 10, 3)
+    _fill(store, FIRST, LAST_CLOSED, skip=frozenset({hole}), seal=None)
+    assert _hub(store).slice("binance", "BTC/USDT", "1h", *_range()) is None
+
+
+def test_too_many_sealed_gaps_are_not_tolerated(store: HubStore) -> None:
+    skipped = frozenset(ms_of(2024, 2, 10, h) for h in range(0, 12))  # 12 dari 48 = 25%
+    _fill(store, FIRST, LAST_CLOSED, skip=skipped, seal="archive")
+    assert _hub(store).slice("binance", "BTC/USDT", "1h", *_range()) is None
+
+
+def test_a_missing_or_unreadable_month_inside_the_range_is_a_hole(store: HubStore) -> None:
+    _fill(store, FIRST, LAST_CLOSED, seal="archive")
+    store.month_path("binance", "BTC/USDT", "1h", Month(2024, 2)).write_bytes(b"junk")
+    start, end = datetime(2024, 2, 20, tzinfo=UTC), datetime(2024, 3, 3, tzinfo=UTC)
+    assert _hub(store).slice("binance", "BTC/USDT", "1h", start, end) is None
+
+
+def test_a_gap_crossing_a_month_boundary_is_a_hole_even_if_sealed(store: HubStore) -> None:
+    skipped = frozenset(ms_of(2024, 2, 29, h) for h in range(20, 24))
+    skipped |= frozenset(ms_of(2024, 3, 1, h) for h in range(0, 3))
+    _fill(store, FIRST, LAST_CLOSED, skip=skipped, seal="archive")
+    start, end = datetime(2024, 2, 28, tzinfo=UTC), datetime(2024, 3, 2, tzinfo=UTC)
+    assert _hub(store).slice("binance", "BTC/USDT", "1h", start, end) is None
 
 
 def test_note_names_the_data_hub_and_the_series_used(store: HubStore) -> None:

@@ -109,7 +109,8 @@ def candles(
     except TimeoutError:
         raise ValueError("candle cache busy; try again") from None
     closed = [c for c in rows if c.closed and c.open_time + step <= end]
-    merged, origin = _with_hub(venue, symbol, timeframe, closed, (end, limit))
+    real = _is_mainnet(runtime.market)
+    merged, origin = _with_hub(venue, symbol, timeframe, closed, (end, limit), real_market=real)
     return {
         "venue": venue,
         "symbol": symbol,
@@ -119,14 +120,32 @@ def candles(
     }
 
 
-def _with_hub(
-    venue: str, symbol: str, timeframe: str, cached: list[Candle], window: tuple[datetime, int]
+MAINNET_URLS = frozenset({"https://data-api.binance.vision", "https://api.binance.com"})
+
+
+def _is_mainnet(market: object) -> bool:
+    """Cache daemon berasal dari pasar nyata hanya bila sumbernya mainnet publik Binance."""
+    url = getattr(market, "source_base_url", None)
+    return isinstance(url, str) and url.rstrip("/") in MAINNET_URLS
+
+
+def _with_hub(  # noqa: PLR0913 - rentang + jenis pasar
+    venue: str,
+    symbol: str,
+    timeframe: str,
+    cached: list[Candle],
+    window: tuple[datetime, int],
+    *,
+    real_market: bool,
 ) -> tuple[list[Candle], str]:
     """Cache kurang dari `limit`: lengkapi dari Data Hub (parquet lokal, TANPA jaringan).
 
-    Cache yang menang bila keduanya punya candle yang sama; hub gagal/rusak = cache saja."""
+    Satu seri TIDAK PERNAH mencampur testnet dan mainnet: hub = pasar nyata, jadi hanya digabung
+    bila cache daemon juga dari mainnet. Sumber testnet/tak dikenal: cache saja bila ada isinya;
+    bila cache kosong, seluruh seri dari hub (berlabel `hub`). Cache menang atas hub untuk candle
+    yang sama; hub gagal/rusak = cache saja."""
     end, limit = window
-    if len(cached) >= limit:
+    if len(cached) >= limit or (cached and not real_market):
         return cached, "cache"
     step = timeframe_delta(timeframe)
     try:
@@ -147,7 +166,7 @@ def _with_hub(
                                            r.close, r.volume)
         for r in rows
     }  # fmt: skip
-    found.update((c.open_time, c) for c in cached)
+    found.update((c.open_time, c) for c in cached)  # `cached` kosong bila bukan pasar nyata
     return [found[t] for t in sorted(found)], "cache+hub" if cached else "hub"
 
 

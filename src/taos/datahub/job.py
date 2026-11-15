@@ -17,7 +17,7 @@ import signal
 import subprocess
 import sys
 import threading
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Protocol, cast
 
@@ -36,17 +36,23 @@ WALL_LIMIT_S = 16 * 60
 CPU_LIMIT_S = 900
 MEMORY_LIMIT = 1536 * 1024 * 1024
 NICE = 10
-EXIT_OK, EXIT_BUSY = 0, 3
+EXIT_OK, EXIT_BUSY, EXIT_COOLDOWN = 0, 3, 4
 _KINDS = frozenset({"month", "series"})
 _KEYS = frozenset({"kind", "symbol", "timeframe", "month", "status", "rows", "error"})
 MAX_ROWS = 10**9
+MAX_LINE = 4096  # baris kemajuan nyata < 300 byte; yang lebih panjang dibuang
+KILL_GRACE_S = 10.0
+
+
+class Lines(Protocol):
+    def readline(self, size: int = -1, /) -> str: ...
 
 
 class Child(Protocol):
     pid: int
 
     @property
-    def stdout(self) -> Iterable[str] | None: ...
+    def stdout(self) -> Lines | None: ...
 
     def wait(self, timeout: float | None = None) -> int: ...
 
@@ -81,7 +87,7 @@ def parse_progress(line: str) -> dict[str, object] | None:
     """Satu baris kemajuan dari anak, atau None. Hanya kode pendek dan angka yang lolos."""
     try:
         decoded: object = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError, MemoryError):  # JSON bersarang dalam = RecursionError
         return None
     if not isinstance(decoded, dict):
         return None
@@ -121,13 +127,14 @@ class HubJob:
         self._stop()
 
 
-def hub_job(
+def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
     paths: ProfilePaths,
     config: TaosConfig,
     *,
     spawn: Spawn = spawn_child,
     env: Callable[[], dict[str, str]] = child_env,
     wall_s: float = WALL_LIMIT_S,
+    grace_s: float = KILL_GRACE_S,
 ) -> HubJob | None:
     if not config.datahub.enabled or not targets_for_config(config):
         return None
@@ -135,10 +142,19 @@ def hub_job(
     running: list[Child] = []
     lock = threading.Lock()
 
-    def terminate(child: Child) -> None:
+    def signal_group(child: Child, sig: signal.Signals) -> None:
         with lock, contextlib.suppress(ProcessLookupError, PermissionError, OSError):
             if child.poll() is None:  # belum di-reap: pid tidak mungkin dipakai ulang
-                os.killpg(child.pid, signal.SIGTERM)
+                os.killpg(child.pid, sig)
+
+    def terminate(child: Child) -> None:
+        """SIGTERM ke grup proses; bila masih hidup setelah masa tenggang, SIGKILL."""
+        if child.poll() is not None:
+            return
+        signal_group(child, signal.SIGTERM)
+        hard = threading.Timer(grace_s, signal_group, args=(child, signal.SIGKILL))
+        hard.daemon = True
+        hard.start()
 
     def run(_slot: object) -> str:
         argv = build_argv(paths.name, refresh_only=not config.datahub.auto_backfill)
@@ -158,6 +174,8 @@ def hub_job(
                 running.remove(child)
         if code == EXIT_BUSY:
             return "another writer holds the hub; skipped"
+        if code == EXIT_COOLDOWN:
+            return "cooling down after a rate limit or ban; skipped"
         if code != EXIT_OK:
             raise RuntimeError(f"data hub sync exited with code {code}")
         return f"synced; {seen} progress event(s)"
@@ -171,9 +189,14 @@ def hub_job(
 
 def _drain(child: Child) -> int:
     seen = 0
-    if child.stdout is None:
+    stream = child.stdout
+    if stream is None:
         return seen
-    for line in child.stdout:
+    while line := stream.readline(MAX_LINE + 1):
+        if len(line) > MAX_LINE and not line.endswith("\n"):
+            while (rest := stream.readline(MAX_LINE + 1)) and not rest.endswith("\n"):
+                pass  # buang sisa baris yang kelewat panjang tanpa menampungnya
+            continue
         parsed = parse_progress(line.strip())
         if parsed is not None:
             record_progress(parsed)
