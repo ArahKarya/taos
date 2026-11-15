@@ -171,11 +171,42 @@ def test_a_child_stopped_by_daemon_shutdown_is_a_quiet_interruption(
     assert "interrupted" in results[0]
 
 
-def test_an_unrequested_sigterm_exit_is_still_an_error() -> None:
-    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=-15)))
+def test_sigterm_from_systemd_to_the_whole_cgroup_is_a_quiet_interruption() -> None:
+    """`systemctl restart` mengirim SIGTERM ke SELURUH cgroup: anak mati sebelum `stop()` dipanggil
+    (rehearsal Linux). Itu bukan galat job."""
+    job = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=-signal.SIGTERM)))
     assert job is not None
-    with pytest.raises(RuntimeError, match="code -15"):
-        _run(job)
+    assert "interrupted" in _run(job)
+
+
+def test_other_fatal_signals_and_the_wall_limit_kill_are_still_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    killed = hub_job(PATHS, CONFIG, spawn=_spawner(FakeChild([], code=-signal.SIGKILL)))
+    assert killed is not None
+    with pytest.raises(RuntimeError, match="code -9"):
+        _run(killed)  # mis. OOM killer
+
+    monkeypatch.setattr(hub_job_module.os, "killpg", lambda _pid, _sig: None)
+    release = threading.Event()
+    child = FakeChild([], code=-signal.SIGTERM, block=release)
+    slow = hub_job(PATHS, CONFIG, spawn=_spawner(child), wall_s=0.05, grace_s=60)
+    assert slow is not None
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            _run(slow)
+        except RuntimeError as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    time.sleep(0.4)  # tenggat wall-clock lewat: kita sendiri yang membunuhnya
+    release.set()
+    worker.join(5)
+    assert errors
+    assert "code -15" in str(errors[0])
 
 
 def test_wall_limit_sends_sigterm_then_sigkill_after_the_grace_period(

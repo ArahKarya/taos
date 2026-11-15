@@ -140,7 +140,6 @@ def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
         return None
     schedule = Schedule.parse(CRON, timezone="UTC")
     running: list[Child] = []
-    stopping = threading.Event()  # shutdown daemon: kematian anak karena sinyal kita bukan galat
     lock = threading.Lock()
 
     def signal_group(child: Child, sig: signal.Signals) -> None:
@@ -162,7 +161,14 @@ def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
         child = spawn(argv, env())
         with lock:
             running.append(child)
-        timer = threading.Timer(wall_s, terminate, args=(child,))
+
+        timed_out = threading.Event()  # tenggat wall-clock: pembunuhan oleh KITA = galat sungguhan
+
+        def expire(victim: Child = child) -> None:
+            timed_out.set()
+            terminate(victim)
+
+        timer = threading.Timer(wall_s, expire)
         timer.daemon = True
         timer.start()
         try:
@@ -179,14 +185,15 @@ def hub_job(  # noqa: PLR0913 - injeksi test: spawn, env, tenggat
             return "cooling down after a rate limit or ban; skipped"
         if code == EXIT_SERIES_ERRORS:  # sudah tampil sebagai kejadian aktivitas; bukan traceback
             return f"finished with series errors (exit 1); {seen} progress event(s)"
-        if code < 0 and stopping.is_set():  # anak dihentikan SIGTERM/SIGKILL kita saat shutdown
-            return "interrupted by daemon shutdown; resumes on the next run"
+        if code == -signal.SIGTERM and not timed_out.is_set():
+            # `systemctl restart/stop` mengirim SIGTERM ke seluruh cgroup (anak ikut mati), atau
+            # `stop()` kita saat shutdown: bukan galat, run berikutnya melanjutkan.
+            return "interrupted by SIGTERM (daemon restart/shutdown); resumes on the next run"
         if code != EXIT_OK:
             raise RuntimeError(f"data hub sync exited with code {code}")
         return f"synced; {seen} progress event(s)"
 
     def stop() -> None:
-        stopping.set()
         for child in list(running):
             terminate(child)
 
