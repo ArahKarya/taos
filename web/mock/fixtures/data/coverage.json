@@ -1,0 +1,60 @@
+{
+  "ok": true,
+  "data": {
+    "root_ready": true,
+    "series": [
+      {
+        "source": "binance",
+        "symbol": "BTC/USDT",
+        "timeframe": "1m",
+        "from": "2017-08-17T04:00:00Z",
+        "to": "2026-11-15T03:44:00Z",
+        "candles": 4799000,
+        "expected": 4799040,
+        "missing": 40,
+        "gaps": 6,
+        "months": 112,
+        "bytes": 148000000,
+        "updated_at": "2026-11-15T03:45:12Z"
+      },
+      {
+        "source": "binance",
+        "symbol": "BTC/USDT",
+        "timeframe": "1d",
+        "from": "2017-08-17T00:00:00Z",
+        "to": "2026-11-14T00:00:00Z",
+        "candles": 3377,
+        "expected": 3377,
+        "missing": 0,
+        "gaps": 0,
+        "months": 112,
+        "bytes": 2100000,
+        "updated_at": "2026-11-15T03:45:12Z"
+      },
+      {
+        "source": "binance",
+        "symbol": "ETH/USDT",
+        "timeframe": "1h",
+        "from": null,
+        "to": null,
+        "candles": 0,
+        "expected": 0,
+        "missing": 0,
+        "gaps": 0,
+        "months": 0,
+        "bytes": 0,
+        "updated_at": null
+      }
+    ],
+    "totals": {
+      "series": 3,
+      "candles": 4802377,
+      "missing": 40,
+      "bytes": 150100000
+    }
+  },
+  "meta": {
+    "api_version": "1",
+    "server_time": "2026-11-15T03:50:00Z"
+  }
+}

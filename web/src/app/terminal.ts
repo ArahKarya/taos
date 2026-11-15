@@ -86,6 +86,7 @@ const VIEW_WORDS: Record<string, string> = {
   MON: "monitor",
   REV: "review",
   REG: "regime",
+  DATA: "data",
   TRADE: "trading",
   SYS: "system",
   AUDIT: "audit",
@@ -93,7 +94,7 @@ const VIEW_WORDS: Record<string, string> = {
 };
 
 /** The words listed in the "unknown command" hint, in a stable order. */
-export const COMMAND_WORDS: readonly string[] = ["AKUN", "RISK", "BTC", "STRAT", "AP", "ORDER", "DEC", "LLM", "LOG", "BT", "MON", "REV", "REG"];
+export const COMMAND_WORDS: readonly string[] = ["AKUN", "RISK", "BTC", "STRAT", "AP", "ORDER", "DEC", "LLM", "LOG", "BT", "MON", "REV", "REG", "DATA"];
 
 function findView(id: string, views: readonly ViewDef[]): ViewDef | undefined {
   return views.find((v) => (v.id as string) === id);
