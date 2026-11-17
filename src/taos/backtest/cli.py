@@ -22,6 +22,7 @@ from taos.backtest.harness_command import (
     sweep_profile,
     walkforward_profile,
 )
+from taos.backtest.proxy import parse_price_proxy
 from taos.backtest.trials_command import trials_profile
 from taos.eval.significance import DEFAULT_RUNS
 
@@ -82,6 +83,14 @@ Seed = Annotated[
 NoRecord = Annotated[
     bool, typer.Option("--no-record", help="Jangan catat percobaan ini di registri profil.")
 ]
+PriceProxy = Annotated[
+    str | None,
+    typer.Option(
+        "--price-proxy",
+        help="Perps: harga + ATR dari Binance spot BASE/USDT di Data Hub lokal (binance-spot);"
+        " funding dan basis tidak disimulasikan.",
+    ),
+]
 # U4b (B62): hanya untuk job web "backtest versi ini" (folder skills sementara milik daemon).
 SkillsDir = Annotated[
     Path | None, typer.Option("--skills-dir", hidden=True, help="Muat strategi dari folder ini.")
@@ -106,6 +115,7 @@ def _request(  # noqa: PLR0913, PLR0917 - opsi bersama semua subcommand
     timeframe: str | None,
     fees: tuple[str, str],
     skills_dir: Path | None = None,
+    price_proxy: str | None = None,
 ) -> BacktestRequest:
     return BacktestRequest(
         profile=profile,
@@ -116,6 +126,7 @@ def _request(  # noqa: PLR0913, PLR0917 - opsi bersama semua subcommand
         fee_bps=non_negative(fees[0], "--fee-bps"),
         slippage_bps=non_negative(fees[1], "--slippage-bps"),
         skills_dir=skills_dir,
+        price_proxy=parse_price_proxy(price_proxy),
     )
 
 
@@ -138,11 +149,12 @@ def run_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     mc_runs: McRuns = DEFAULT_RUNS,
     seed: Seed = None,
     no_record: NoRecord = False,
+    price_proxy: PriceProxy = None,
 ) -> None:
     """Satu backtest atas satu periode (bawaan: `taos backtest <skill>`)."""
     try:
         request = _request(strategy, profile, start, end, timeframe, (fee_bps, slippage_bps),
-                           skills_dir)  # fmt: skip
+                           skills_dir, price_proxy)  # fmt: skip
         edge = EdgeOptions(runs=mc_runs, seed=seed, record=not no_record)
     except ValueError as exc:
         raise _fail(exc) from None
@@ -185,10 +197,12 @@ def sweep_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     slippage_bps: SlipBps = "5",
     as_json: AsJson = False,
     no_record: NoRecord = False,
+    price_proxy: PriceProxy = None,
 ) -> None:
     """Semua kombinasi grid atas SATU periode. In-sample: bukan perkiraan kinerja."""
     try:
-        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps))
+        base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps),
+                        price_proxy=price_proxy)  # fmt: skip
         request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
     except ValueError as exc:
         raise _fail(exc) from None
@@ -225,11 +239,12 @@ def walkforward_command(  # noqa: PLR0913, PLR0917 - opsi CLI (typer)
     mc_runs: McRuns = DEFAULT_RUNS,
     seed: Seed = None,
     no_record: NoRecord = False,
+    price_proxy: PriceProxy = None,
 ) -> None:
     """Pilih set di train, uji di test berikutnya; hanya out-of-sample yang dilaporkan."""
     try:
         base = _request(strategy, profile, start, end, None, (fee_bps or "10", slippage_bps),
-                        skills_dir)  # fmt: skip
+                        skills_dir, price_proxy)  # fmt: skip
         request = _harness(base, grid, objective, (max_dd, min_trades), jobs, fee_bps)
         plan = WalkForwardPlan(
             train=parse_span(train),

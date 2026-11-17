@@ -21,6 +21,7 @@ from taos.backtest.edge_command import assess_run, record_plan
 from taos.backtest.engine import BacktestError, run_backtest
 from taos.backtest.market import ATR_PERIOD, ATR_TIMEFRAME
 from taos.backtest.overfit import overfit_for_run, overfit_line
+from taos.backtest.proxy import SpotProxy, with_banner, with_proxy
 from taos.backtest.report import render
 from taos.backtest.results import BacktestData, BacktestOptions, BacktestResult
 from taos.backtest.trial_log import TrialLogError
@@ -34,7 +35,7 @@ from taos.domain.types import Candle, MarketRules
 from taos.marketdata.cache import MarketCache
 from taos.marketdata.source import MarketDataError, timeframe_delta
 from taos.obs.logging import configure_logging, shutdown_logging
-from taos.runtime import RuntimeConfigError, public_source
+from taos.runtime import RuntimeConfigError, paper_venue_name, public_source
 from taos.skills.loader import Strategy, load_strategies
 from taos.skills.runner import FETCH_FACTOR
 from taos.skills.schema import StrategySpec
@@ -61,6 +62,8 @@ class BacktestRequest:
     slippage_bps: Decimal = Decimal(5)
     # U4b (B62): job web "backtest versi ini" memuat strategi dari folder skills sementara.
     skills_dir: Path | None = None
+    # `--price-proxy binance-spot`: perps dihargai dari Binance spot di Data Hub (`proxy.py`).
+    price_proxy: str | None = None
 
 
 def _utcnow() -> datetime:
@@ -86,7 +89,9 @@ def backtest_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti
     try:
         # Sumber yang sama dengan `taos run`: profil perps memakai riwayat Hyperliquid (#115).
         market_source = source or cast("BacktestSource", public_source(config))
-        result, data = _execute(paths, config, strategy, request, source=market_source, now=now())
+        proxy = open_proxy(config, request.price_proxy)
+        result, data = _execute(paths, config, strategy, request, source=market_source, now=now(),
+                                proxy=proxy)  # fmt: skip
         sig, plan = assess_run(paths, strategy, result, data, timeframe=request.timeframe,
                                edge=edge)  # fmt: skip
         overfit = overfit_for_run(result, sig)
@@ -103,9 +108,10 @@ def backtest_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti
             "trial": plan.to_dict(),
             "overfit": overfit.to_dict(),
         }
-        write(json.dumps(payload, ensure_ascii=False, indent=2))
+        write(json.dumps(with_proxy(payload, proxy), ensure_ascii=False, indent=2))
     else:
-        for line in [*render(result, config.base_currency), edge_line(sig), overfit_line(overfit)]:
+        lines = [*render(result, config.base_currency), edge_line(sig), overfit_line(overfit)]
+        for line in with_banner(lines, proxy):
             write(line)
     return 0
 
@@ -156,6 +162,7 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     *,
     source: BacktestSource,
     now: datetime,
+    proxy: SpotProxy | None = None,
 ) -> tuple[BacktestResult, BacktestData]:
     if request.start >= now:
         raise BacktestError("--from is in the future; there is no history to replay yet")
@@ -163,20 +170,24 @@ def _execute(  # noqa: PLR0913 - tahapan satu run
     options = BacktestOptions(
         start=request.start, end=end, fee_bps=request.fee_bps, slippage_bps=request.slippage_bps
     )
-    cache, note = open_cache(paths)
-    hub = open_hub(source)
+    cache, note = open_cache(paths, proxy)
+    hub = None if proxy is not None else open_hub(source)
     try:
-        data = load_data(cache, source, strategy, options, hub)
+        data = load_data(cache, source, strategy, options, hub, proxy=proxy)
     except (MarketDataError, LookupError, ValueError) as exc:
         raise BacktestError(f"market data unavailable: {exc}") from None
     finally:
         cache.close()
     result = run_backtest(strategy, config, data, options)
-    notes = (*result.notes, *([note] if note else []), source_note(hub))
+    notes = (*result.notes, *([note] if note else []), *source_notes(hub, proxy))
     return replace(result, notes=notes), data
 
 
-def open_cache(paths: ProfilePaths) -> tuple[MarketCache, str | None]:
+def open_cache(
+    paths: ProfilePaths, proxy: SpotProxy | None = None
+) -> tuple[MarketCache, str | None]:
+    if proxy is not None:
+        return MarketCache.in_memory(), None  # proxy tidak membaca/menulis cache bursa
     try:
         return MarketCache.open(paths.market_db), None
     except duckdb.IOException:
@@ -190,6 +201,24 @@ def open_hub(source: BacktestSource) -> HubHistory | None:
     return HubHistory(HubStore(hub_root())) if source.venue == SOURCE_BINANCE else None
 
 
+def open_proxy(config: TaosConfig, price_proxy: str | None) -> SpotProxy | None:
+    """Proxy harga hanya bila diminta, dan hanya untuk profil yang venue paper-nya perps."""
+    if price_proxy is None:
+        return None
+    venue = config.venues[paper_venue_name(config)]
+    if venue.market != "perp":
+        raise BacktestError(
+            f"--price-proxy {price_proxy} is only for perp profiles (paper venue market: perp)"
+        )
+    return SpotProxy(HubHistory(HubStore(hub_root())))
+
+
+def source_notes(hub: HubHistory | None, proxy: SpotProxy | None) -> tuple[str, ...]:
+    if proxy is None:
+        return (source_note(hub),)
+    return tuple(n for n in (proxy.note(), proxy.source_note()) if n)
+
+
 def source_note(hub: HubHistory | None) -> str:
     """Catatan hasil: dari mana riwayat berasal (hub lokal atau API publik bursa)."""
     return (hub.note() if hub is not None else None) or (
@@ -197,14 +226,23 @@ def source_note(hub: HubHistory | None) -> str:
     )
 
 
-def load_data(
+def load_data(  # noqa: PLR0913 - sumber riwayat: cache/hub atau proxy
     cache: MarketCache,
     source: BacktestSource,
     strategy: Strategy,
     options: BacktestOptions,
     hub: HubHistory | None = None,
+    *,
+    proxy: SpotProxy | None = None,
 ) -> BacktestData:
     spec = strategy.spec
+
+    def load(symbol: str, timeframe: str, start: datetime) -> tuple[Candle, ...]:
+        if proxy is not None:  # tanpa cadangan: hub tak menutupi = galat, bukan API bursa
+            return proxy.load(symbol, timeframe, start, options.end)
+        return load_history(cache, source, symbol, timeframe, start=start, end=options.end,
+                            hub=hub)  # fmt: skip
+
     warmup = timeframe_delta(spec.timeframe) * spec.lookback * FETCH_FACTOR
     atr_warmup = timeframe_delta(ATR_TIMEFRAME) * (ATR_PERIOD * 3 + 1)
     series: dict[tuple[str, str], tuple[Candle, ...]] = {}
@@ -213,24 +251,10 @@ def load_data(
         warmup = max(warmup, atr_warmup)
     for symbol in spec.symbols:
         rules[symbol] = source.market_rules(symbol)
-        series[(symbol, spec.timeframe)] = load_history(
-            cache,
-            source,
-            symbol,
-            spec.timeframe,
-            start=options.start - warmup,
-            end=options.end,
-            hub=hub,
-        )
+        series[(symbol, spec.timeframe)] = load(symbol, spec.timeframe, options.start - warmup)
         if spec.timeframe != ATR_TIMEFRAME:
-            series[(symbol, ATR_TIMEFRAME)] = load_history(
-                cache,
-                source,
-                symbol,
-                ATR_TIMEFRAME,
-                start=options.start - atr_warmup,
-                end=options.end,
-                hub=hub,
+            series[(symbol, ATR_TIMEFRAME)] = load(
+                symbol, ATR_TIMEFRAME, options.start - atr_warmup
             )
     return BacktestData(series, rules)
 

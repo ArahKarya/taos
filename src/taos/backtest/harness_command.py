@@ -35,6 +35,7 @@ from taos.backtest.harness_csv import write_walkforward_csv
 from taos.backtest.harness_report import render_sweep, render_walkforward, write_csv
 from taos.backtest.harness_results import EXPLICIT_FEE
 from taos.backtest.overfit import overfit_for_walkforward, overfit_line
+from taos.backtest.proxy import SpotProxy, with_banner, with_proxy
 from taos.backtest.results import BacktestData, BacktestOptions
 from taos.backtest.trial_log import TrialLogError
 from taos.config.profile import ProfilePaths
@@ -99,7 +100,7 @@ def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti te
         setup = _setup(request, require_grid=True)
         configure_logging(setup.paths.logs)
         try:
-            data, options, note = _load(setup, request.base, source, now())
+            data, options, note, proxy = _load(setup, request.base, source, now())
             result = run_sweep(
                 setup.variants, setup.config, data, options, setup.objective,
                 jobs=request.jobs, skipped=setup.skipped,
@@ -119,9 +120,9 @@ def sweep_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diganti te
         return 1
     if as_json:
         payload = {**result.to_dict(), "trial": trial.to_dict()}
-        write(json.dumps(payload, ensure_ascii=False, indent=2))
+        write(json.dumps(with_proxy(payload, proxy), ensure_ascii=False, indent=2))
     else:
-        for line in render_sweep(result, setup.config.base_currency):
+        for line in with_banner(render_sweep(result, setup.config.base_currency), proxy):
             write(line)
         if note:
             write(f"Note: {note}")
@@ -145,7 +146,7 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
         _check_plan(plan, setup.variants[0].strategy.spec.timeframe)
         configure_logging(setup.paths.logs)
         try:
-            data, options, note = _load(setup, request.base, source, now())
+            data, options, note, proxy = _load(setup, request.base, source, now())
             result = run_walkforward(
                 setup.variants, setup.config, data, options, plan, setup.objective,
                 jobs=request.jobs, skipped=setup.skipped,
@@ -169,13 +170,10 @@ def walkforward_profile(  # noqa: PLR0913 - permintaan + keluaran yang bisa diga
             "trial": trial.to_dict(),
             "overfit": overfit.to_dict(),
         }
-        write(json.dumps(payload, ensure_ascii=False, indent=2))
+        write(json.dumps(with_proxy(payload, proxy), ensure_ascii=False, indent=2))
     else:
-        for line in [
-            *render_walkforward(result, setup.config.base_currency),
-            edge_line(sig),
-            overfit_line(overfit),
-        ]:
+        report = render_walkforward(result, setup.config.base_currency)
+        for line in with_banner([*report, edge_line(sig), overfit_line(overfit)], proxy):
             write(line)
         if note:
             write(f"Note: {note}")
@@ -224,7 +222,7 @@ def _check_plan(plan: WalkForwardPlan, timeframe: str) -> None:
 
 def _load(
     setup: _Setup, base: BacktestRequest, source: BacktestSource | None, now: datetime
-) -> tuple[BacktestData, BacktestOptions, str | None]:
+) -> tuple[BacktestData, BacktestOptions, str | None, SpotProxy | None]:
     if base.start >= now:
         raise BacktestError("--from is in the future; there is no history to replay yet")
     options = BacktestOptions(
@@ -234,13 +232,14 @@ def _load(
     # Warmup terpanjang dari semua kombinasi: satu muatan data cukup untuk setiap run.
     widest = max(setup.variants, key=lambda v: v.strategy.spec.lookback).strategy
     market = source or cast("BacktestSource", command.public_source(setup.config))
-    cache, note = command.open_cache(setup.paths)
-    hub = command.open_hub(market)
+    proxy = command.open_proxy(setup.config, base.price_proxy)
+    cache, note = command.open_cache(setup.paths, proxy)
+    hub = None if proxy is not None else command.open_hub(market)
     try:
-        data = command.load_data(cache, market, widest, options, hub)
+        data = command.load_data(cache, market, widest, options, hub, proxy=proxy)
     except (MarketDataError, LookupError, ValueError) as exc:
         raise BacktestError(f"market data unavailable: {exc}") from None
     finally:
         cache.close()
-    notes = "; ".join(n for n in (note, command.source_note(hub)) if n)
-    return data, options, notes
+    notes = "; ".join(n for n in (note, *command.source_notes(hub, proxy)) if n)
+    return data, options, notes, proxy
