@@ -139,6 +139,10 @@ Parity: tes memastikan hasil dari hub sama dengan hasil dari API untuk data yang
 teks desimal DuckDB `DECIMAL(38,18)` punya nol di belakang, hub 8 desimal). Hub rusak/tak terbaca =
 jatuh ke jalur lama, bukan gagal.
 
+Perps: `--price-proxy binance-spot` (opsi eksplisit backtest) memakai `BASE/USDT` hub sebagai harga
+`BASE/USDC:USDC` untuk semua seri; di jalur ini hub yang tidak menutupi rentang = GAGAL, bukan
+jatuh ke jalur lama. Funding dan basis tidak disimulasikan (lihat `docs/backtest.md`).
+
 ## Dashboard
 
 - Layar `DATA` (CMD `DATA`, `g d`, `/data`): ringkasan dan tabel seri x timeframe (dari, sampai,

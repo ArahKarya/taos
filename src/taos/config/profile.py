@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -23,6 +24,8 @@ TAOS_HOME_ENV = "TAOS_HOME"
 _PROFILE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 _PRIVATE_DIR = 0o700
 _PRIVATE_FILE = 0o600
+# Tulis-grup atau bit dunia apa pun = bukan privat; baca/masuk grup (0750, 2750) boleh.
+_NOT_PRIVATE = stat.S_IWGRP | stat.S_IRWXO
 
 
 class ProfileError(Exception):
@@ -162,9 +165,36 @@ def _ensure_hub_dirs() -> None:
             folder.mkdir(mode=_PRIVATE_DIR)
 
 
+def _current_uid() -> int:
+    return os.geteuid()
+
+
 def _make_private_dir(path: Path) -> None:
-    path.mkdir(mode=_PRIVATE_DIR, parents=True, exist_ok=True)
-    path.chmod(_PRIVATE_DIR)
+    """Folder baru: 0700. Folder yang SUDAH ada dan cukup privat (milik user ini, tanpa tulis-grup
+    dan tanpa bit dunia) dibiarkan: provisi Pi memasang 0750 bergrup taos-ui supaya dashboard
+    (taos-dash) bisa membaca; `taos init` yang mengencangkannya ke 0700 membuat dashboard 503.
+    Folder yang terbuka untuk dunia, bisa ditulis grup, atau tak bisa dipakai pemiliknya tetap
+    dijadikan 0700 (tidak pernah melonggarkan); folder milik user lain ditolak, bukan di-chmod."""
+    try:
+        path.mkdir(mode=_PRIVATE_DIR, parents=True)
+    except FileExistsError:
+        _check_existing_dir(path)
+        return
+    path.chmod(_PRIVATE_DIR)  # mkdir tunduk pada umask; pastikan persis 0700
+
+
+def _check_existing_dir(path: Path) -> None:
+    info = path.stat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise ProfileError(f"{path} exists and is not a directory")
+    if info.st_uid != _current_uid():
+        raise ProfileError(
+            f"{path} is owned by uid {info.st_uid}, not the current user; run taos as its owner"
+        )
+    mode = stat.S_IMODE(info.st_mode)
+    # Pemilik tanpa rwx (mis. 0500) juga diperbaiki ke 0700: hanya mengencangkan/memulihkan.
+    if mode & _NOT_PRIVATE or mode & stat.S_IRWXU != stat.S_IRWXU:
+        path.chmod(_PRIVATE_DIR)
 
 
 def _write_private(path: Path, text: str) -> None:

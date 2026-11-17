@@ -217,3 +217,51 @@ def test_failed_swap_restores_previous_profile(
 
     assert "999" in paths.config.read_text(encoding="utf-8")
     assert list((taos_home / "profiles").iterdir()) == [paths.root]
+
+
+def _shared_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int) -> Path:
+    """TAOS_HOME yang sudah disiapkan sebelumnya (mis. provisi Pi: 0750 bergrup taos-ui)."""
+    home = tmp_path / "shared"
+    (home / "profiles").mkdir(parents=True)
+    home.chmod(mode)
+    (home / "profiles").chmod(mode)
+    monkeypatch.setenv("TAOS_HOME", str(home))
+    return home
+
+
+def test_init_keeps_mode_of_a_provisioned_shared_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bug Pi: `taos init` mengencangkan /var/lib/taos(/profiles) 0750 -> 0700; dashboard 503."""
+    home = _shared_home(tmp_path, monkeypatch, 0o750)
+
+    init_profile("demo")
+
+    assert _mode(home) == 0o750
+    assert _mode(home / "profiles") == 0o750
+    assert _mode(home / "profiles" / "demo") == 0o700  # folder BARU tetap privat
+
+
+@pytest.mark.parametrize("mode", [0o755, 0o751, 0o770, 0o777, 0o550, 0o500])
+def test_init_still_fixes_world_group_writable_or_unusable_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    home = _shared_home(tmp_path, monkeypatch, mode)
+
+    init_profile("demo")
+
+    assert _mode(home) == 0o700
+    assert _mode(home / "profiles") == 0o700
+
+
+def test_init_refuses_home_owned_by_another_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = _shared_home(tmp_path, monkeypatch, 0o750)
+    stranger = os.geteuid() + 1
+    monkeypatch.setattr(profile, "_current_uid", lambda: stranger)
+
+    with pytest.raises(ProfileError, match="owned by"):
+        init_profile("demo")
+    assert _mode(home) == 0o750
+    assert not (home / "profiles" / "demo").exists()

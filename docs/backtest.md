@@ -63,6 +63,40 @@ DuckDB + REST seperti sebelumnya. Hasil (teks dan `notes` di JSON) selalu menyeb
 `data source: local Data Hub, real market history (...)` atau `data source: exchange public API
 (market cache)`. Profil testnet memakai riwayat pasar nyata (mainnet) juga di jalur hub.
 
+### Proxy harga perps: `--price-proxy binance-spot`
+
+Hyperliquid hanya menyimpan ~5000 candle per interval, jadi backtest perps multi-tahun tidak punya
+harga maupun ATR 1h: R12 (jarak likuidasi) menolak setiap order (`R12: liquidation distance cannot
+be valued (no price/ATR)`) dan jendela walk-forward dilewati. Untuk menguji strategi dua arah
+(`sides: both`) di 2021–2026, `run`, `sweep`, dan `walkforward` menerima opsi eksplisit:
+
+```bash
+taos backtest walkforward ema-trend-perps-4h --profile hl-perps-paper \
+  --from 2021-01-01 --to 2026-01-01 --train 90d --test 30d --price-proxy binance-spot [--json]
+```
+
+- **Hanya bila diminta.** Tanpa opsi ini perilaku tidak berubah (riwayat dari venue perps). Hanya
+  untuk profil yang venue paper-nya `market: perp`; profil spot ditolak. Hanya backtest: `taos run`,
+  chart, dan dashboard tidak tersentuh.
+- Simbol perps `BASE/QUOTE:SETTLE` (mis. `BTC/USDC:USDC`) dihargai dari `BASE/USDT` Binance spot di
+  Data Hub lokal untuk SEMUA seri yang dibutuhkan mesin: timeframe strategi dan ATR 1h (R12/R18/R19).
+  Basis berskala (`kPEPE` = 1000 PEPE) ditolak karena harga spot-nya salah skala.
+- **Tanpa cadangan.** Bila hub tidak menutupi penuh rentang (termasuk warmup) satu seri saja, run
+  gagal dengan pesan yang menyebut seri dan perintah `taos data backfill --symbol BTC/USDT
+  --timeframe 1h --since ...`. Tidak pernah jatuh ke API bursa, dan satu run tidak pernah mencampur
+  sumber. Cache `market.duckdb` tidak dibaca maupun ditulis.
+- Aturan pasar (tick, lot, notional minimum) tetap diambil dari venue perps.
+- Laporan teks mencetak baris `PRICE PROXY: ...` tepat di bawah judul (juga sebagai `Note:`), JSON
+  memuat blok `price_proxy` (`source`, `series` perps <- spot per timeframe, `funding_simulated:
+  false`, `basis_simulated: false`, `note`) dan catatan yang sama di `notes` (run).
+- **Batas yang harus dipahami:** basis perps vs spot dan funding TIDAK disimulasikan (funding di
+  backtest memang selalu 0). Strategi yang lama memegang posisi, terutama short saat funding
+  negatif atau long saat funding tinggi, bisa jauh berbeda di perps sungguhan. Wick/likuidasi
+  mengikuti spot Binance, bukan mark price Hyperliquid. Baca hasilnya sebagai uji ide arah harga,
+  bukan perkiraan PnL perps.
+- Registri percobaan (`strategy_trials`) tidak membedakan sumber data: run proxy dihitung sebagai
+  percobaan strategi yang sama seperti run dengan riwayat perps (jumlah percobaan DSR ikut naik).
+
 ## Cara kerja walk-forward
 
 0. `--from` harus sejajar dengan candle timeframe strategi; kalau tidak, perintah menolak dan
