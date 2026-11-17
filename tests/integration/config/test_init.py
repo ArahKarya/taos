@@ -242,8 +242,8 @@ def test_init_keeps_mode_of_a_provisioned_shared_home(
     assert _mode(home / "profiles" / "demo") == 0o700  # folder BARU tetap privat
 
 
-@pytest.mark.parametrize("mode", [0o755, 0o751, 0o770, 0o777])
-def test_init_still_tightens_world_or_group_writable_home(
+@pytest.mark.parametrize("mode", [0o755, 0o751, 0o770, 0o777, 0o550, 0o500])
+def test_init_still_fixes_world_group_writable_or_unusable_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
 ) -> None:
     home = _shared_home(tmp_path, monkeypatch, mode)

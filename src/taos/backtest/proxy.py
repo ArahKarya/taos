@@ -71,9 +71,9 @@ class SpotProxy:
         if rows is None:
             raise BacktestError(
                 f"--price-proxy {PROXY_BINANCE_SPOT}: Data Hub does not cover {spot} {timeframe}"
-                f" from {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC (no fallback to the"
-                f" exchange); run: taos data backfill --symbol {spot} --timeframe {timeframe}"
-                f" --since {start:%Y-%m-%d}"
+                f" from {start:%Y-%m-%d %H:%M} to {end:%Y-%m-%d %H:%M} UTC (missing, stale or"
+                f" unreadable; no fallback to the exchange); run: taos data backfill"
+                f" --symbol {spot} --timeframe {timeframe} --since {start:%Y-%m-%d}"
             )
         if (symbol, spot, timeframe) not in self._series:
             self._series.append((symbol, spot, timeframe))

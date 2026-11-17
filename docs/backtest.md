@@ -94,6 +94,8 @@ taos backtest walkforward ema-trend-perps-4h --profile hl-perps-paper \
   negatif atau long saat funding tinggi, bisa jauh berbeda di perps sungguhan. Wick/likuidasi
   mengikuti spot Binance, bukan mark price Hyperliquid. Baca hasilnya sebagai uji ide arah harga,
   bukan perkiraan PnL perps.
+- Registri percobaan (`strategy_trials`) tidak membedakan sumber data: run proxy dihitung sebagai
+  percobaan strategi yang sama seperti run dengan riwayat perps (jumlah percobaan DSR ikut naik).
 
 ## Cara kerja walk-forward
 

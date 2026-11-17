@@ -173,8 +173,8 @@ def _make_private_dir(path: Path) -> None:
     """Folder baru: 0700. Folder yang SUDAH ada dan cukup privat (milik user ini, tanpa tulis-grup
     dan tanpa bit dunia) dibiarkan: provisi Pi memasang 0750 bergrup taos-ui supaya dashboard
     (taos-dash) bisa membaca; `taos init` yang mengencangkannya ke 0700 membuat dashboard 503.
-    Folder yang terbuka untuk dunia atau bisa ditulis grup tetap dikencangkan (tidak pernah
-    melonggarkan); folder milik user lain ditolak, bukan di-chmod."""
+    Folder yang terbuka untuk dunia, bisa ditulis grup, atau tak bisa dipakai pemiliknya tetap
+    dijadikan 0700 (tidak pernah melonggarkan); folder milik user lain ditolak, bukan di-chmod."""
     try:
         path.mkdir(mode=_PRIVATE_DIR, parents=True)
     except FileExistsError:
@@ -191,7 +191,9 @@ def _check_existing_dir(path: Path) -> None:
         raise ProfileError(
             f"{path} is owned by uid {info.st_uid}, not the current user; run taos as its owner"
         )
-    if stat.S_IMODE(info.st_mode) & _NOT_PRIVATE:
+    mode = stat.S_IMODE(info.st_mode)
+    # Pemilik tanpa rwx (mis. 0500) juga diperbaiki ke 0700: hanya mengencangkan/memulihkan.
+    if mode & _NOT_PRIVATE or mode & stat.S_IRWXU != stat.S_IRWXU:
         path.chmod(_PRIVATE_DIR)
 
 
