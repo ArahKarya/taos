@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>TAOS — Arsitektur dan Sistem</title>
+<style>
+@page { size: A4; margin: 18mm 16mm 18mm 16mm;
+  @bottom-right { content: counter(page); font: 9pt sans-serif; color: #888; } }
+:root { --ink:#1c2230; --muted:#5b6475; --line:#d5dae3; --accent:#0f6e5a; --accent-bg:#e8f4f0; --warn:#a2410f; --warn-bg:#fbefe7; --code-bg:#f3f5f8; }
+* { box-sizing: border-box; }
+html { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; color: var(--ink); background:#fff; font-size: 10pt; line-height: 1.5; margin: 0; }
+h1 { font-size: 26pt; margin: 0 0 6px; letter-spacing: -0.5px; }
+h2 { font-size: 15pt; margin: 26px 0 8px; padding-bottom: 4px; border-bottom: 2px solid var(--accent); break-after: avoid; }
+h3 { font-size: 11.5pt; margin: 16px 0 6px; break-after: avoid; }
+p { margin: 6px 0; }
+ul, ol { margin: 6px 0; padding-left: 20px; }
+li { margin: 2px 0; }
+code, pre { font-family: "JetBrains Mono", Menlo, Consolas, monospace; font-size: 8.6pt; }
+code { background: var(--code-bg); padding: 1px 4px; border-radius: 3px; }
+pre { background: var(--code-bg); padding: 9px 11px; border-radius: 5px; border: 1px solid var(--line); white-space: pre-wrap; break-inside: avoid; margin: 8px 0; }
+pre code { background: none; padding: 0; }
+table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 8.9pt; break-inside: auto; }
+th, td { border: 1px solid var(--line); padding: 4px 6px; text-align: left; vertical-align: top; }
+th { background: #eef1f5; font-weight: 600; }
+tr { break-inside: avoid; }
+.cover { height: 250mm; display: flex; flex-direction: column; justify-content: space-between; break-after: page; }
+.cover .tag { color: var(--accent); font-weight: 700; letter-spacing: 2px; font-size: 10pt; }
+.cover .sub { font-size: 13pt; color: var(--muted); max-width: 150mm; }
+.cover .meta td { border: none; padding: 2px 12px 2px 0; font-size: 10pt; }
+.cover .meta td:first-child { color: var(--muted); }
+.principle { border-left: 4px solid var(--accent); background: var(--accent-bg); padding: 10px 14px; margin: 12px 0; font-size: 11pt; }
+.note { border-left: 4px solid var(--warn); background: var(--warn-bg); padding: 8px 12px; margin: 10px 0; }
+.toc ol { columns: 2; column-gap: 24px; font-size: 10pt; }
+figure { margin: 12px 0; break-inside: avoid; }
+figure svg { width: 100%; height: auto; display: block; }
+figcaption { font-size: 8.8pt; color: var(--muted); margin-top: 4px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: 8px 11px; break-inside: avoid; }
+.card h4 { margin: 0 0 4px; font-size: 10pt; }
+.small { font-size: 8.8pt; color: var(--muted); }
+.pb { break-before: page; }
+</style>
+</head>
+<body>
+
+<!-- ================= COVER ================= -->
+<section class="cover">
+  <div>
+    <div class="tag">DOKUMEN TEKNIS · UNTUK KOLABORATOR</div>
+    <h1 style="margin-top:40mm">TAOS</h1>
+    <div style="font-size:18pt;font-weight:300;margin-bottom:14px">Trading Agent Operating System</div>
+    <p class="sub">Arsitektur, komponen, alur data, keamanan, operasi, dan cara ikut mengembangkan
+    framework Python untuk agent LLM yang men-trading aset crypto, dengan Risk Engine deterministik
+    yang tidak bisa dilewati agent.</p>
+  </div>
+  <div>
+    <div class="principle"><b>LLM mengusulkan, kode deterministik memutuskan.</b><br>
+    Agent tidak pernah memanggil API exchange langsung. Setiap order wajib lolos Risk Engine
+    (R1–R19) dan OMS, dan setiap posisi wajib dilindungi stop-loss yang dijalankan venue atau kode.</div>
+    <table class="meta">
+      <tr><td>Versi dokumen</td><td>1.0 — 3 Desember 2026</td></tr>
+      <tr><td>Basis kode</td><td><code>main</code> @ <code>0c1a8e8</code> (setelah PR #172)</td></tr>
+      <tr><td>Repo</td><td><code>github.com/ArahKarya/taos</code> (privat, minta akses ke pemilik)</td></tr>
+      <tr><td>Bahasa</td><td>Python ≥ 3.12 (backend) · TypeScript/React 19 (dashboard)</td></tr>
+      <tr><td>Status operasi</td><td>Seluruh layanan di Pi sedang dimatikan; data dan kode tetap tersimpan</td></tr>
+    </table>
+  </div>
+</section>
+
+<!-- ================= TOC ================= -->
+<section class="toc">
+<h2>Daftar isi</h2>
+<ol>
+  <li>Ringkasan dan tujuan</li>
+  <li>Prinsip desain</li>
+  <li>Arsitektur tingkat tinggi</li>
+  <li>Jalur order: dari ide ke pasar</li>
+  <li>Risk Engine R1–R19</li>
+  <li>OMS, stop guardian, dan rekonsiliasi</li>
+  <li>Peta modul</li>
+  <li>Venue dan mode rilis</li>
+  <li>Agent core dan LLM</li>
+  <li>Strategi (skill) komposabel</li>
+  <li>Backtest, walk-forward, dan anti-overfitting</li>
+  <li>Data Hub</li>
+  <li>Autopilot (A1)</li>
+  <li>Antarmuka: CLI, Telegram, dashboard web</li>
+  <li>Penyimpanan dan konfigurasi</li>
+  <li>Keamanan</li>
+  <li>Deploy dan operasi</li>
+  <li>Cara ikut mengembangkan</li>
+  <li>Status, hasil riset, dan pekerjaan terbuka</li>
+  <li>Glosarium</li>
+</ol>
+</section>
+
+<!-- ================= 1 ================= -->
+<h2>1. Ringkasan dan tujuan</h2>
+<p>TAOS adalah framework Python untuk menjalankan <b>agent AI (LLM) yang men-trading aset crypto
+secara otonom</b>, baik di exchange terpusat (CEX, saat ini Binance spot), perpetual futures
+(Hyperliquid), maupun DEX on-chain (Solana/Jupiter, EVM Base/Uniswap v3 untuk paper).</p>
+<p>Arsitektur agent-nya (loop giliran, tool, memori, skill, sub-agent, penjadwal, gateway pesan)
+dibangun ulang secara <b>clean-room</b> dari pola desain Hermes Agent (Nous Research), lalu
+dikhususkan untuk trading. Repo TAOS tidak memuat satu baris pun kode Hermes.</p>
+
+<h3>Tujuan v1</h3>
+<table>
+<tr><th style="width:8%">ID</th><th>Tujuan</th></tr>
+<tr><td>G1</td><td>Agent bisa menganalisis pasar dan mengeksekusi trade end-to-end secara otonom, di paper maupun live.</td></tr>
+<tr><td>G2</td><td>Tidak ada order yang mencapai venue tanpa lolos Risk Engine. Dibuktikan lewat test dan desain: hanya ada satu jalur kode.</td></tr>
+<tr><td>G3</td><td>Setiap order bisa dilacak ke sesi agent, pesan, dan alasan LLM yang menghasilkannya.</td></tr>
+<tr><td>G4</td><td>Operator bisa menghentikan semua trading dalam ≤ 5 detik dari Telegram atau CLI.</td></tr>
+<tr><td>G5</td><td>Berjalan 24/7 sebagai daemon dan pulih setelah restart tanpa order ganda.</td></tr>
+<tr><td>G6</td><td>Strategi berupa playbook teks (skill) yang bisa ditambah tanpa mengubah kode inti.</td></tr>
+<tr><td>G7</td><td>Biaya LLM terukur per strategi dan bisa dibandingkan dengan PnL.</td></tr>
+<tr><td>G8</td><td>Tidak ada posisi tanpa stop-loss lebih lama dari 10 detik.</td></tr>
+</table>
+
+<h3>Non-tujuan</h3>
+<ul>
+  <li>Bukan platform multi-user atau SaaS; penggunanya satu operator.</li>
+  <li>Bukan high-frequency trading; latensi keputusan dalam detik sampai menit.</li>
+  <li>Tidak ada jaminan profit, tidak mengelola uang orang lain, tidak melatih model sendiri.</li>
+</ul>
+
+<h3>Skala kode saat ini</h3>
+<table>
+<tr><th>Bagian</th><th>Ukuran</th></tr>
+<tr><td>Backend Python <code>src/taos</code></td><td>± 78.500 baris di 33 paket</td></tr>
+<tr><td>Test <code>tests/</code></td><td>520 berkas, ± 6.700 test (unit, integrasi, acceptance, arsitektur)</td></tr>
+<tr><td>Dashboard <code>web/</code></td><td>React 19 + Vite + Tailwind 4 + TanStack Query + lightweight-charts</td></tr>
+<tr><td>Dokumentasi <code>docs/</code></td><td>PRD v0.3, log keputusan B1–B66, 19 spesifikasi fase, runbook Pi</td></tr>
+</table>
+
+<!-- ================= 2 ================= -->
+<h2>2. Prinsip desain</h2>
+<ol>
+  <li><b>LLM mengusulkan, kode memutuskan.</b> Satu-satunya jalan ke pasar adalah
+  <code>OrderIntent → RiskEngine → OMS → Venue</code>. Risk Engine adalah kode biasa, bukan LLM,
+  sehingga tidak bisa dibujuk (termasuk lewat prompt injection dari teks berita).</li>
+  <li><b>Batas risiko tidak bisa disentuh agent.</b> Tidak ada tool yang mengubah batas risiko,
+  allowlist, kill switch, kunci, atau config. Aksinya memang tidak ada, bukan sekadar dilarang di prompt.</li>
+  <li><b>Fail-closed.</b> Data basi, venue error, saldo tidak cocok, atau timeout di jalur risiko
+  berarti order ditolak.</li>
+  <li><b>Uang = <code>Decimal</code>.</b> <code>float</code> dilarang untuk harga, qty, dan nilai uang
+  (dicek test arsitektur). Di DB disimpan sebagai <code>TEXT</code>.</li>
+  <li><b>Paper dan live memakai jalur kode yang sama.</b> Yang berbeda hanya adapter venue, sehingga
+  hasil paper representatif.</li>
+  <li><b>Setiap posisi punya stop.</b> Stop native di venue, atau stop guardian di daemon untuk venue
+  yang tidak punya stop native, dengan batas ukuran order lebih ketat.</li>
+  <li><b>Inti kecil.</b> Strategi berupa skill/playbook, venue berupa plugin.</li>
+  <li><b>Rahasia</b> hanya di <code>.env</code> profil (izin 600), tidak pernah muncul di log, error,
+  hasil tool, atau prompt.</li>
+</ol>
+
+<!-- ================= 3 ================= -->
+<h2 class="pb">3. Arsitektur tingkat tinggi</h2>
+<p>Semua logika berjalan di satu proses daemon per profil (<code>taos run</code>). CLI, Telegram,
+dan dashboard web adalah klien tipis yang berbicara ke daemon lewat RPC Unix socket atau membaca
+journal.</p>
+
+<figure>
+<svg viewBox="0 0 760 560" role="img" aria-label="Arsitektur TAOS: klien tipis di atas, daemon berisi scheduler, agent core, tool registry, Risk Engine, OMS, venue adapter, dan penyimpanan">
+  <defs>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c2230"/></marker>
+    <marker id="arg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#0f6e5a"/></marker>
+  </defs>
+  <g font-family="Helvetica, Arial, sans-serif" font-size="12" fill="#1c2230">
+  <!-- clients -->
+  <rect x="20" y="10" width="720" height="60" rx="8" fill="#f3f5f8" stroke="#9aa3b2"/>
+  <text x="34" y="30" font-weight="700" font-size="11" fill="#5b6475">KLIEN TIPIS</text>
+  <rect x="60" y="36" width="150" height="26" rx="5" fill="#fff" stroke="#9aa3b2"/><text x="135" y="53" text-anchor="middle">taos CLI</text>
+  <rect x="305" y="36" width="150" height="26" rx="5" fill="#fff" stroke="#9aa3b2"/><text x="380" y="53" text-anchor="middle">Telegram bot</text>
+  <rect x="550" y="36" width="150" height="26" rx="5" fill="#fff" stroke="#9aa3b2"/><text x="625" y="53" text-anchor="middle">Dashboard web (SPA)</text>
+  <line x1="380" y1="70" x2="380" y2="96" stroke="#1c2230" marker-end="url(#ar)"/>
+  <text x="388" y="88" font-size="10.5" fill="#5b6475">RPC Unix socket · HTTP API dashboard</text>
+
+  <!-- daemon -->
+  <rect x="20" y="100" width="720" height="450" rx="10" fill="none" stroke="#1c2230" stroke-width="1.5"/>
+  <text x="34" y="120" font-weight="700" font-size="11" fill="#5b6475">DAEMON PER PROFIL (taos run) · systemd taos-run@&lt;profil&gt;</text>
+
+  <rect x="40" y="132" width="160" height="44" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="120" y="150" text-anchor="middle" font-weight="600">Scheduler</text><text x="120" y="166" text-anchor="middle" font-size="10.5" fill="#5b6475">job · mode monitor · ledger</text>
+  <rect x="220" y="132" width="160" height="44" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="300" y="150" text-anchor="middle" font-weight="600">Autopilot A1</text><text x="300" y="166" text-anchor="middle" font-size="10.5" fill="#5b6475">kelola strategi, dipagari</text>
+  <rect x="400" y="132" width="160" height="44" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="480" y="150" text-anchor="middle" font-weight="600">Pipeline board</text><text x="480" y="166" text-anchor="middle" font-size="10.5" fill="#5b6475">DAG multi-agent, usulan</text>
+  <rect x="580" y="132" width="140" height="44" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="650" y="150" text-anchor="middle" font-weight="600">Gateway</text><text x="650" y="166" text-anchor="middle" font-size="10.5" fill="#5b6475">Telegram · webhook</text>
+
+  <!-- strategy runner and agent -->
+  <rect x="40" y="200" width="250" height="96" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="165" y="220" text-anchor="middle" font-weight="600">Strategy runner (skills)</text>
+  <text x="165" y="238" text-anchor="middle" font-size="10.5" fill="#5b6475">sinyal · regime · stop · sizing</text>
+  <text x="165" y="254" text-anchor="middle" font-size="10.5" fill="#5b6475">decision_mode: script /</text>
+  <text x="165" y="270" text-anchor="middle" font-size="10.5" fill="#5b6475">llm_filter / llm_full</text>
+
+  <rect x="320" y="200" width="250" height="96" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="445" y="220" text-anchor="middle" font-weight="600">Agent core</text>
+  <text x="445" y="238" text-anchor="middle" font-size="10.5" fill="#5b6475">turn loop · prompt beku · kompresi</text>
+  <text x="445" y="254" text-anchor="middle" font-size="10.5" fill="#5b6475">memori · sub-agent analis (read-only)</text>
+  <text x="445" y="270" text-anchor="middle" font-size="10.5" fill="#5b6475">LLM: Anthropic / OpenAI-compatible</text>
+
+  <rect x="600" y="200" width="120" height="96" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="660" y="220" text-anchor="middle" font-weight="600">Tool registry</text>
+  <text x="660" y="240" text-anchor="middle" font-size="10.5" fill="#5b6475">market · journal</text>
+  <text x="660" y="256" text-anchor="middle" font-size="10.5" fill="#5b6475">research (untrusted)</text>
+  <text x="660" y="272" text-anchor="middle" font-size="10.5" fill="#5b6475">propose_order</text>
+
+  <line x1="570" y1="248" x2="598" y2="248" stroke="#1c2230" marker-end="url(#ar)"/>
+  <line x1="120" y1="176" x2="120" y2="198" stroke="#1c2230" marker-end="url(#ar)"/>
+  <!-- intents down -->
+  <line x1="165" y1="296" x2="300" y2="330" stroke="#0f6e5a" stroke-width="1.6" marker-end="url(#arg)"/>
+  <line x1="660" y1="296" x2="470" y2="330" stroke="#0f6e5a" stroke-width="1.6" marker-end="url(#arg)"/>
+  <text x="190" y="322" font-size="10.5" fill="#0f6e5a">OrderIntent</text>
+  <text x="590" y="322" font-size="10.5" fill="#0f6e5a">OrderIntent</text>
+
+  <!-- risk -->
+  <rect x="200" y="332" width="380" height="44" rx="6" fill="#e8f4f0" stroke="#0f6e5a" stroke-width="2"/>
+  <text x="390" y="351" text-anchor="middle" font-weight="700" fill="#0f6e5a">RISK ENGINE (deterministik, R1–R19)</text>
+  <text x="390" y="367" text-anchor="middle" font-size="10.5" fill="#0f6e5a">tidak mengimpor llm/ · fail-closed · lock atomik per profil</text>
+  <line x1="390" y1="376" x2="390" y2="396" stroke="#0f6e5a" stroke-width="1.6" marker-end="url(#arg)"/>
+  <rect x="200" y="398" width="380" height="40" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="390" y="416" text-anchor="middle" font-weight="600">OMS + stop guardian + rekonsiliasi</text>
+  <text x="390" y="431" text-anchor="middle" font-size="10.5" fill="#5b6475">state machine order · client_order_id idempoten</text>
+  <line x1="390" y1="438" x2="390" y2="456" stroke="#1c2230" marker-end="url(#ar)"/>
+  <rect x="40" y="458" width="680" height="34" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="380" y="480" text-anchor="middle">Venue adapters: paper · paper_perp · paper_dex · shadow · binance · hyperliquid · solana_dex</text>
+
+  <!-- side: market data & storage -->
+  <rect x="40" y="332" width="140" height="106" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="110" y="352" text-anchor="middle" font-weight="600">Market data</text>
+  <text x="110" y="370" text-anchor="middle" font-size="10.5" fill="#5b6475">REST/WS feed</text>
+  <text x="110" y="385" text-anchor="middle" font-size="10.5" fill="#5b6475">cache OHLCV, ATR</text>
+  <text x="110" y="400" text-anchor="middle" font-size="10.5" fill="#5b6475">deteksi data basi</text>
+  <text x="110" y="415" text-anchor="middle" font-size="10.5" fill="#5b6475">+ Data Hub parquet</text>
+
+  <rect x="600" y="332" width="120" height="106" rx="6" fill="#fff" stroke="#9aa3b2"/>
+  <text x="660" y="352" text-anchor="middle" font-weight="600">Penyimpanan</text>
+  <text x="660" y="370" text-anchor="middle" font-size="10.5" fill="#5b6475">trades.db (journal)</text>
+  <text x="660" y="385" text-anchor="middle" font-size="10.5" fill="#5b6475">state.db</text>
+  <text x="660" y="400" text-anchor="middle" font-size="10.5" fill="#5b6475">SQLite WAL</text>
+  <text x="660" y="415" text-anchor="middle" font-size="10.5" fill="#5b6475">logs redaksi</text>
+  <line x1="580" y1="418" x2="598" y2="418" stroke="#1c2230" marker-end="url(#ar)"/>
+  <text x="560" y="452" font-size="10" fill="#5b6475" text-anchor="end"></text>
+
+  <rect x="40" y="504" width="680" height="34" rx="6" fill="#fbefe7" stroke="#a2410f"/>
+  <text x="380" y="526" text-anchor="middle" fill="#a2410f">Proses terpisah: signer Solana (kunci wallet, allowlist kontrak, batas nilai) · dashboard (user OS terpisah)</text>
+  </g>
+</svg>
+<figcaption>Gambar 1. Semua usulan order, baik dari strategi berbasis skrip maupun dari agent LLM, masuk ke satu Risk Engine lalu OMS sebelum menyentuh venue. Penandatanganan transaksi DEX dan dashboard berjalan di proses terpisah dengan hak akses sendiri.</figcaption>
+</figure>
+
+<h3>Komponen utama dalam satu kalimat</h3>
+<table>
+<tr><th style="width:22%">Komponen</th><th>Peran</th></tr>
+<tr><td>Scheduler</td><td>Menjalankan job (scan strategi, rekonsiliasi 60 dtk, laporan, Data Hub, autopilot) dengan ledger eksekusi at-most-once.</td></tr>
+<tr><td>Strategy runner</td><td>Mengevaluasi strategi aktif per candle tertutup dan menghasilkan <code>OrderIntent</code>.</td></tr>
+<tr><td>Agent core</td><td>Loop giliran LLM dengan tool, persist-before-execute, kompresi konteks, sub-agent analis tanpa tool order.</td></tr>
+<tr><td>Risk Engine</td><td>19 pemeriksaan deterministik; satu gagal berarti order ditolak dan dicatat.</td></tr>
+<tr><td>OMS</td><td>Siklus hidup order, idempotensi, pemasangan stop proteksi, rekonsiliasi dengan venue.</td></tr>
+<tr><td>Venue adapter</td><td>Antarmuka seragam (<code>balances, positions, open_orders, place, cancel, fetch_fills</code>) per exchange.</td></tr>
+<tr><td>Journal</td><td>SQLite: sinyal, intent, keputusan risk, order, fill, posisi, snapshot PnL, biaya LLM.</td></tr>
+<tr><td>Gateway</td><td>Telegram (alert, <code>/status</code>, <code>/kill</code>, <code>/panic</code>, <code>/resume</code>, <code>/trade_review</code>, <code>/market_regime</code>) dan webhook.</td></tr>
+<tr><td>Dashboard</td><td>Ruang kendali web: status, strategi, chart, backtest, Data Hub, monitor live; aksi lewat executor yang diaudit.</td></tr>
+</table>
+
+<!-- ================= 4 ================= -->
+<h2 class="pb">4. Jalur order: dari ide ke pasar</h2>
+<figure>
+<svg viewBox="0 0 760 250" role="img" aria-label="Alur satu order: sinyal, intent, Risk Engine, OMS, venue, fill, stop proteksi, journal">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1c2230"/></marker>
+  <marker id="a2r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#a2410f"/></marker></defs>
+  <g font-family="Helvetica, Arial, sans-serif" font-size="11.5" fill="#1c2230">
+  <rect x="10" y="40" width="110" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="65" y="62" text-anchor="middle" font-weight="600">Sinyal</text><text x="65" y="78" text-anchor="middle" font-size="10" fill="#5b6475">candle tertutup</text>
+  <rect x="160" y="40" width="110" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="215" y="62" text-anchor="middle" font-weight="600">OrderIntent</text><text x="215" y="78" text-anchor="middle" font-size="10" fill="#5b6475">+ attached_stop_loss</text>
+  <rect x="310" y="40" width="120" height="50" rx="6" fill="#e8f4f0" stroke="#0f6e5a" stroke-width="2"/><text x="370" y="62" text-anchor="middle" font-weight="700" fill="#0f6e5a">Risk Engine</text><text x="370" y="78" text-anchor="middle" font-size="10" fill="#0f6e5a">R1 … R19</text>
+  <rect x="470" y="40" width="110" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="525" y="62" text-anchor="middle" font-weight="600">OMS</text><text x="525" y="78" text-anchor="middle" font-size="10" fill="#5b6475">submit idempoten</text>
+  <rect x="620" y="40" width="120" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="680" y="62" text-anchor="middle" font-weight="600">Venue</text><text x="680" y="78" text-anchor="middle" font-size="10" fill="#5b6475">exchange / paper</text>
+  <line x1="120" y1="65" x2="158" y2="65" stroke="#1c2230" marker-end="url(#a2)"/>
+  <line x1="270" y1="65" x2="308" y2="65" stroke="#1c2230" marker-end="url(#a2)"/>
+  <line x1="430" y1="65" x2="468" y2="65" stroke="#1c2230" marker-end="url(#a2)"/><text x="449" y="57" text-anchor="middle" font-size="9.5" fill="#0f6e5a">lolos</text>
+  <line x1="580" y1="65" x2="618" y2="65" stroke="#1c2230" marker-end="url(#a2)"/>
+  <!-- reject -->
+  <line x1="370" y1="90" x2="370" y2="138" stroke="#a2410f" marker-end="url(#a2r)"/>
+  <rect x="300" y="140" width="140" height="40" rx="6" fill="#fbefe7" stroke="#a2410f"/><text x="370" y="158" text-anchor="middle" fill="#a2410f" font-weight="600">Ditolak + dicatat</text><text x="370" y="172" text-anchor="middle" font-size="10" fill="#a2410f">policy → hitung kill switch</text>
+  <!-- fill back -->
+  <path d="M680,90 L680,160 L580,160" fill="none" stroke="#1c2230" marker-end="url(#a2)"/><text x="690" y="130" font-size="10" fill="#5b6475">fill</text>
+  <rect x="470" y="140" width="110" height="40" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="525" y="158" text-anchor="middle" font-weight="600">Stop proteksi</text><text x="525" y="172" text-anchor="middle" font-size="10" fill="#5b6475">native / guardian</text>
+  <line x1="525" y1="180" x2="525" y2="208" stroke="#1c2230" marker-end="url(#a2)"/>
+  <rect x="440" y="210" width="170" height="32" rx="6" fill="#f3f5f8" stroke="#9aa3b2"/><text x="525" y="230" text-anchor="middle">Journal (trades.db) + notifikasi</text>
+  </g>
+</svg>
+<figcaption>Gambar 2. Order pembuka posisi wajib membawa stop-loss (R18). Setelah fill, OMS memasang stop proteksi segera; bila gagal, OMS mencoba ulang lalu menutup posisi. Selama jeda itu stop guardian mengawasi harga.</figcaption>
+</figure>
+
+<h3>Siapa yang boleh membuat OrderIntent</h3>
+<ul>
+  <li><b>Strategi <code>script</code></b>: sinyal, stop, dan sizing dihitung kode; tanpa LLM, biaya nol, bisa di-backtest penuh.</li>
+  <li><b>Strategi <code>llm_filter</code></b>: kode membuat usulan, LLM hanya boleh menyetujui, menolak, mengecilkan, atau mengetatkan stop.</li>
+  <li><b>Strategi <code>llm_full</code></b> dan agent chat: LLM memanggil tool <code>propose_order</code>; ukuran dan stop tetap dibatasi R8, R18, R19.</li>
+  <li><b>Operator</b> (<code>/panic</code>, <code>taos panic</code>) dan <b>stop guardian</b>: order pengurang risiko melewati R4/R7/R13 agar tetap bisa keluar saat feed harga macet.</li>
+</ul>
+
+<h3>Kendali darurat</h3>
+<table>
+<tr><th>Perintah</th><th>Efek</th></tr>
+<tr><td><code>taos kill</code> / <code>/kill</code></td><td>Tolak order baru; order <code>reduce_only</code> dan stop tetap aktif.</td></tr>
+<tr><td><code>taos panic</code> / <code>/panic</code></td><td>Batalkan semua order dan tutup semua posisi.</td></tr>
+<tr><td><code>taos resume</code> / <code>/resume</code></td><td>Hanya operator. Agent dan autopilot tidak bisa memanggilnya.</td></tr>
+<tr><td>Kill switch otomatis</td><td>Dipicu R15 (rugi harian), R16 (drawdown), penolakan policy beruntun, rekonsiliasi tak selesai, clock drift, state risiko tak terbaca.</td></tr>
+</table>
+
+<!-- ================= 5 ================= -->
+<h2 class="pb">5. Risk Engine R1–R19</h2>
+<p>Modul <code>src/taos/risk/</code>. Setiap <code>OrderIntent</code> diperiksa berurutan di bawah lock
+atomik per profil. Kategori <b>policy</b> dihitung ke kill switch; kategori <b>transient</b> (R4,
+R5, R7, R13) hanya memicu cooldown 60 detik. Latensi dijaga ≤ 50 ms per intent (p95 diuji di CI).
+Semua angka bisa diatur operator per profil, dan validasi menolak kombinasi yang tidak masuk akal.</p>
+<table>
+<tr><th style="width:6%">ID</th><th style="width:24%">Pemeriksaan</th><th>Default</th><th style="width:11%">Kategori</th></tr>
+<tr><td>R1</td><td>Kill switch global/venue</td><td>Aktif = semua order pembuka ditolak; pembatalan dan penutupan tetap boleh</td><td>policy</td></tr>
+<tr><td>R2</td><td>Mode profil</td><td><code>paper</code> hanya boleh ke paper venue</td><td>policy</td></tr>
+<tr><td>R3</td><td>Allowlist venue, simbol, kontrak DEX</td><td>Kosong = tolak semua</td><td>policy</td></tr>
+<tr><td>R4</td><td>Kesegaran data harga</td><td>≤ 10 dtk (CEX), ≤ 30 dtk (DEX)</td><td>transient</td></tr>
+<tr><td>R5</td><td>Rekonsiliasi sehat</td><td>Tidak ada selisih non-dust terbuka</td><td>transient</td></tr>
+<tr><td>R6</td><td>Validitas order</td><td>Tick, lot, notional minimum, sisi, tipe sesuai aturan pasar</td><td>policy</td></tr>
+<tr><td>R7</td><td>Deviasi harga / slippage</td><td>≤ 1% dari mid</td><td>transient</td></tr>
+<tr><td>R8</td><td>Ukuran per order</td><td>≤ 2% ekuitas; <code>live_micro</code> dibatasi plafon USD (<code>max_micro_order_usd</code>); venue tanpa stop native ≤ 1%</td><td>policy</td></tr>
+<tr><td>R9</td><td>Committed exposure per aset</td><td>≤ 10% ekuitas (<code>live_micro</code> 20%); termasuk order aktif/in-flight</td><td>policy</td></tr>
+<tr><td>R10</td><td>Committed exposure total</td><td>≤ 30% (spot), ≤ 100% notional (perps)</td><td>policy</td></tr>
+<tr><td>R11</td><td>Leverage efektif (perps)</td><td>≤ 3x</td><td>policy</td></tr>
+<tr><td>R12</td><td>Jarak ke likuidasi (perps)</td><td>≥ 3 × ATR harian</td><td>policy</td></tr>
+<tr><td>R13</td><td>Likuiditas</td><td>Ukuran ≤ 5% kedalaman order book ±1%</td><td>transient</td></tr>
+<tr><td>R14</td><td>Laju order</td><td>≤ 6/menit, ≤ 100/hari</td><td>policy</td></tr>
+<tr><td>R15</td><td>Rugi harian</td><td>≤ 3% ekuitas awal hari (00:00 WIB) → kill switch</td><td>pemicu</td></tr>
+<tr><td>R16</td><td>Drawdown dari puncak</td><td>≤ 10% → kill switch</td><td>pemicu</td></tr>
+<tr><td>R17</td><td>Batas biaya LLM</td><td>Budget riset ≤ USD 20/hari di paper/shadow/live_micro</td><td>policy</td></tr>
+<tr><td>R18</td><td>Stop-loss wajib</td><td>Order pembuka wajib punya stop di sisi benar, di luar spread, berjarak ≥ 0,5 × ATR 1 jam</td><td>policy</td></tr>
+<tr><td>R19</td><td>Rugi maksimum per trade</td><td><code>qty × |entry − stop| + fee ≤ 1%</code> ekuitas</td><td>policy</td></tr>
+</table>
+<div class="note"><b>Aturan arsitektur:</b> <code>risk/</code> tidak boleh mengimpor <code>llm/</code>, dan
+coverage <code>taos.risk</code> serta <code>taos.oms</code> wajib ≥ 95% (gerbang CI). Mengubah jalur risiko
+wajib disertai review keamanan independen.</div>
+
+<!-- ================= 6 ================= -->
+<h2>6. OMS, stop guardian, dan rekonsiliasi</h2>
+<ul>
+  <li><b>State machine order</b>: <code>proposed → approved → submitted → partial → filled / cancelled / rejected</code>.
+  <code>client_order_id</code> deterministik sehingga restart tidak membuat order ganda.</li>
+  <li><b>Persist-before-execute</b>: intent dan keputusan dicatat ke journal sebelum dikirim ke venue (diuji dengan crash injection).</li>
+  <li><b>Stop proteksi</b> (FR-OMS-05): dipasang segera setelah fill. Spot CEX hanya bisa memasang stop setelah entry terisi; jeda itu diawasi guardian.</li>
+  <li><b>Stop guardian</b> (FR-OMS-06): untuk venue tanpa stop native (DEX, sebagian spot), daemon memantau harga dan menutup posisi sendiri. Konsekuensinya R8 lebih ketat (1% ekuitas).</li>
+  <li><b><code>reduce_only</code> di spot</b> (FR-OMS-07): konsep OMS, yaitu jual ≤ saldo aset yang dipegang strategi.</li>
+  <li><b>Rekonsiliasi</b> tiap 60 detik: saldo dan posisi lokal dibandingkan dengan venue; dust dikecualikan. Selisih membuat R5 menolak order sampai sinkron.</li>
+  <li><b>Dead-man</b>: heartbeat ke monitor eksternal; di Hyperliquid memakai <code>scheduleCancel</code> agar order batal bila daemon mati.</li>
+</ul>
+
+<!-- ================= 7 ================= -->
+<h2 class="pb">7. Peta modul</h2>
+<p>Semua di bawah <code>src/taos/</code>. Angka adalah perkiraan jumlah baris Python.</p>
+<table>
+<tr><th style="width:15%">Paket</th><th style="width:9%">Baris</th><th>Isi</th></tr>
+<tr><td><code>config/</code></td><td>3.000</td><td>Skema Pydantic, loader YAML, secrets dari <code>.env</code>, validasi kombinasi, <code>taos init</code></td></tr>
+<tr><td><code>obs/</code></td><td>670</td><td>Logging ber-redaksi (kunci API tidak pernah tercetak)</td></tr>
+<tr><td><code>journal/</code></td><td>230</td><td>SQLite + migrasi + codec Decimal↔TEXT</td></tr>
+<tr><td><code>domain/</code></td><td>750</td><td>Objek domain immutable (OrderIntent, Order, Fill, Position, …)</td></tr>
+<tr><td><code>core/ llm/ prompt/ context/</code></td><td>2.350</td><td>Agent loop, provider LLM (Anthropic, OpenAI-compatible), prompt beku, kompresi konteks</td></tr>
+<tr><td><code>tools/</code></td><td>1.600</td><td>Registry tool, toolset, dispatch dengan hook pra/pasca</td></tr>
+<tr><td><code>risk/</code></td><td>1.150</td><td>Risk Engine R1–R19</td></tr>
+<tr><td><code>oms/</code></td><td>3.860</td><td>OMS, stop guardian, rekonsiliasi</td></tr>
+<tr><td><code>venues/</code></td><td>6.480</td><td>paper, paper_perp, paper_dex, shadow, binance, hyperliquid, solana (jupiter, rpc, finality, fees)</td></tr>
+<tr><td><code>marketdata/</code></td><td>4.010</td><td>Feed REST/WebSocket, cache OHLCV (DuckDB), ATR, deteksi data basi</td></tr>
+<tr><td><code>datahub/</code></td><td>2.360</td><td>Riwayat pasar Binance sebagai parquet per bulan; <code>taos data</code></td></tr>
+<tr><td><code>skills/</code></td><td>3.300</td><td>Strategi komposabel: parser <code>SKILL.md</code>, sinyal, regime, stop, sizing, kurator</td></tr>
+<tr><td><code>backtest/</code></td><td>4.190</td><td>Backtest, walk-forward, overfit check, <code>--price-proxy</code></td></tr>
+<tr><td><code>eval/</code></td><td>1.700</td><td>Evaluasi vs buy &amp; hold, edge vs acak (Q1), Deflated Sharpe, Monte Carlo</td></tr>
+<tr><td><code>promotion/</code></td><td>990</td><td>Gerbang promosi mode (paper → shadow → live_micro)</td></tr>
+<tr><td><code>autopilot/</code></td><td>3.010</td><td>A1: bukti → keputusan LLM → validator → eksekutor</td></tr>
+<tr><td><code>scheduler/</code></td><td>1.250</td><td>Penjadwal job dengan ledger eksekusi</td></tr>
+<tr><td><code>gateway/ webhook/</code></td><td>2.650</td><td>Telegram Bot API mentah, notifikasi, webhook</td></tr>
+<tr><td><code>memory/ agents/</code></td><td>1.400</td><td>Memori trade, sub-agent analis (teknikal, sentimen, …)</td></tr>
+<tr><td><code>research/ browse/</code></td><td>5.190</td><td>Toolset riset hanya-baca: web, GitHub, YouTube, browser (hasil ditandai untrusted)</td></tr>
+<tr><td><code>review/</code></td><td>750</td><td>Tinjauan trade tertutup, bacaan regime pasar</td></tr>
+<tr><td><code>pipeline/</code></td><td>2.580</td><td>Papan tugas multi-agent (DAG, lease, pemutus sirkuit), hanya usulan</td></tr>
+<tr><td><code>rpc/</code></td><td>860</td><td>RPC Unix socket daemon ↔ klien</td></tr>
+<tr><td><code>dashboard/ webactions/ settings/</code></td><td>13.900</td><td>Server HTTPS dashboard, aksi web yang diaudit, perubahan setting (pelonggaran ditahan 30 menit)</td></tr>
+<tr><td><code>signer/</code></td><td>2.590</td><td>Signer Solana di proses terpisah</td></tr>
+<tr><td><code>tailnet/</code></td><td>240</td><td>Pembatasan akses dashboard ke tailnet</td></tr>
+<tr><td>berkas akar</td><td>–</td><td><code>cli.py</code> (Typer), <code>run.py</code>, <code>runtime*.py</code>, <code>live_*.py</code>, <code>doctor*.py</code>, <code>privsep.py</code>, <code>heartbeat.py</code>, <code>shutdown.py</code></td></tr>
+</table>
+
+<!-- ================= 8 ================= -->
+<h2>8. Venue dan mode rilis</h2>
+<h3>Dukungan venue</h3>
+<table>
+<tr><th>Venue</th><th>Paper</th><th>Shadow</th><th>Live</th><th>Catatan</th></tr>
+<tr><td>Binance spot</td><td>✓</td><td>✓</td><td>✓ (testnet diuji)</td><td>Stop native; venue live pertama</td></tr>
+<tr><td>Bybit, OKX, Indodax, Tokocrypto</td><td>✓ data publik</td><td>✓</td><td>–</td><td>Adapter live belum dibuat (belum ada akun untuk diuji)</td></tr>
+<tr><td>Hyperliquid perps</td><td>✓</td><td>–</td><td>✓ testnet</td><td>Mainnet sengaja ditolak di kode; dead-man <code>scheduleCancel</code></td></tr>
+<tr><td>Solana DEX (Jupiter)</td><td>✓</td><td>–</td><td>jalur devnet</td><td>Signer terpisah; <code>allow_swap: false</code> (swap sungguhan mati)</td></tr>
+<tr><td>EVM Base (Uniswap v3)</td><td>✓ (Quoter)</td><td>–</td><td>–</td><td>Hanya paper</td></tr>
+</table>
+
+<h3>Tahapan mode per profil</h3>
+<figure>
+<svg viewBox="0 0 760 90" role="img" aria-label="Mode naik bertahap: paper, shadow, live_micro, live; kenaikan butuh perintah operator">
+  <defs><marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1c2230"/></marker></defs>
+  <g font-family="Helvetica, Arial, sans-serif" font-size="11.5" fill="#1c2230">
+  <rect x="10" y="10" width="160" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="90" y="32" text-anchor="middle" font-weight="700">paper</text><text x="90" y="48" text-anchor="middle" font-size="10" fill="#5b6475">fill disimulasi, data live</text>
+  <rect x="205" y="10" width="160" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="285" y="32" text-anchor="middle" font-weight="700">shadow</text><text x="285" y="48" text-anchor="middle" font-size="10" fill="#5b6475">dihitung dari akun asli, tidak dikirim</text>
+  <rect x="400" y="10" width="160" height="50" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="480" y="32" text-anchor="middle" font-weight="700">live_micro</text><text x="480" y="48" text-anchor="middle" font-size="10" fill="#5b6475">uang asli, plafon kecil</text>
+  <rect x="595" y="10" width="155" height="50" rx="6" fill="#f3f5f8" stroke="#9aa3b2" stroke-dasharray="4 3"/><text x="672" y="32" text-anchor="middle" font-weight="700">live</text><text x="672" y="48" text-anchor="middle" font-size="10" fill="#5b6475">belum diizinkan</text>
+  <line x1="170" y1="35" x2="203" y2="35" stroke="#1c2230" marker-end="url(#a3)"/>
+  <line x1="365" y1="35" x2="398" y2="35" stroke="#1c2230" marker-end="url(#a3)"/>
+  <line x1="560" y1="35" x2="593" y2="35" stroke="#1c2230" marker-end="url(#a3)"/>
+  <text x="380" y="82" text-anchor="middle" font-size="10" fill="#5b6475">Setiap kenaikan lewat <tspan font-family="Menlo, monospace">taos profile promote</tspan> oleh operator, dengan gerbang bukti (promotion/)</text>
+  </g>
+</svg>
+</figure>
+
+<!-- ================= 9 ================= -->
+<h2 class="pb">9. Agent core dan LLM</h2>
+<ul>
+  <li><b>Turn loop berbasis fase</b> (<code>core/</code>): setiap pemanggilan tool dipersist dulu, ada anggaran iterasi, dan interrupt berfungsi sebagai kill switch lunak.</li>
+  <li><b>Provider</b> (<code>llm/</code>): Anthropic, atau <code>openai_compat</code> dengan <code>base_url</code> sendiri (gateway lokal gratis bisa dipakai). Respons dinormalisasi; biaya dicatat per strategi.</li>
+  <li><b>Prompt beku per sesi</b> (<code>prompt/</code>): identitas, aturan risiko dalam teks, strategi aktif. Harga live masuk lewat hasil tool, bukan prompt.</li>
+  <li><b>Kompresi</b> (<code>context/</code>): yang dipangkas pertama adalah order book/OHLCV. Blok posisi, order, dan PnL disuntikkan ulang oleh kode dari OMS, bukan disalin oleh LLM.</li>
+  <li><b>Toolset</b>: <code>market</code>, <code>account</code>, <code>trade</code>, <code>journal</code>, <code>research</code>. Toolset <code>research</code> (web, GitHub, YouTube, browser) tidak boleh digabung dengan <code>trade/account/journal</code> dalam satu sesi, karena teksnya tidak tepercaya.</li>
+  <li><b>Sub-agent analis</b> (<code>agents/</code>): toolset terbatas, tanpa tool order, keluaran terstruktur (<code>AnalystBrief</code>).</li>
+  <li><b>Memori</b> (<code>memory/</code>): riwayat trade dan kondisi pasar serupa diambil untuk simbol yang sedang dianalisis.</li>
+</ul>
+
+<!-- ================= 10 ================= -->
+<h2>10. Strategi (skill) komposabel</h2>
+<p>Strategi adalah berkas <code>skills/&lt;nama&gt;/SKILL.md</code> di folder profil: frontmatter YAML
+terstruktur dan badan teks. Model komposabelnya: <b>universe + sinyal + regime + decision_mode + stop/exit + sizing</b>.</p>
+<pre><code>---
+name: ema-trend-4h
+status: draft            # draft | active | watch | archived
+timeframe: 4h
+universe: [BTC/USDT]
+sides: long              # long | short | both (perps)
+decision_mode: script    # script | llm_filter | llm_full
+signal:  { type: ema_cross, fast: 20, slow: 50 }
+regime:  { ... }         # mis. filter tren EMA200, funding_max_pct_hour (perps)
+stop:    { type: atr_stop, mult: 2.5 }
+sizing:  { type: risk_per_trade, pct: 0.5 }
+---
+Catatan strategi bebas untuk manusia / LLM.</code></pre>
+<table>
+<tr><th>Komponen</th><th>Pilihan bawaan</th></tr>
+<tr><td>Sinyal</td><td><code>ema_cross</code>, <code>rsi_reversion</code>, <code>breakout</code>, <code>bollinger_reversion</code>, <code>donchian_breakout</code>, <code>macd_cross</code></td></tr>
+<tr><td>Stop</td><td><code>atr_stop</code>, <code>pct_stop</code>; <code>move_stop</code> hanya boleh mengetatkan</td></tr>
+<tr><td>Sizing</td><td><code>risk_per_trade</code>, <code>fixed_pct</code>, <code>vol_target</code> (tetap dipotong <code>max_order_pct</code> dan Risk Engine)</td></tr>
+<tr><td>Regime</td><td>Filter tren/volatilitas; <code>funding_max_pct_hour</code> untuk perps</td></tr>
+</table>
+<p><b>Kurator</b> mengarsipkan strategi dengan expectancy negatif. Komponen LLM (<code>llm_filter</code>/<code>llm_full</code>)
+dinilai lewat forward test, bukan backtest, karena data latihan LLM membawa lookahead bias.</p>
+
+<!-- ================= 11 ================= -->
+<h2 class="pb">11. Backtest, walk-forward, dan anti-overfitting</h2>
+<pre><code>taos backtest ema-trend-4h --profile demo --from 2025-01-01 --to 2025-07-01 [--json]
+
+taos backtest walkforward &lt;skill&gt; --profile P --from 2021-01-01 --to 2026-11-15 \
+   --train 180d --test 90d --holdout 120d \
+   --grid signal.fast=10,20 --grid signal.slow=50,100 \
+   --max-dd 25 --min-trades 30 --jobs 4 --csv out.csv \
+   [--price-proxy binance-spot]     # perps: pakai harga spot Binance dari Data Hub</code></pre>
+<ul>
+  <li>Backtest memakai jalur Risk Engine yang sama (fee dan slippage dimodelkan; R8/R18/R19 berlaku).</li>
+  <li>Walk-forward: optimasi di jendela train, diukur di jendela test berikutnya, lalu satu <b>holdout</b> yang tidak pernah disentuh grid.</li>
+  <li>Laporan mencetak OUT-OF-SAMPLE, HOLDOUT, <b>Deflated Sharpe Ratio</b> (koreksi banyak percobaan), Monte Carlo bootstrap trade (p95 drawdown), dan <b>edge vs acak</b> (Q1, nilai p).</li>
+  <li><b>Gerbang overfit</b> (<code>autopilot/overfit_gate.py</code>) memblokir hanya di uang sungguhan: walk-forward ≥ 90 hari, ≥ 30 trade, DSR ≥ 0,95, p95 drawdown ≤ 25%, bukti ≤ 30 hari, biaya ≥ biaya venue. Di testnet/paper hanya berupa peringatan.</li>
+  <li><code>--price-proxy binance-spot</code> (PR #172): riwayat Hyperliquid terlalu pendek, jadi backtest perps memakai BASE/USDT spot Binance dari Data Hub. Funding dan basis tidak disimulasikan, dan laporan menyatakannya.</li>
+</ul>
+
+<!-- ================= 12 ================= -->
+<h2>12. Data Hub</h2>
+<ul>
+  <li>Riwayat pasar Binance spot sungguhan disimpan sebagai <b>parquet per bulan</b> di <code>$TAOS_HOME/data/market</code>, dipakai bersama semua profil.</li>
+  <li>Sumber: arsip <code>data.binance.vision</code> (sha256 diverifikasi) + REST publik <code>data-api.binance.vision</code>, tanpa kunci.</li>
+  <li>Job daemon <code>data-hub</code> tiap 15 menit di proses anak berprioritas rendah; backfill bertahap.</li>
+  <li>CLI: <code>taos data status | backfill | export</code>. Dashboard: layar <code>DATA</code> dan endpoint coverage.</li>
+  <li>Backtest dan chart otomatis membaca hub bila hub menutupi rentang yang diminta. Saat ini tersimpan ± 5,28 juta candle.</li>
+  <li>Detail dan cara membacanya dari notebook: <code>docs/data-hub.md</code>.</li>
+</ul>
+
+<!-- ================= 13 ================= -->
+<h2>13. Autopilot (A1)</h2>
+<figure>
+<svg viewBox="0 0 760 120" role="img" aria-label="Siklus autopilot: prasyarat, bukti, satu panggilan LLM, validator kode, eksekutor, laporan">
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1c2230"/></marker></defs>
+  <g font-family="Helvetica, Arial, sans-serif" font-size="11" fill="#1c2230">
+  <rect x="5" y="20" width="110" height="56" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="60" y="44" text-anchor="middle" font-weight="600">Prasyarat</text><text x="60" y="60" text-anchor="middle" font-size="9.5" fill="#5b6475">kill off, rekon ok,</text><text x="60" y="71" text-anchor="middle" font-size="9.5" fill="#5b6475">rugi &lt; batas</text>
+  <rect x="133" y="20" width="110" height="56" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="188" y="44" text-anchor="middle" font-weight="600">Bukti</text><text x="188" y="60" text-anchor="middle" font-size="9.5" fill="#5b6475">hanya data TAOS:</text><text x="188" y="71" text-anchor="middle" font-size="9.5" fill="#5b6475">metrik, backtest, Q1</text>
+  <rect x="261" y="20" width="110" height="56" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="316" y="44" text-anchor="middle" font-weight="600">1× LLM</text><text x="316" y="60" text-anchor="middle" font-size="9.5" fill="#5b6475">JSON ketat,</text><text x="316" y="71" text-anchor="middle" font-size="9.5" fill="#5b6475">≤ 3 aksi</text>
+  <rect x="389" y="20" width="110" height="56" rx="6" fill="#e8f4f0" stroke="#0f6e5a" stroke-width="2"/><text x="444" y="44" text-anchor="middle" font-weight="700" fill="#0f6e5a">Validator</text><text x="444" y="60" text-anchor="middle" font-size="9.5" fill="#0f6e5a">kode: kuota, cooldown,</text><text x="444" y="71" text-anchor="middle" font-size="9.5" fill="#0f6e5a">allowlist, overfit</text>
+  <rect x="517" y="20" width="110" height="56" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="572" y="44" text-anchor="middle" font-weight="600">Eksekutor web</text><text x="572" y="60" text-anchor="middle" font-size="9.5" fill="#5b6475">actor autopilot,</text><text x="572" y="71" text-anchor="middle" font-size="9.5" fill="#5b6475">diaudit</text>
+  <rect x="645" y="20" width="110" height="56" rx="6" fill="#fff" stroke="#9aa3b2"/><text x="700" y="44" text-anchor="middle" font-weight="600">Laporan</text><text x="700" y="60" text-anchor="middle" font-size="9.5" fill="#5b6475">Telegram,</text><text x="700" y="71" text-anchor="middle" font-size="9.5" fill="#5b6475">journal</text>
+  <line x1="115" y1="48" x2="131" y2="48" stroke="#1c2230" marker-end="url(#a4)"/>
+  <line x1="243" y1="48" x2="259" y2="48" stroke="#1c2230" marker-end="url(#a4)"/>
+  <line x1="371" y1="48" x2="387" y2="48" stroke="#1c2230" marker-end="url(#a4)"/>
+  <line x1="499" y1="48" x2="515" y2="48" stroke="#1c2230" marker-end="url(#a4)"/>
+  <line x1="627" y1="48" x2="643" y2="48" stroke="#1c2230" marker-end="url(#a4)"/>
+  <text x="380" y="104" text-anchor="middle" font-size="10" fill="#5b6475">Aksi yang ada hanya: activate · pause · tune · backtest · hold. Batas risiko, allowlist, kunci, kill switch, dan mode tidak ada di katalog.</text>
+  </g>
+</svg>
+<figcaption>Gambar 3. Autopilot berjalan sebagai job scheduler. Keputusan LLM yang gagal parse atau gagal validasi tidak dieksekusi. Autopilot berhenti sendiri bila rugi harian atau drawdown melewati ambang yang lebih ketat dari batas Risk Engine.</figcaption>
+</figure>
+<p>Spesifikasi: <code>docs/specs/A1-autopilot.md</code>. Test arsitektur melarang modul autopilot mengimpor
+<code>oms/</code>, <code>venues/</code>, penulis config, atau menulis ke <code>risk/</code>.</p>
+
+<!-- ================= 14 ================= -->
+<h2 class="pb">14. Antarmuka: CLI, Telegram, dashboard web</h2>
+<h3>CLI (<code>taos</code>, Typer)</h3>
+<table>
+<tr><th>Perintah</th><th>Fungsi</th></tr>
+<tr><td><code>taos init &lt;profil&gt;</code> · <code>taos doctor</code></td><td>Membuat profil; pemeriksaan offline (config, izin berkas, LLM, venue, dashboard)</td></tr>
+<tr><td><code>taos run</code></td><td>Daemon foreground (dijalankan systemd di server)</td></tr>
+<tr><td><code>taos status | kill | panic | resume</code></td><td>Status dan kendali darurat</td></tr>
+<tr><td><code>taos chat --toolsets …</code></td><td>Sesi agent interaktif; <code>--resume &lt;session_id&gt;</code></td></tr>
+<tr><td><code>taos backtest …</code> · <code>taos backtest walkforward …</code></td><td>Uji historis</td></tr>
+<tr><td><code>taos report</code></td><td>Laporan performa per strategi (teks/JSON)</td></tr>
+<tr><td><code>taos data …</code></td><td>Data Hub</td></tr>
+<tr><td><code>taos autopilot status | run-now</code></td><td>Autopilot</td></tr>
+<tr><td><code>taos profile promote</code></td><td>Kenaikan mode, dengan gerbang bukti</td></tr>
+<tr><td><code>taos signer …</code></td><td>Signer Solana terpisah</td></tr>
+</table>
+<h3>Dashboard web</h3>
+<ul>
+  <li>Backend: server HTTPS di <code>src/taos/dashboard/</code>, berjalan sebagai user OS terpisah (<code>taos-dash</code>, grup <code>taos-ui</code>) dengan akses baca ke data profil. Hanya bisa dibuka dari tailnet (Tailscale), dengan token.</li>
+  <li>Frontend: <code>web/</code> (React 19, React Router 7, TanStack Query, Tailwind 4, lightweight-charts, big.js untuk angka uang). Hasil build ikut di wheel (<code>src/taos/dashboard/webapp</code>).</li>
+  <li>Layar: Ringkasan, Monitor Live (<code>MON</code>), Strategi, Chart, Backtest, Data Hub (<code>DATA</code>), Trade Review (<code>REV</code>), Regime (<code>REG</code>), Settings, Autopilot.</li>
+  <li>Aksi web (<code>webactions/</code>) berjalan lewat satu executor yang diaudit di tabel <code>ui_actions</code>. Pengetatan langsung berlaku; <b>pelonggaran ditahan 1800 detik</b> dengan konfirmasi mengetik nama profil.</li>
+  <li>Pengembangan frontend: <code>pnpm dev:mock</code> (data tiruan), <code>pnpm check</code> (typecheck, lint, vitest, cek lisensi, build), Playwright e2e di 5 ukuran layar.</li>
+</ul>
+
+<!-- ================= 15 ================= -->
+<h2>15. Penyimpanan dan konfigurasi</h2>
+<pre><code>$TAOS_HOME/                      # default ~/.taos, di server /var/lib/taos
+├── data/market/                 # Data Hub (parquet, bersama)
+└── profiles/&lt;profil&gt;/
+    ├── config.yaml              # mode, venue, allowlist, risk, llm, autopilot, datahub
+    ├── .env                     # RAHASIA, izin 600 (kunci exchange, LLM, Telegram)
+    ├── skills/&lt;strategi&gt;/SKILL.md
+    ├── trades.db  state.db      # SQLite WAL
+    ├── logs/{taos,errors,trades}.log
+    └── pipelines/</code></pre>
+<p>Contoh potongan <code>config.yaml</code> (angka ilustrasi):</p>
+<pre><code>mode: paper                 # paper | shadow | live_micro | live
+equity_allocation: 300
+base_currency: USDT         # perps Hyperliquid: USDC
+venues:
+  paper: { type: paper, exchange: binance }
+risk:
+  allowlist: { paper: [BTC/USDT] }
+  max_order_pct: 2
+  max_asset_exposure_pct: 10
+  max_gross_exposure_pct: 30
+  max_risk_per_trade_pct: 1
+  daily_loss_pct: 3
+  max_drawdown_pct: 10
+llm:
+  provider: openai_compat   # atau anthropic
+  model: claude-sonnet-5-5
+autopilot:
+  enabled: false</code></pre>
+<p>Prioritas dokumen bila bertentangan: <code>docs/04-keputusan-brainstorm.md</code> → <code>docs/PRD-TAOS.md</code> → dokumen lain.</p>
+
+<!-- ================= 16 ================= -->
+<h2 class="pb">16. Keamanan</h2>
+<div class="grid2">
+  <div class="card"><h4>Batas agent</h4>Agent dan autopilot tidak punya tool untuk mengubah batas risiko, allowlist, kill switch, kunci, config, atau mode. Teks riset/web ditandai untrusted dan dipisah dari toolset trading.</div>
+  <div class="card"><h4>Rahasia</h4>Hanya di <code>.env</code> profil (600) lewat <code>taos.config.secrets</code>. Logging menyaring kunci. Kunci exchange wajib tanpa izin withdraw (dicek saat startup bila venue mendukung).</div>
+  <div class="card"><h4>Pemisahan proses</h4>Signer Solana di proses sendiri dengan allowlist kontrak dan batas nilai per transaksi. Dashboard di user OS terpisah dengan akses hanya-baca.</div>
+  <div class="card"><h4>Hardening systemd</h4>Unit <code>taos-run@</code> dan <code>taos-dashboard@</code> memakai sandbox systemd (mis. <code>RestrictSUIDSGID</code>). Dashboard hanya dari tailnet, TLS, token.</div>
+  <div class="card"><h4>Rantai pasok</h4>Tanpa dependensi GPL/LGPL/AGPL (test lisensi). <code>pip-audit</code> atas <code>uv.lock</code> di CI. Frontend punya cek lisensi sendiri.</div>
+  <div class="card"><h4>Clean-room</h4>Test <code>tests/architecture/test_cleanroom_provenance.py</code> memastikan tidak ada artefak dari proyek rujukan yang dikarantina.</div>
+</div>
+
+<!-- ================= 17 ================= -->
+<h2>17. Deploy dan operasi</h2>
+<ul>
+  <li><b>Host</b>: Raspberry Pi 5 (Debian 13 arm64), diakses hanya lewat Tailscale. Kode di <code>/opt/taos</code> (milik root), data di <code>/var/lib/taos</code> (user <code>taos</code>, grup <code>taos-ui</code>).</li>
+  <li><b>Unit systemd</b>: <code>taos-run@&lt;profil&gt;</code> (daemon) dan <code>taos-dashboard@&lt;profil&gt;</code> (port 443). Template di <code>deploy/</code>, bersama <code>provision-dashboard-user.sh</code>, konfigurasi ACME, dan contoh docker-compose.</li>
+  <li><b>Resep deploy</b> (setelah PR di-merge dan CI hijau):
+    <ol>
+      <li>Rehearsal Linux di Docker: <code>deploy/rehearsal/run.sh</code> (jangan bersamaan dengan CI/pytest penuh).</li>
+      <li>Backup DB tiap profil dengan sqlite backup API (Python, sebagai user <code>taos</code>) ke <code>/var/lib/taos/backup-&lt;ts&gt;-pre-prN/</code>.</li>
+      <li><code>git archive origin/main | ssh &lt;pi&gt; 'sudo -n tar -x --no-same-owner -C /opt/taos'</code>.</li>
+      <li>Restart layanan, lalu cek <code>is-active</code>, journal tanpa traceback, <code>taos doctor</code>, <code>taos autopilot status</code>.</li>
+    </ol></li>
+  <li><b>Izin folder</b>: setiap folder di <code>skills/</code>, <code>logs/</code>, <code>pipelines/</code>, <code>data/</code> harus <code>2750</code> (setgid) bergrup <code>taos-ui</code>, berkas <code>0640</code>. Tanpa itu dashboard gagal membaca.</li>
+  <li>Runbook lengkap (± 1.800 baris): <code>docs/runbook-pi.md</code>. Live Solana: <code>docs/runbook-solana-live.md</code>.</li>
+</ul>
+<div class="note"><b>Keadaan per 3 Des 2026:</b> semua layanan TAOS di Pi dihentikan dan di-disable. Data, riwayat
+trade, Data Hub, dan kode tetap ada. Untuk menyalakan lagi:
+<code>sudo systemctl enable --now taos-run@binance-testnet taos-run@hl-perps-paper taos-dashboard@binance-testnet</code>.</div>
+
+<!-- ================= 18 ================= -->
+<h2 class="pb">18. Cara ikut mengembangkan</h2>
+<h3>Menyiapkan lingkungan</h3>
+<pre><code>git clone git@github.com:ArahKarya/taos.git && cd taos
+uv sync                                  # Python ≥ 3.12, dependensi
+uv run taos init demo                    # profil lokal di ~/.taos/profiles/demo
+uv run taos doctor --profile demo
+uv run pytest -q -n auto                 # semua test paralel, ± 1–2 menit
+cd web && pnpm install && pnpm dev:mock  # dashboard dengan data tiruan</code></pre>
+<p>Data pasar memakai REST publik Binance, tanpa kunci. Paper trading tidak butuh akun exchange.
+Untuk agent LLM, isi <code>ANTHROPIC_API_KEY</code> atau <code>OPENAI_API_KEY</code> (provider openai_compat) di <code>.env</code> profil.</p>
+
+<h3>Alur kerja</h3>
+<ol>
+  <li><b>Satu sesi = satu GitHub Issue.</b> Baca issue, lalu <code>docs/specs/&lt;fase&gt;.md</code>. Mulai dari <code>docs/HANDOFF.md</code> untuk konteks terbaru. Jangan membaca PRD utuh; buka bagian yang dirujuk saja.</li>
+  <li><b>TDD</b>: tulis test dulu dan pastikan gagal → implementasi minimal → refactor.</li>
+  <li><b>Bukti sabotase</b> untuk perubahan keselamatan: rusak sengaja kodenya dan tunjukkan test yang menangkapnya.</li>
+  <li><b>Review independen</b> (review keamanan untuk jalur risk/OMS/venue/signer).</li>
+  <li>Satu kali <code>scripts/ci.sh &lt;ref&gt; --pr &lt;N&gt;</code> penuh di commit final branch; inilah gerbang merge.</li>
+  <li>Commit: <code>&lt;type&gt;: &lt;deskripsi&gt; (#issue)</code>, dengan type <code>feat, fix, refactor, docs, test, chore, perf, ci</code>.</li>
+</ol>
+
+<h3>Gerbang CI (<code>scripts/ci.sh</code>)</h3>
+<table>
+<tr><th>Gerbang</th><th>Syarat</th></tr>
+<tr><td>ruff (lint + format)</td><td>Bersih; panjang baris 100</td></tr>
+<tr><td>pyright strict</td><td>Tanpa error</td></tr>
+<tr><td>Test arsitektur</td><td>Lapisan impor (mis. <code>risk/</code> ↛ <code>llm/</code>), lisensi, no-float di jalur uang, clean-room</td></tr>
+<tr><td>Coverage</td><td>Total ≥ 80%; <code>taos.risk</code> dan <code>taos.oms</code> ≥ 95%</td></tr>
+<tr><td>Latensi Risk Engine</td><td>p95 dari 400 evaluasi &lt; 25 ms</td></tr>
+<tr><td>Audit dependensi</td><td><code>pip-audit</code> atas <code>uv.lock</code></td></tr>
+<tr><td>Python 3.12 dan versi berikutnya</td><td>Test berjalan di kedua versi</td></tr>
+</table>
+
+<h3>Aturan yang tidak boleh dilanggar</h3>
+<ol>
+  <li><b>Clean-room</b>: jangan membuka, menyalin, atau mem-parafrase kode proyek rujukan yang dikarantina (<code>docs/03-catatan-provenance.md</code>). Untuk proyek luar, baca README/docs saja dan tulis kode sendiri.</li>
+  <li><b>Satu jalur ke pasar</b>: order hanya lewat <code>RiskEngine → OMS</code>.</li>
+  <li><b>Uang = <code>Decimal</code></b>, disimpan sebagai <code>TEXT</code>.</li>
+  <li><b>Fail-closed</b> di jalur risiko.</li>
+  <li>Objek domain immutable (dataclass <code>frozen</code> / Pydantic <code>frozen</code>).</li>
+  <li>Test tidak pernah menulis ke <code>~/.taos</code>: pakai <code>TAOS_HOME</code> sementara, <code>tmp_path</code>, port 0. Test harus lulus paralel. Jaringan diblokir di test kecuali bertanda <code>network</code>.</li>
+  <li>Tanpa dependensi GPL/LGPL/AGPL.</li>
+  <li>Gaya: fungsi &lt; 50 baris, berkas &lt; 800 baris, nesting ≤ 4, komentar menjelaskan <i>kenapa</i>.</li>
+  <li>Jangan pernah memasukkan kunci, token, atau isi <code>.env</code> ke repo, issue, PR, atau chat.</li>
+</ol>
+
+<h3>Peta dokumen untuk dibaca</h3>
+<table>
+<tr><th>Berkas</th><th>Kapan dibaca</th></tr>
+<tr><td><code>CLAUDE.md</code></td><td>Pertama kali: aturan, perintah, peta modul</td></tr>
+<tr><td><code>docs/HANDOFF.md</code></td><td>Keadaan terbaru, masalah diketahui</td></tr>
+<tr><td><code>docs/STATUS.md</code></td><td>Status fitur per fase dan buktinya</td></tr>
+<tr><td><code>docs/specs/*.md</code></td><td>Spesifikasi dan kriteria penerimaan per fase (F0B…F8, U1–U5, A1, Q1, R2)</td></tr>
+<tr><td><code>docs/04-keputusan-brainstorm.md</code></td><td>Log keputusan B1–B66; mengalahkan PRD bila bertentangan</td></tr>
+<tr><td><code>docs/PRD-TAOS.md</code></td><td>Referensi lengkap requirement (FR/NFR, Risk Engine, fase)</td></tr>
+<tr><td><code>docs/backtest.md</code>, <code>docs/data-hub.md</code></td><td>Backtest, walk-forward, overfit; Data Hub</td></tr>
+<tr><td><code>docs/runbook-pi.md</code></td><td>Operasi server</td></tr>
+</table>
+
+<!-- ================= 19 ================= -->
+<h2 class="pb">19. Status, hasil riset, dan pekerjaan terbuka</h2>
+<h3>Fase selesai</h3>
+<p>F0-B fondasi · F1 agent core · F2 paper (Risk Engine, OMS, guardian) · F3 Binance spot shadow/live_micro ·
+F4 otomasi (RPC, scheduler, Telegram) · F5 kecerdasan (memori, skill, kurator, sub-agent) · F6/F6L Hyperliquid
+paper + testnet · F7 DEX paper (Solana, EVM) + signer · F8 dashboard, walk-forward, pipeline ·
+U1–U5 ruang kendali web · Q1 edge vs acak · R2 riset browser · A1 autopilot · Data Hub · price proxy perps.</p>
+
+<h3>Hasil riset strategi terbaru (BTC, 2021-01 s.d. 2026-11)</h3>
+<p>Walk-forward train 180 hari / test 90 hari / holdout 120 hari, dengan fee dan slippage.</p>
+<table>
+<tr><th>Strategi</th><th>Pasar</th><th>Return OOS</th><th>Max DD</th><th>Holdout</th><th>DSR</th></tr>
+<tr><td>ema-4h-both</td><td>perps (proxy, long+short)</td><td>+50%</td><td>19%</td><td>+18,6%</td><td>0,49</td></tr>
+<tr><td>ema-regime-4h-both</td><td>perps</td><td>+28%</td><td>13%</td><td>–</td><td>–</td></tr>
+<tr><td>donchian-4h</td><td>spot</td><td>+41%</td><td>15%</td><td>+3,9%</td><td>± 0,29</td></tr>
+<tr><td>ema-4h</td><td>spot</td><td>+39%</td><td>17%</td><td>+8,2%</td><td>± 0,29</td></tr>
+<tr><td>timeframe 15m / 1h reversion</td><td>spot</td><td>−35% s.d. −87%</td><td>–</td><td>–</td><td>–</td></tr>
+</table>
+<p><b>Kesimpulan:</b> buy &amp; hold di periode sama ± +68–72%. Belum ada strategi yang lolos gerbang uang
+sungguhan (DSR ≥ 0,95). Timeframe kecil kalah oleh biaya. Kandidat paling menarik adalah
+<code>ema-4h-both</code> di perps: +12% saat BTC turun 52% (Mar–Jun 2022), tetapi edge-nya belum signifikan (p ≈ 0,06, setelah koreksi ± 0,53).</p>
+
+<h3>Pekerjaan terbuka (cocok untuk kolaborator)</h3>
+<table>
+<tr><th style="width:4%">#</th><th>Item</th><th style="width:16%">Area</th></tr>
+<tr><td>1</td><td>Forward test <code>ema-4h-both</code> di paper perps; tambah ETH/SOL; kunci parameter sebelum uji</td><td>riset</td></tr>
+<tr><td>2</td><td>Simulasi funding dan basis di backtest perps (saat ini tidak dimodelkan)</td><td>backtest</td></tr>
+<tr><td>3</td><td>Backtest timeframe 1m: muat candle 1h agar R18 (jarak stop ATR 1h) diterapkan seperti live</td><td>backtest</td></tr>
+<tr><td>4</td><td>CLI <code>taos autopilot status</code> masih mencetak kuota "x/4" walau <code>dev_mode</code></td><td>CLI</td></tr>
+<tr><td>5</td><td>Alasan <code>hold</code> LLM &gt; 500 karakter ditolak; potong saja</td><td>autopilot</td></tr>
+<tr><td>6</td><td>Gateway Telegram sering <code>ConnectTimeout</code>; notifikasi perlu retry/antrian yang andal</td><td>gateway</td></tr>
+<tr><td>7</td><td>Evaluasi pertama autopilot per kunci masih berjalan inline di daemon</td><td>autopilot</td></tr>
+<tr><td>8</td><td>Adapter live Bybit/OKX/Indodax/Tokocrypto (butuh akun uji)</td><td>venue</td></tr>
+<tr><td>9</td><td>Sub-agent on-chain (<code>whale_onchain</code>) menunggu sumber data gratis</td><td>agents</td></tr>
+<tr><td>10</td><td>Walk-forward terjadwal sebagai job daemon (usulan learning)</td><td>scheduler</td></tr>
+</table>
+
+<h3>Sengaja tidak dibuat / dikunci</h3>
+<ul>
+  <li>Mode <code>live</code> penuh: ditolak sampai modal live diputuskan.</li>
+  <li>Hyperliquid mainnet: ditolak di kode.</li>
+  <li>Swap DEX sungguhan: <code>signer.allow_swap: false</code>. Signer dan live EVM tidak dibuat.</li>
+  <li><code>taos kill --force-direct</code> dan penurunan mode otomatis: tidak terbukti aman (analisis di runbook).</li>
+</ul>
+
+<!-- ================= 20 ================= -->
+<h2>20. Glosarium</h2>
+<table>
+<tr><th style="width:22%">Istilah</th><th>Arti</th></tr>
+<tr><td>OrderIntent</td><td>Usulan order immutable (simbol, sisi, qty, tipe, stop terlampir) yang masuk ke Risk Engine.</td></tr>
+<tr><td>Committed exposure</td><td>Posisi terisi ditambah order aktif/in-flight non-reduce-only; dasar R9–R11.</td></tr>
+<tr><td>Stop guardian</td><td>Pengawas di daemon yang menutup posisi bila harga menembus stop, untuk venue tanpa stop native.</td></tr>
+<tr><td>Shadow</td><td>Mode yang menghitung order dari akun asli tetapi tidak mengirimnya.</td></tr>
+<tr><td>live_micro</td><td>Uang asli dengan plafon order dan eksposur kecil.</td></tr>
+<tr><td>Walk-forward</td><td>Optimasi bergulir: latih di satu jendela, uji di jendela berikutnya.</td></tr>
+<tr><td>Holdout</td><td>Periode terakhir yang tidak pernah dipakai optimasi; ujian akhir.</td></tr>
+<tr><td>DSR</td><td>Deflated Sharpe Ratio: peluang Sharpe benar-benar &gt; 0 setelah dikoreksi jumlah percobaan.</td></tr>
+<tr><td>Edge vs acak (Q1)</td><td>Uji apakah hasil strategi lebih baik dari entry acak dengan aturan keluar yang sama (nilai p).</td></tr>
+<tr><td>Clean-room</td><td>Menulis kode hanya dari spesifikasi abstrak, tanpa melihat kode sumber rujukan.</td></tr>
+<tr><td>Fail-closed</td><td>Jika ragu (error, timeout, data basi), tolak.</td></tr>
+</table>
+
+<p class="small" style="margin-top:24px">Dokumen ini disusun dari isi repo (<code>README.md</code>, <code>CLAUDE.md</code>,
+<code>docs/</code>) pada commit <code>0c1a8e8</code>. Tidak memuat kunci, token, alamat server, atau data pribadi.
+Bila ada yang bertentangan, kode dan <code>docs/04-keputusan-brainstorm.md</code> adalah acuan.</p>
+
+</body>
+</html>
