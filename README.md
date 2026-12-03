@@ -85,6 +85,7 @@ port 0, atau direktori unik dari `tempfile.mkdtemp`, jangan menandainya serial.
 
 | File | Isi |
 |---|---|
+| [`docs/arsitektur/TAOS-Arsitektur-dan-Sistem.pdf`](docs/arsitektur/TAOS-Arsitektur-dan-Sistem.pdf) | **Mulai di sini untuk kolaborator**: arsitektur, modul, Risk Engine, operasi, cara ikut mengembangkan (sumber HTML di folder yang sama) |
 | [`CLAUDE.md`](CLAUDE.md) | Instruksi untuk agent coding: aturan wajib, perintah, peta modul |
 | [`docs/specs/`](docs/specs/) | Spesifikasi per fase untuk sesi coding (`F0B-fondasi.md`, `F1-agent-core.md`, `F2-trading-paper.md`) |
 | [`docs/PRD-TAOS.md`](docs/PRD-TAOS.md) | **PRD v0.3**: requirement lengkap, Risk Engine, fase F0–F8. Acuan utama |
